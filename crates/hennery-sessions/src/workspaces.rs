@@ -370,7 +370,7 @@ async fn profile_source(state: &crate::AppState, source: ProfileSource) -> Resul
     };
     let path = crate::resolve::resolve_on_host(state, &host, &cwd)
         .await
-        .map_err(|_| anyhow::anyhow!("source unavailable"))?;
+        .map_err(|error| anyhow::anyhow!("source resolution failed: {error:?}"))?;
     ensure!(path.is_dir, "source is not a directory");
     Ok((host, path.canonical))
 }
@@ -464,17 +464,32 @@ pub(crate) async fn preview(
                 std::time::Duration::from_secs(15),
             )
             .await
-            .map_err(|_| anyhow::anyhow!("preview unavailable"))?;
+            .map_err(|error| anyhow::anyhow!("host preview request failed: {error:?}"))?;
         let HostFrame::WorkspaceResult { result, .. } = answer else {
             anyhow::bail!("invalid preview")
         };
-        ensure!(result["base_commit"].is_string(), "base revision unavailable");
+        if let Some(error) = result["error"].as_str() {
+            anyhow::bail!("Host could not resolve base revision: {error}");
+        }
+        ensure!(
+            result["base_commit"].is_string(),
+            "Host returned no base commit; update the host and retry"
+        );
         Ok(result)
     }
     .await;
     match result {
         Ok(value) => axum::Json(value).into_response(),
-        Err(_) => (axum::http::StatusCode::CONFLICT, "Base revision unavailable").into_response(),
+        Err(error) => {
+            tracing::warn!(error = %error, "workspace revision preview failed");
+            (
+                axum::http::StatusCode::CONFLICT,
+                axum::Json(serde_json::json!({
+                    "code": "workspace_preview_failed", "message": error.to_string()
+                })),
+            )
+                .into_response()
+        }
     }
 }
 

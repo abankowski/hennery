@@ -1,0 +1,8 @@
+.workspace-options { border:0; padding:0; margin:0; min-width:0; display:flex; flex-direction:column; gap:16px; }
+.workspace-options legend { font-weight:700; margin-bottom:12px; }
+.workspace-options > label:first-of-type { display:flex; align-items:center; gap:8px; }
+.workspace-options .field { display:flex; flex-direction:column; gap:8px; margin:0; }
+.workspace-options .input { width:100%; min-width:0; box-sizing:border-box; }
+.workspace-options p { margin:0; overflow-wrap:anywhere; }
+.workspace-options details > * { margin-top:12px; }
+.workspace-options summary { cursor:pointer; }

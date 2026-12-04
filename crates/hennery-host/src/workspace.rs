@@ -24,6 +24,58 @@ async fn git(source: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim_end().to_owned())
 }
 
+/// Resolve a displayed choice without changing the source checkout.
+async fn resolve_preview_base(source: &Path, base: &str) -> Result<String> {
+    if base != "remote-default" {
+        return git(
+            source,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{base}^{{commit}}"),
+            ],
+        )
+        .await;
+    }
+    let remotes = git(source, &["remote"]).await?;
+    let names: Vec<_> = remotes.lines().collect();
+    let remote = if names.contains(&"origin") {
+        "origin"
+    } else {
+        ensure!(
+            names.len() == 1,
+            "Choose an origin remote or configure exactly one remote before using remote default HEAD"
+        );
+        names[0]
+    };
+    let advertised = git(source, &["ls-remote", "--symref", "--", remote, "HEAD"]).await?;
+    let branch = advertised
+        .lines()
+        .find_map(|line| line.strip_prefix("ref: ").and_then(|line| line.strip_suffix("\tHEAD")))
+        .context("Remote did not advertise a default branch")?;
+    ensure!(branch.starts_with("refs/heads/"), "Invalid remote default branch");
+    let commit = advertised
+        .lines()
+        .find_map(|line| {
+            line.strip_suffix("\tHEAD")
+                .filter(|line| line.len() >= 40 && line.bytes().all(|b| b.is_ascii_hexdigit()))
+        })
+        .context("Remote did not advertise a HEAD commit")?;
+    // Fetch the advertised object, not a local remote-tracking ref that may be stale.
+    git(source, &["fetch", "--no-tags", "--", remote, commit]).await?;
+    git(
+        source,
+        &[
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{commit}^{{commit}}"),
+        ],
+    )
+    .await
+}
+
 /// `destination` is selected by the host, never adopted if it already exists.
 /// `id` is a generated identifier; refs are resolved to an immutable commit
 /// before checkout. A linked worktree always gets a new branch.
@@ -71,6 +123,56 @@ pub async fn create(source: &Path, destination: &Path, id: &str, base: &str) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn remote_default_uses_advertised_head_and_fetches_commit() {
+        let temp = tempfile::tempdir().unwrap();
+        let remote = temp.path().join("remote");
+        let local = temp.path().join("local");
+        std::fs::create_dir(&remote).unwrap();
+        git(&remote, &["init", "-q", "-b", "trunk"]).await.unwrap();
+        git(
+            &remote,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "first",
+            ],
+        )
+        .await
+        .unwrap();
+        git(
+            temp.path(),
+            &["clone", remote.to_str().unwrap(), local.to_str().unwrap()],
+        )
+        .await
+        .unwrap();
+        git(
+            &remote,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "second",
+            ],
+        )
+        .await
+        .unwrap();
+        let expected = git(&remote, &["rev-parse", "HEAD"]).await.unwrap();
+        let before = git(&local, &["rev-parse", "HEAD"]).await.unwrap();
+        assert_eq!(resolve_preview_base(&local, "remote-default").await.unwrap(), expected);
+        assert_eq!(git(&local, &["rev-parse", "HEAD"]).await.unwrap(), before);
+        assert!(resolve_preview_base(&local, "missing-branch").await.is_err());
+    }
 
     #[test]
     fn preparation_copy_refuses_links_and_enforces_actual_read_budget() {
@@ -314,16 +416,7 @@ pub async fn operate(value: serde_json::Value, roots: &[PathBuf]) -> Result<serd
     );
     let common = PathBuf::from(git(&source, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?);
     if let Operation::Preview { ref base, .. } = operation {
-        let commit = git(
-            &source,
-            &[
-                "rev-parse",
-                "--verify",
-                "--end-of-options",
-                &format!("{base}^{{commit}}"),
-            ],
-        )
-        .await?;
+        let commit = resolve_preview_base(&source, base).await?;
         let branch = git(&source, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
         return Ok(serde_json::json!({"base_commit":commit,"branch":branch}));
     }
