@@ -32,7 +32,7 @@ fn identity(event: &EventDto) -> Option<(String, String)> {
 pub(crate) fn enrich(conn: &Connection, owner: &str, event: &mut EventDto) -> Result<()> {
     let row: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
-            "SELECT prefix,seed,terminal_bytes FROM acp_view_refs WHERE owner_id=?1 AND session_id=?2 AND event_id=?3",
+            "SELECT prefix,seed,terminal_bytes FROM acp_view_refs WHERE owner_id = ?1 AND session_id=?2 AND event_id=?3",
             params![owner, event.session_id, event.event_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
@@ -63,7 +63,7 @@ pub(crate) fn project(tx: &Transaction<'_>, owner: &str, event: &mut EventDto) -
         return Ok(());
     };
     let version: Option<u16> = tx.query_row(
-        "SELECT acp_protocol FROM sessions WHERE owner_id=?1 AND id=?2",
+        "SELECT acp_protocol FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, event.session_id],
         |r| r.get(0),
     )?;
@@ -71,7 +71,7 @@ pub(crate) fn project(tx: &Transaction<'_>, owner: &str, event: &mut EventDto) -
         return Ok(());
     }
     let group: Option<(i64,String)> = tx.query_row(
-        "SELECT event_id,body FROM events WHERE owner_id=?1 AND session_id=?2 AND kind='user_turn' AND applied=1 AND event_id<?3 ORDER BY event_id DESC LIMIT 1",
+        "SELECT event_id,body FROM events WHERE owner_id = ?1 AND session_id=?2 AND kind='user_turn' AND applied=1 AND event_id<?3 ORDER BY event_id DESC LIMIT 1",
         params![owner,event.session_id,event.event_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
     let group_id = match &group {
         Some((id, body)) => {
@@ -82,12 +82,12 @@ pub(crate) fn project(tx: &Transaction<'_>, owner: &str, event: &mut EventDto) -
     };
     let previous: Option<(String, String)> = tx
         .query_row(
-            "SELECT item,terminal_bytes FROM acp_view_entities WHERE owner_id=?1 AND session_id=?2 AND entity_key=?3",
+            "SELECT item,terminal_bytes FROM acp_view_entities WHERE owner_id = ?1 AND session_id=?2 AND entity_key=?3",
             params![owner, event.session_id, key],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?;
-    let first: bool = !tx.query_row("SELECT EXISTS(SELECT 1 FROM acp_view_refs WHERE owner_id=?1 AND session_id=?2 AND entity_key=?3 AND group_id=?4)",params![owner,event.session_id,key,group_id],|r|r.get::<_,bool>(0))?;
+    let first: bool = !tx.query_row("SELECT EXISTS(SELECT 1 FROM acp_view_refs WHERE owner_id = ?1 AND session_id=?2 AND entity_key=?3 AND group_id=?4)",params![owner,event.session_id,key,group_id],|r|r.get::<_,bool>(0))?;
     tx.execute("INSERT INTO acp_view_refs(event_id,owner_id,session_id,entity_key,group_id,prefix,seed,terminal_bytes) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)",params![event.event_id,owner,event.session_id,key,group_id,prefix,if first {previous.as_ref().map(|p|&p.0)}else{None},if first {previous.as_ref().map(|p|&p.1)}else{None}])?;
     // Fold one bounded entity from its pre-update state, in the current group.
     let mut fold = Fold::new();

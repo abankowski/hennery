@@ -1390,7 +1390,7 @@ fn store_state(tx: &Transaction<'_>, owner: &str, session_id: &str, indexed: &In
             "UPDATE sessions SET acp_protocol=?3,acp_fallback=?4,
             background_info=json_set(background_info,'$.stale',json('true')),
             background_state=json_set(background_state,'$.reported',json('false'))
-            WHERE owner_id=?1 AND id=?2",
+            WHERE owner_id = ?1 AND id=?2",
             params![owner, session_id, version, indexed.acp_fallback],
         )?;
     }
@@ -5947,7 +5947,9 @@ mod tests {
             .unwrap();
         hennery_kernel::db::migrate(&mut conn, &MIGRATIONS[..before_scope]).unwrap();
         let hat: String = conn
-            .query_row("SELECT id FROM hats WHERE owner_id=?1 LIMIT 1", [&owner], |r| r.get(0))
+            .query_row("SELECT id FROM hats WHERE owner_id = ?1 LIMIT 1", [&owner], |r| {
+                r.get(0)
+            })
             .unwrap();
         let credential = format!("hnry_external_{}", "a".repeat(64));
         conn.execute("INSERT INTO external_clients(owner_id,id,label,hat_id,token_hash,read_metadata,existing_sessions,revision,expires_at,read_transcript,control_sessions) VALUES(?1,'old','Old grant',?2,?3,1,1,7,9999999999,1,1)",params![owner,hat,hennery_kernel::secret::sha256_hex(credential.as_bytes())]).unwrap();
@@ -6035,7 +6037,9 @@ mod tests {
             .unwrap();
         hennery_kernel::db::migrate(&mut conn, &MIGRATIONS[..before_scope]).unwrap();
         let hat: String = conn
-            .query_row("SELECT id FROM hats WHERE owner_id=?1 LIMIT 1", [&owner], |r| r.get(0))
+            .query_row("SELECT id FROM hats WHERE owner_id = ?1 LIMIT 1", [&owner], |r| {
+                r.get(0)
+            })
             .unwrap();
         conn.execute("INSERT INTO external_clients(owner_id,id,label,hat_id,token_hash,read_metadata,existing_sessions,revision,expires_at) VALUES(?1,'frozen-client','Frozen fixture',?2,'hash',1,1,1,9999999999)",params![owner,hat]).unwrap();
         conn.execute("INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,state,args,created_at) VALUES(?1,'queued-create','frozen-client',1,'key','digest','session_create','uncreated','queued',?2,0)",params![&owner,serde_json::json!({"cwd":"/sensitive-project"}).to_string()]).unwrap();
@@ -6047,7 +6051,7 @@ mod tests {
         hennery_kernel::db::migrate(&mut conn, MIGRATIONS).unwrap();
         let row: (String, String, Option<String>) = conn
             .query_row(
-                "SELECT state,args,target_hat_id FROM external_operations WHERE owner_id=?1 AND id='queued-create'",
+                "SELECT state,args,target_hat_id FROM external_operations WHERE owner_id = ?1 AND id='queued-create'",
                 [&owner],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
@@ -6594,7 +6598,7 @@ mod tests {
         hennery_kernel::db::migrate(&mut conn, MIGRATIONS).unwrap();
         let retained: String = conn
             .query_row(
-                "SELECT config_options FROM session_catalog WHERE owner_id=?1 AND session_id='retained'",
+                "SELECT config_options FROM session_catalog WHERE owner_id = ?1 AND session_id='retained'",
                 [&owner],
                 |row| row.get(0),
             )

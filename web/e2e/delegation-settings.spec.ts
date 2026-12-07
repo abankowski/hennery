@@ -1,11 +1,11 @@
 import { captureManagement } from './management-captures'
 import { expect, test, type Page } from '@playwright/test'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { startCollector } from './collector'
 import { defaultHostDir, FAKE_ACP, testHost } from './host'
-import { BIN, spawnHennery, type ChildProcess } from './spawn'
+import { spawnHennery, type ChildProcess } from './spawn'
 import type { Item } from '../src/generated/view'
 
 const PASSWORD = 'correct horse battery staple'
@@ -16,25 +16,6 @@ async function end(child: ChildProcess | undefined) {
   child.kill('SIGTERM'); const timer = setTimeout(() => child.kill('SIGKILL'), 5000)
   await gone; clearTimeout(timer)
 }
-async function fixtureBinary(dir: string) {
-  // Cargo supplies exact dependency identities, including Tokio feature sets.
-  // Reuse downloaded source caches offline, with fresh compiler configuration.
-  const toolchain = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:NIX_|SDKROOT$|CC$|CXX$|AR$|PKG_CONFIG_PATH$|PKG_CONFIG_LIBDIR$|OPENSSL_DIR$|LIBCLANG_PATH$|RUSTFLAGS$|CARGO_ENCODED_RUSTFLAGS$)/.test(key)))
-  const cargoHome = join(dirname(BIN), '..', 'ui-fidelity-compiler-home'), cache = process.env.CARGO_HOME ?? join(homedir(), '.cargo')
-  mkdirSync(cargoHome, { recursive: true })
-  for (const part of ['registry', 'git']) if (existsSync(join(cache, part)) && !existsSync(join(cargoHome, part))) {
-    const target = join(cargoHome, part)
-    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target)
-    symlinkSync(join(cache, part), target, 'dir')
-  }
-  toolchain.CARGO_HOME = cargoHome
-  const binary = join(dirname(BIN), '..', 'hennery-delegation-host')
-  const build = spawnHennery([resolve('e2e/build-delegation-host.sh')], dir, toolchain, ['ignore', 'ignore', 'pipe'], '/bin/sh')
-  let output = ''; build.stderr?.on('data', chunk => { output += chunk })
-  const code = await new Promise<number | null>((done, fail) => { build.once('error', fail); build.once('exit', done) })
-  expect(code, output).toBe(0)
-  return binary
-}
 async function confirm(page: Page) {
   const step = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true })
   await expect(step).toBeVisible()
@@ -42,13 +23,7 @@ async function confirm(page: Page) {
   await step.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(step).toBeHidden()
 }
-let harness: string, compilerScratch: string
-test.beforeAll(async () => {
-  test.setTimeout(180_000)
-  compilerScratch = mkdtempSync(join(tmpdir(), 'hennery-delegation-compiler-'))
-  harness = await fixtureBinary(compilerScratch)
-})
-test.afterAll(() => { if (compilerScratch) rmSync(compilerScratch, { recursive: true, force: true }) })
+const harness = resolve('../target/hennery-delegation-host')
 for (const width of [1280, 390]) test(`Settings authorization drives real delegation at ${width}px`, async ({ browser }) => {
   test.setTimeout(180_000)
   const scratch = mkdtempSync(join(tmpdir(), 'hennery-delegation-ui-'))

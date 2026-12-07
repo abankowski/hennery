@@ -41,6 +41,7 @@ fn external_migrations_preserve_v37_usage_and_are_idempotent() {
     // A v37 database already owns the usage columns and indexes. Reapply all
     // subsequent external migrations without changing historical usage.
     conn.execute_batch(concat!(
+        include_str!("fixtures/undo_acp.sql"),
         include_str!("fixtures/undo_external.sql"),
         "PRAGMA user_version=37;"
     ))

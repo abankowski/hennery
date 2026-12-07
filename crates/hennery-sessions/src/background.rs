@@ -64,7 +64,7 @@ fn merge_outcome(previous: &mut Option<String>, next: &str) {
 
 pub(crate) fn root_payload(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value) -> Result<bool> {
     let root: Option<String> = tx.query_row(
-        "SELECT agent_session_id FROM sessions WHERE owner_id=?1 AND id=?2",
+        "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
         |r| r.get(0),
     )?;
@@ -78,7 +78,7 @@ pub(crate) fn root_payload(tx: &Transaction<'_>, owner: &str, id: &str, payload:
 pub(crate) fn requested_protocol(conn: &Connection, owner: &str, id: &str) -> Result<AcpProtocolPreference> {
     let config: Option<String> = conn
         .query_row(
-            "SELECT requested_config FROM session_attach_evidence WHERE owner_id=?1 AND session_id=?2",
+            "SELECT requested_config FROM session_attach_evidence WHERE owner_id = ?1 AND session_id=?2",
             params![owner, id],
             |r| r.get(0),
         )
@@ -103,7 +103,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
         return Ok(vec![]);
     }
     let (raw, agent, version): (Option<String>, String, Option<u16>) = tx.query_row(
-        "SELECT background_state,agent,acp_protocol FROM sessions WHERE owner_id=?1 AND id=?2",
+        "SELECT background_state,agent,acp_protocol FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
@@ -120,7 +120,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
         };
         state.adapter_idle = activity == "idle";
         let open: bool = tx.query_row(
-            "SELECT open_turn_id IS NOT NULL FROM sessions WHERE owner_id=?1 AND id=?2",
+            "SELECT open_turn_id IS NOT NULL FROM sessions WHERE owner_id = ?1 AND id=?2",
             params![owner, id],
             |r| r.get(0),
         )?;
@@ -131,7 +131,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
             activity
         };
         tx.execute(
-            "UPDATE sessions SET activity=?3 WHERE owner_id=?1 AND id=?2 AND lifecycle='active'",
+            "UPDATE sessions SET activity=?3 WHERE owner_id = ?1 AND id=?2 AND lifecycle='active'",
             params![owner, id, activity],
         )?;
         state.reported = false;
@@ -248,7 +248,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
 /// the host's logical completion releases that boundary while a turn is open.
 pub(crate) fn turn_ended(tx: &Transaction<'_>, owner: &str, id: &str, ts: &str) -> Result<Vec<EventDto>> {
     let raw: Option<String> = tx.query_row(
-        "SELECT background_state FROM sessions WHERE owner_id=?1 AND id=?2",
+        "SELECT background_state FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
         |r| r.get(0),
     )?;
@@ -259,7 +259,7 @@ pub(crate) fn turn_ended(tx: &Transaction<'_>, owner: &str, id: &str, ts: &str) 
     state.idle = state.adapter_idle;
     if state.idle {
         tx.execute(
-            "UPDATE sessions SET activity='idle' WHERE owner_id=?1 AND id=?2 AND lifecycle='active'",
+            "UPDATE sessions SET activity='idle' WHERE owner_id = ?1 AND id=?2 AND lifecycle='active'",
             params![owner, id],
         )?;
     }
@@ -329,7 +329,7 @@ fn persist(tx: &Transaction<'_>, owner: &str, id: &str, mut state: State, ts: &s
         })
     };
     tx.execute(
-        "UPDATE sessions SET background_state=?3,background_info=?4 WHERE owner_id=?1 AND id=?2",
+        "UPDATE sessions SET background_state=?3,background_info=?4 WHERE owner_id = ?1 AND id=?2",
         params![
             owner,
             id,

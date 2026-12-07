@@ -29,3 +29,18 @@ Fresh integration validation: workspace/all-target check, 761 Rust tests,
 adapter manifest check and strict workspace/all-target Clippy passed. Source
 review found no additional integration blockers. Full platform release
 qualification remains external acceptance; local checks ran on Linux.
+
+## CI completion follow-up
+
+Rebased again onto `6c80a34b` (operator queue resume confirmation). Historical
+migration fixtures now rewind ACP objects before older schema rollbacks. The
+owner-isolation audit covers both new SQL modules; parameter comparisons use its
+standard whitespace format without changing predicates. Browser fixtures compile
+one shared host in an isolated global setup, retaining CI compiler profile
+settings, outside browser hook deadlines.
+
+Fresh local validation: affected historical migration suites (237 tests), SQL
+owner audit (4), compiler environment regression, full browser suite (209 passed,
+15 skipped), web unit suite (2951), session library (229), prompt queue (51),
+TypeScript and strict workspace/all-target Clippy. Final server CI is required
+before removing draft and requesting Marcin's review and merge.
