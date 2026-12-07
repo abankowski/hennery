@@ -307,3 +307,67 @@ async fn unsupported_version_error_restarts_process_before_v1_initialization() {
     })
     .await;
 }
+
+#[tokio::test]
+async fn native_claude_steers_over_prompt_and_holds_intermediate_idle() {
+    use hennery_host::profile::Profile;
+    use hennery_proto::frames::SteeringOutcome;
+    let (uplink, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let mut agent = AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-v2")).unwrap();
+    agent.env.push(("FAKE_ACP_NATIVE".into(), "1".into()));
+    let handle = session::launch(
+        uplink.clone(),
+        Launch {
+            hooks: None,
+            request_id: "start".into(),
+            session_id: "s".into(),
+            attach: Attach::New,
+            config: SessionConfig {
+                protocol: AcpProtocolPreference::V2,
+                ..Default::default()
+            },
+            agent,
+            cwd: std::env::temp_dir(),
+            profile: Profile::Claude,
+            mcp_servers: vec![],
+            mcp_source_policy: None,
+        },
+        SessionOptions::default(),
+    );
+    wait(&uplink, started).await;
+    assert!(handle.send(SessionCmd::Prompt {
+        request_id: "p".into(),
+        turn_id: "turn".into(),
+        content: vec![json!({"type":"text","text":"hi"})],
+        plugin_context: None
+    }));
+    wait(&uplink, |fs|fs.iter().any(|f|matches!(f,HostFrame::Session{body:SessionBody::AcpUpdate{payload,..},..} if payload["update"]["state"]=="running"))).await;
+    assert!(handle.send(SessionCmd::Steer {
+        request_id: "steer".into(),
+        turn_id: "turn".into(),
+        content: vec![json!({"type":"text","text":"change"})]
+    }));
+    wait(&uplink, |fs|fs.iter().any(|f|matches!(f,HostFrame::Session{body:SessionBody::AcpUpdate{payload,..},..} if payload["update"]["state"]=="idle"))).await;
+    assert!(
+        !ended(&uplink.pending().unwrap()),
+        "idle before delivery acknowledgement must not finish the logical turn"
+    );
+    let frames = wait(&uplink, ended).await;
+    assert!(frames.iter().any(|f|matches!(f,HostFrame::Session{body:SessionBody::SteeringResult{request_id,outcome:SteeringOutcome::Injected},..} if request_id=="steer")));
+    assert_eq!(
+        frames
+            .iter()
+            .filter(|f| matches!(
+                f,
+                HostFrame::Session {
+                    body: SessionBody::TurnEnded { .. },
+                    ..
+                }
+            ))
+            .count(),
+        1
+    );
+    assert!(handle.send(SessionCmd::Close {
+        request_id: "close".into()
+    }));
+}

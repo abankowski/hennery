@@ -1,3 +1,6 @@
+> Historical audit (2026-11-20). Superseded for Claude 0.115.0 by
+> [the native steering experiment](../2026-12-07-native-v2-steering/README.md).
+
 # Claude v2 steering audit
 
 Inspected the published @agentclientprotocol/claude-agent-acp 0.109.0 npm

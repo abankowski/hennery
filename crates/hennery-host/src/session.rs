@@ -1085,8 +1085,23 @@ impl Actor {
                 });
             }
         };
-        let params = serde_json::json!({"sessionId":session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}});
-        let request = UntypedMessage::new("_session/steering", params).expect("JSON value is serializable");
+        let native = conn.native_steering();
+        let params = if native {
+            serde_json::json!({"sessionId":session,"prompt":blocks,"idempotencyKey":format!("hennery-steer:{request_id}")})
+        } else {
+            serde_json::json!({"sessionId":session,"prompt":blocks,"_meta":{"steering":{"idleBehavior":"promptRequired"}}})
+        };
+        let delivery = native
+            .then(|| conn.begin_native_delivery(&session.to_string()))
+            .flatten();
+        if native && delivery.is_none() {
+            return self.emit(SessionBody::SteeringResult {
+                request_id,
+                outcome: SteeringOutcome::PromptRequired,
+            });
+        }
+        let request = UntypedMessage::new(if native { "session/prompt" } else { "_session/steering" }, params)
+            .expect("JSON value is serializable");
         let replies = replies.clone();
         let id = request_id.clone();
         // Wire-ordered callback. A transport loss without an adapter reply is
@@ -1094,7 +1109,17 @@ impl Actor {
         if conn
             .prepare_request(request)
             .on_receiving_result(move |result| async move {
+                if let Some(delivery) = delivery {
+                    delivery.finish(
+                        result
+                            .as_ref()
+                            .is_ok_and(|value| value.get("messageId").and_then(Value::as_str).is_some()),
+                    );
+                }
                 let outcome = match result {
+                    Ok(value) if native && value.get("messageId").and_then(Value::as_str).is_some() => {
+                        SteeringOutcome::Injected
+                    }
                     Ok(value) => match value.get("outcome").and_then(Value::as_str) {
                         Some("injected") => SteeringOutcome::Injected,
                         Some("promptRequired") => SteeringOutcome::PromptRequired,
@@ -2824,13 +2849,14 @@ async fn negotiate(
         .block_task()
         .await
         .map_err(|err| StartError::acp(err, false))?;
-    let steering_supported = init
-        .meta
-        .as_ref()
-        .and_then(|m| m.get("steering"))
-        .and_then(|s| s.get("supported"))
-        .and_then(Value::as_bool)
-        == Some(true);
+    let steering_supported = conn.native_steering()
+        || init
+            .meta
+            .as_ref()
+            .and_then(|m| m.get("steering"))
+            .and_then(|s| s.get("supported"))
+            .and_then(Value::as_bool)
+            == Some(true);
     if let Some(sent) = codex_trust {
         crate::hook_sets::trust_codex_driver(conn, &cwd, sent)
             .await

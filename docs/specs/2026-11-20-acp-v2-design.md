@@ -141,20 +141,25 @@ ACP v2 is a draft. Pin the audited schema/SDK revision before implementation.
 
 ## Implemented compatibility boundary
 
-The implementation uses Rust ACP SDK 5.4.0 / schema 1.19.0, Codex ACP 2.8.0
-with Codex CLI 0.170.0, and Claude ACP 0.109.0 with Claude Agent SDK 0.3.328.
+The implementation uses Rust ACP SDK 5.6.1 / schema 1.22.0, Codex ACP 2.13.0
+with Codex CLI 0.174.0, and Claude ACP 0.115.0 with Claude Agent SDK 0.3.336.
 Existing sessions default to v1. Effective protocol and fallback reasons are
 reported separately from the requested preference.
 
-Managed Claude's current v2 adapter omits its existing steering extension.
-Upstream support is proposed in
-https://github.com/agentclientprotocol/claude-agent-acp/pull/1682.
-Claude v2 remains gated until that change is merged, published in an adapter
-release, and verified with steering and background tasks together.
-Automatic mode therefore restarts with v1 before session creation; strict v2
-refuses with an explicit feature-gap error. Do not remove steering silently or
-claim that normal prompt queueing is equivalent to steering injection. Codex's
-advertised v2 steering permits its v2 path. Claude's missing numeric exit outcome
+Claude adapter 0.115.0 has a verified native priority-prompt path. When it
+advertises no steering extension, Hennery uses `session/prompt` with a stable
+idempotency key and waits for `messageId` before recording delivery. The host
+atomically reserves the current logical turn before sending; if the host has
+already observed its completion, it returns `promptRequired` without sending.
+An adapter-side boundary after reservation can still start a new SDK turn;
+this path does not promise the extension's atomic idleBehavior contract.
+Pending native deliveries fence logical completion across intermediate idle.
+Raw ACP updates remain unchanged, and persisted task groups finish only after
+both adapter idle and logical host completion. An advertised extension retains
+priority over this compatibility strategy. Unverified adapter versions retain
+the existing strict refusal / fresh-v1-process fallback.
+
+Claude's missing numeric exit outcome
 policy remains implemented for compatible v2 sessions/adapters.
 
 The actor conservatively prevents parking unresolved known background tasks even

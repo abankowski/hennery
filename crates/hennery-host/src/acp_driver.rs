@@ -18,11 +18,99 @@ use tokio::sync::oneshot;
 struct Completion {
     reply: oneshot::Sender<agent_client_protocol::Result<Value>>,
     started: bool,
+    carried: CarriedUsage,
+}
+
+#[derive(Default)]
+struct CarriedUsage {
+    seen: bool,
+    incomplete: bool,
+    usage: Option<Box<hennery_proto::usage::TurnUsage>>,
+}
+impl CarriedUsage {
+    fn add(&mut self, update: &Value) {
+        self.seen = true;
+        let response = json!({"stopReason":"end_turn","usage":update.get("usage"),"_meta":update.get("_meta")});
+        let usage = serde_json::from_value(response)
+            .ok()
+            .and_then(|r| crate::usage::from_response(&r, crate::profile::Profile::Claude));
+        let Some(next) = usage else {
+            self.incomplete = true;
+            return;
+        };
+        if let Some(total) = &mut self.usage {
+            if !total.tokens.add(&next.tokens) {
+                self.incomplete = true;
+            }
+            if total.models.is_empty() || next.models.is_empty() {
+                total.models.clear();
+            } else {
+                for model in next.models {
+                    if let Some(old) = total.models.iter_mut().find(|old| old.model == model.model) {
+                        if !old.tokens.add(&model.tokens) {
+                            self.incomplete = true;
+                        }
+                    } else {
+                        total.models.push(model);
+                    }
+                }
+                if total.models.len() > 32 {
+                    total.models.clear();
+                }
+            }
+        } else {
+            self.usage = Some(next);
+        }
+    }
+    fn finish(mut self, update: &Value) -> Value {
+        let mut result = json!({"stopReason":update["stopReason"].as_str().unwrap_or("end_turn"),"usage":update.get("usage"),"_meta":update.get("_meta")});
+        if !self.seen {
+            return result;
+        }
+        self.add(update);
+        if self.incomplete {
+            result["usage"] = Value::Null;
+            return result;
+        }
+        if let Some(usage) = self.usage {
+            result["usage"] = token_wire(&usage.tokens, false);
+            let mut meta = update
+                .get("_meta")
+                .filter(|v| v.is_object())
+                .cloned()
+                .unwrap_or(json!({}));
+            if !meta["quota"].is_object() {
+                meta["quota"] = json!({});
+            }
+            meta["quota"]["token_count"] = token_wire(&usage.tokens, true);
+            meta["quota"]["model_usage"] = json!(
+                usage
+                    .models
+                    .iter()
+                    .map(|m| json!({"model":m.model,"token_count":token_wire(&m.tokens,true)}))
+                    .collect::<Vec<_>>()
+            );
+            result["_meta"] = meta;
+        }
+        result
+    }
+}
+fn token_wire(tokens: &hennery_proto::usage::TokenUsage, quota: bool) -> Value {
+    let mut value = json!({"inputTokens":tokens.input_tokens,"outputTokens":tokens.output_tokens,"totalTokens":tokens.total_tokens});
+    if let Some(n) = tokens.cache_read_tokens {
+        value[if quota { "cachedInputTokens" } else { "cachedReadTokens" }] = json!(n);
+    }
+    if let Some(n) = tokens.cache_write_tokens {
+        value["cachedWriteTokens"] = json!(n);
+    }
+    value
 }
 
 #[derive(Default)]
 struct Lifecycle {
     pending: BTreeMap<String, Completion>,
+    deliveries: BTreeMap<String, usize>,
+    idle: BTreeMap<String, Value>,
 }
 
 /// A locally verified reason to restart the adapter with v1, before creating
@@ -57,6 +145,7 @@ pub(crate) struct Driver {
     prefer_v2: bool,
     allow_v1: bool,
     require_steering: bool,
+    native_steering: Arc<std::sync::atomic::AtomicBool>,
     retry_v1: Arc<Mutex<Option<RetryV1>>>,
     fallback: Arc<Mutex<Option<String>>>,
     lifecycle: Arc<Mutex<Lifecycle>>,
@@ -71,6 +160,7 @@ impl Driver {
             prefer_v2,
             allow_v1,
             require_steering: false,
+            native_steering: Arc::default(),
             retry_v1: Arc::default(),
             fallback: Arc::new(Mutex::new(None)),
             lifecycle: Arc::default(),
@@ -83,6 +173,23 @@ impl Driver {
     pub fn with_steering_required(mut self, required: bool) -> Self {
         self.require_steering = required;
         self
+    }
+
+    pub fn native_steering(&self) -> bool {
+        self.native_steering.load(Ordering::SeqCst)
+    }
+
+    pub fn begin_native_delivery(&self, session: &str) -> Option<NativeDelivery> {
+        let mut lifecycle = self.lifecycle.lock().expect("lifecycle lock");
+        if !lifecycle.pending.contains_key(session) {
+            return None;
+        }
+        *lifecycle.deliveries.entry(session.into()).or_default() += 1;
+        Some(NativeDelivery {
+            driver: self.clone(),
+            session: session.into(),
+            finished: false,
+        })
     }
 
     pub fn retry_v1(&self) -> Option<RetryV1> {
@@ -121,12 +228,22 @@ impl Driver {
         let update = &payload["update"];
         let mut lifecycle = self.lifecycle.lock().expect("lifecycle lock");
         if matches!(update["state"].as_str(), Some("running" | "requires_action")) {
+            let previous = lifecycle.idle.remove(session);
             if let Some(completion) = lifecycle.pending.get_mut(session) {
+                if let Some(previous) = previous {
+                    completion.carried.add(&previous["update"]);
+                }
                 completion.started = true;
             }
             return;
         }
         if update["state"] != "idle" {
+            return;
+        }
+        if lifecycle.deliveries.get(session).copied().unwrap_or(0) > 0 {
+            if !lifecycle.idle.contains_key(session) || update.get("stopReason").is_some() {
+                lifecycle.idle.insert(session.into(), payload.clone());
+            }
             return;
         }
         let reason = update.get("stopReason").and_then(Value::as_str);
@@ -140,7 +257,7 @@ impl Driver {
             let result = if reason == "error" {
                 Err(Error::internal_error().data(update.get("error").cloned().unwrap_or(Value::Null)))
             } else {
-                Ok(json!({"stopReason":reason,"usage":update.get("usage"),"_meta":update.get("_meta")}))
+                Ok(completion.carried.finish(update))
             };
             let _ = completion.reply.send(result);
         }
@@ -161,6 +278,61 @@ impl Driver {
             _response: PhantomData,
         }
     }
+}
+
+/// A delivery owns its lifecycle fence even if registering the callback fails.
+pub(crate) struct NativeDelivery {
+    driver: Driver,
+    session: String,
+    finished: bool,
+}
+impl NativeDelivery {
+    pub fn finish(mut self, accepted: bool) {
+        self.release(accepted);
+    }
+    fn release(&mut self, accepted: bool) {
+        if self.finished {
+            return;
+        }
+        self.finished = true;
+        let mut lifecycle = self.driver.lifecycle.lock().expect("lifecycle lock");
+        let count = lifecycle.deliveries.get_mut(&self.session).expect("owned delivery");
+        *count -= 1;
+        let remaining = *count;
+        let idle = if accepted || remaining == 0 {
+            lifecycle.idle.remove(&self.session)
+        } else {
+            None
+        };
+        if accepted && let Some(idle) = idle.as_ref() {
+            // Its SDK echo precedes the next running snapshot. Do not finish
+            // on the boundary of the old turn that preceded that echo.
+            if let Some(completion) = lifecycle.pending.get_mut(&self.session) {
+                completion.started = false;
+                completion.carried.add(&idle["update"]);
+            }
+        }
+        if remaining > 0 {
+            return;
+        }
+        lifecycle.deliveries.remove(&self.session);
+        drop(lifecycle);
+        if !accepted && let Some(idle) = idle {
+            self.driver.observe(&idle);
+        }
+    }
+}
+impl Drop for NativeDelivery {
+    fn drop(&mut self) {
+        self.release(false);
+    }
+}
+
+fn native_claude(response: &Value) -> bool {
+    // Expand only after testing the native delivery contract on that release.
+    response.pointer("/info/name").and_then(Value::as_str) == Some("@agentclientprotocol/claude-agent-acp")
+        && response.pointer("/info/version").and_then(Value::as_str) == Some("0.115.0")
+        && response.pointer("/_meta/steering/supported").and_then(Value::as_bool) != Some(true)
 }
 
 pub(crate) struct Request<T> {
@@ -210,6 +382,7 @@ impl<T: JsonRpcResponse> Request<T> {
                 Completion {
                     reply: tx,
                     started: false,
+                    carried: CarriedUsage::default(),
                 },
             );
             Some(rx)
@@ -334,7 +507,10 @@ impl Driver {
         }
         // Validate required v2 handshake fields before adapting the catalogue.
         let _: agent_client_protocol::v2::schema::InitializeResponse = serde_json::from_value(response.clone())?;
-        if self.require_steering && response.pointer("/_meta/steering/supported").and_then(Value::as_bool) != Some(true)
+        self.native_steering.store(native_claude(&response), Ordering::SeqCst);
+        if self.require_steering
+            && !self.native_steering()
+            && response.pointer("/_meta/steering/supported").and_then(Value::as_bool) != Some(true)
         {
             let reason = RetryV1::SteeringUnavailable;
             *self.retry_v1.lock().expect("retry cause lock") = Some(reason);
@@ -532,6 +708,164 @@ mod tests {
             assert_eq!(result.is_ok(), allow);
             assert_eq!(driver.fallback().is_some(), allow);
             task.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn native_delivery_holds_idle_until_its_ack_and_next_foreground_boundary() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        let response = driver
+            .send_request(agent_client_protocol::v1::schema::PromptRequest::new("s", vec![]))
+            .block_task();
+        let request = read(&mut reader).await;
+        write(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"messageId":"first"}}),
+        )
+        .await;
+        let native = driver.begin_native_delivery("s").unwrap();
+        for state in ["running", "idle"] {
+            driver.observe(&json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":state,"usage":{"inputTokens":2,"outputTokens":3,"totalTokens":5}}}));
+        }
+        let mut response = Box::pin(response);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut response)
+                .await
+                .is_err()
+        );
+        native.finish(true);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut response)
+                .await
+                .is_err()
+        );
+        for state in ["running", "idle"] {
+            driver.observe(&json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":state,"usage":{"inputTokens":2,"outputTokens":3,"totalTokens":5}}}));
+        }
+        let response = response.await.unwrap();
+        assert_eq!(serde_json::to_value(response).unwrap()["usage"]["totalTokens"], 10);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn rejected_native_delivery_releases_the_old_idle_boundary() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        let response = driver
+            .send_request(agent_client_protocol::v1::schema::PromptRequest::new("s", vec![]))
+            .block_task();
+        let request = read(&mut reader).await;
+        write(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"messageId":"first"}}),
+        )
+        .await;
+        let native = driver.begin_native_delivery("s").unwrap();
+        for state in ["running", "idle"] {
+            driver.observe(&json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":state}}));
+        }
+        drop(native);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_secs(2), response)
+                .await
+                .unwrap()
+                .is_ok()
+        );
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn verified_claude_can_negotiate_native_steering_without_extension() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        let driver = driver.with_steering_required(true);
+        let command = driver.clone();
+        let init = tokio::spawn(async move {
+            command
+                .send_request(agent_client_protocol::v1::schema::InitializeRequest::new(
+                    agent_client_protocol::schema::ProtocolVersion::V1,
+                ))
+                .block_task()
+                .await
+        });
+        let request = read(&mut reader).await;
+        write(&mut writer, json!({"jsonrpc":"2.0","id":request["id"],"result":{"protocolVersion":2,"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.115.0"},"capabilities":{"session":{}}}})).await;
+        assert!(init.await.unwrap().is_ok());
+        assert!(driver.native_steering());
+        assert!(driver.retry_v1().is_none());
+        task.abort();
+    }
+
+    #[test]
+    fn native_usage_aggregates_models_and_keeps_unknown_cache_counts_unknown() {
+        let mut usage = CarriedUsage::default();
+        usage.add(&json!({"usage":{"inputTokens":2,"outputTokens":3,"totalTokens":5},"_meta":{"quota":{"model_usage":[{"model":"m","token_count":{"inputTokens":2,"outputTokens":3,"totalTokens":5}}]}}}));
+        let result = usage.finish(&json!({"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":4,"cachedReadTokens":2},"_meta":{"quota":{"model_usage":[{"model":"m","token_count":{"inputTokens":1,"outputTokens":1,"totalTokens":4,"cachedInputTokens":2}}]}}}));
+        assert_eq!(result["usage"]["totalTokens"], 9);
+        assert!(result["usage"].get("cachedReadTokens").is_none());
+        assert_eq!(
+            result["_meta"]["quota"]["model_usage"][0]["token_count"]["totalTokens"],
+            9
+        );
+        let mut missing = CarriedUsage::default();
+        missing.add(&json!({}));
+        assert!(
+            missing.finish(&json!({"usage":{"inputTokens":1,"outputTokens":1,"totalTokens":2}}))["usage"].is_null()
+        );
+    }
+
+    #[tokio::test]
+    async fn multiple_native_deliveries_and_cancel_keep_one_logical_boundary() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        let response = driver
+            .send_request(agent_client_protocol::v1::schema::PromptRequest::new("s", vec![]))
+            .block_task();
+        let request = read(&mut reader).await;
+        write(
+            &mut writer,
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"messageId":"first"}}),
+        )
+        .await;
+        let first = driver.begin_native_delivery("s").unwrap();
+        let second = driver.begin_native_delivery("s").unwrap();
+        for state in ["running", "idle"] {
+            driver.observe(&json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":state}}));
+        }
+        first.finish(true);
+        second.finish(false);
+        let mut response = Box::pin(response);
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(20), &mut response)
+                .await
+                .is_err()
+        );
+        driver
+            .send_notification(agent_client_protocol::v1::schema::CancelNotification::new("s"))
+            .unwrap();
+        assert_eq!(read(&mut reader).await["method"], "session/cancel");
+        for state in ["running", "idle"] {
+            driver.observe(&json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":state,"stopReason":"cancelled"}}));
+        }
+        assert_eq!(
+            response.await.unwrap().stop_reason,
+            agent_client_protocol::v1::schema::StopReason::Cancelled
+        );
+        assert!(driver.begin_native_delivery("s").is_none());
+        task.abort();
+    }
+
+    #[test]
+    fn native_claude_is_an_exact_verified_identity_not_a_generic_v2_assumption() {
+        assert!(native_claude(
+            &json!({"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.115.0"}})
+        ));
+        for (name, version) in [
+            ("fixture", "0.115.0"),
+            ("@agentclientprotocol/claude-agent-acp", "0.109.0"),
+            ("@agentclientprotocol/claude-agent-acp", "0.116.0"),
+        ] {
+            assert!(!native_claude(&json!({"info":{"name":name,"version":version}})));
         }
     }
 

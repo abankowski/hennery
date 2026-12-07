@@ -4633,6 +4633,7 @@ impl Store {
                 } else {
                     tx.execute("UPDATE turns SET usage_at=?4 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
                         params![self.owner,session_id,turn_id,ts])?;
+                    created.extend(crate::background::turn_ended(&tx, &self.owner, session_id, &ts)?);
                     edge = Some(PushEdge::TurnEnded(*outcome));
                     if matches!(outcome, TurnOutcome::Completed | TurnOutcome::Failed) {
                         crate::review::record(&tx, &self.owner, session_id, fact_id)?;

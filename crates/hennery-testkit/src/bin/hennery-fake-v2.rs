@@ -24,6 +24,8 @@ fn main() {
         .ok()
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(2);
+    let native = std::env::var("FAKE_ACP_NATIVE").as_deref() == Ok("1");
+    let mut native_prompts = 0;
     let mut wire_version = selected;
     for line in io::stdin().lock().lines() {
         let Ok(line) = line else { break };
@@ -65,7 +67,9 @@ fn main() {
         }
         let result = match method {
             "initialize" => {
-                if selected == 1 {
+                if native {
+                    json!({"protocolVersion":2,"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.115.0"},"capabilities":{"session":{}}})
+                } else if selected == 1 {
                     json!({"protocolVersion":1,"agentCapabilities":{}})
                 } else {
                     json!({"protocolVersion":2,"info":{"name":"fixture","version":"0"},"capabilities":{"session":{}},"_meta":{"steering":{"supported":std::env::var("FAKE_ACP_STEERING").as_deref()==Ok("1")}}})
@@ -73,7 +77,39 @@ fn main() {
             }
             "session/new" | "session/resume" | "session/load" => json!({"sessionId":"fixture","configOptions":[]}),
             "session/prompt" => {
-                if selected == 1 {
+                if native {
+                    native_prompts += 1;
+                    if native_prompts == 1 {
+                        send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"first"}}));
+                        update(
+                            &out,
+                            json!({"sessionUpdate":"state_update","state":"running","background":[]}),
+                        );
+                    } else {
+                        assert!(
+                            message["params"]["idempotencyKey"]
+                                .as_str()
+                                .unwrap()
+                                .starts_with("hennery-steer:")
+                        );
+                        update(
+                            &out,
+                            json!({"sessionUpdate":"state_update","state":"idle","background":[]}),
+                        );
+                        std::thread::sleep(Duration::from_millis(150));
+                        send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"steered"}}));
+                        update(
+                            &out,
+                            json!({"sessionUpdate":"state_update","state":"running","background":[]}),
+                        );
+                        std::thread::sleep(Duration::from_millis(50));
+                        update(
+                            &out,
+                            json!({"sessionUpdate":"state_update","state":"idle","background":[]}),
+                        );
+                    }
+                    continue;
+                } else if selected == 1 {
                     json!({"stopReason":"end_turn"})
                 } else {
                     send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"m"}}));

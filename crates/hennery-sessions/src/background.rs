@@ -12,6 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Default, Serialize, Deserialize)]
 struct State {
     idle: bool,
+    #[serde(default)]
+    adapter_idle: bool,
     reported: bool,
     members: BTreeMap<String, Entry>,
     retired: BTreeSet<String>,
@@ -116,7 +118,18 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
             Some("idle") => "idle",
             _ => "running",
         };
-        state.idle = activity == "idle";
+        state.adapter_idle = activity == "idle";
+        let open: bool = tx.query_row(
+            "SELECT open_turn_id IS NOT NULL FROM sessions WHERE owner_id=?1 AND id=?2",
+            params![owner, id],
+            |r| r.get(0),
+        )?;
+        state.idle = state.adapter_idle && !open;
+        let activity = if state.adapter_idle && open {
+            "running"
+        } else {
+            activity
+        };
         tx.execute(
             "UPDATE sessions SET activity=?3 WHERE owner_id=?1 AND id=?2 AND lifecycle='active'",
             params![owner, id, activity],
@@ -228,6 +241,32 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
             }
         }
     }
+    persist(tx, owner, id, state, ts)
+}
+
+/// The adapter can emit idle between a deferred steer and its SDK echo. Only
+/// the host's logical completion releases that boundary while a turn is open.
+pub(crate) fn turn_ended(tx: &Transaction<'_>, owner: &str, id: &str, ts: &str) -> Result<Vec<EventDto>> {
+    let raw: Option<String> = tx.query_row(
+        "SELECT background_state FROM sessions WHERE owner_id=?1 AND id=?2",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    let Some(raw) = raw else {
+        return Ok(vec![]);
+    };
+    let mut state: State = serde_json::from_str(&raw)?;
+    state.idle = state.adapter_idle;
+    if state.idle {
+        tx.execute(
+            "UPDATE sessions SET activity='idle' WHERE owner_id=?1 AND id=?2 AND lifecycle='active'",
+            params![owner, id],
+        )?;
+    }
+    persist(tx, owner, id, state, ts)
+}
+
+fn persist(tx: &Transaction<'_>, owner: &str, id: &str, mut state: State, ts: &str) -> Result<Vec<EventDto>> {
     let mut events = vec![];
     if state.idle
         && state.reported
@@ -319,6 +358,50 @@ mod tests {
             )
             .unwrap()
     }
+    #[test]
+    fn intermediate_idle_keeps_group_until_logical_turn_ends() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "claude", "/tmp", "hat", None).unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE sessions SET lifecycle='active',acp_protocol=2,open_turn_id='t' WHERE id='s'",
+                [],
+            )
+            .unwrap();
+        update(
+            &store,
+            1,
+            json!({"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"t"}]}),
+        );
+        update(
+            &store,
+            2,
+            json!({"sessionUpdate":"terminal_update","terminalId":"t","exitStatus":{}}),
+        );
+        let events = update(
+            &store,
+            3,
+            json!({"sessionUpdate":"state_update","state":"idle","background":[]}),
+        );
+        assert!(!events.iter().any(|e| e.kind == "background_tasks_finished"));
+        let activity: String = store
+            .conn()
+            .query_row("SELECT activity FROM sessions WHERE id='s'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(activity, "running");
+        let mut conn = store.conn();
+        let tx = conn.transaction().unwrap();
+        tx.execute("UPDATE sessions SET open_turn_id=NULL WHERE id='s'", [])
+            .unwrap();
+        let events = turn_ended(&tx, store.owner_id(), "s", "now").unwrap();
+        assert_eq!(
+            events.iter().filter(|e| e.kind == "background_tasks_finished").count(),
+            1
+        );
+        assert!(turn_ended(&tx, store.owner_id(), "s", "now").unwrap().is_empty());
+    }
+
     #[test]
     fn persisted_group_counts_and_summary_are_idempotent() {
         let store = Store::open_in_memory().unwrap();
