@@ -130,6 +130,7 @@ dependencies = [
  "serde_json",
  "serde_with",
  "strum",
+ "uuid",
 ]
 
 [[package]]
@@ -1817,6 +1818,7 @@ dependencies = [
 name = "hennery-view"
 version = "0.10.0"
 dependencies = [
+ "base64 0.23.1",
  "hennery-proto",
  "schemars 1.2.3",
  "serde",

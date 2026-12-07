@@ -181,7 +181,7 @@ pub async fn execute(
                 }
             }
             if standalone && let Some(defaults) = state.hosts.session_defaults(caller.hat_id(), agent)? {
-                crate::api::fill_defaults(&mut args.config, defaults.config);
+                crate::api::fill_defaults(&mut args.config, defaults.config, false);
             }
             let required = crate::delegation_runtime::launch_configuration(&catalog, &args.config);
             ensure!(config_offered(&catalog, &required), "configuration_unavailable");

@@ -1,14 +1,14 @@
 import { expect, test, type Page } from '@playwright/test'
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, unlinkSync } from 'node:fs'
-import { homedir, tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
 import { startCollector } from './collector'
 import { defaultHostDir, FAKE_ACP, testHost } from './host'
-import { BIN, spawnHennery, type ChildProcess } from './spawn'
+import { spawnHennery, type ChildProcess } from './spawn'
 
 const PASSWORD = 'correct horse battery staple'
 test.use({ actionTimeout: 15_000 })
-let harness: string, compilerScratch: string
+const harness = resolve('../target/hennery-delegation-host')
 
 async function end(child: ChildProcess | undefined) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return
@@ -17,26 +17,6 @@ async function end(child: ChildProcess | undefined) {
   const bound = setTimeout(() => child.kill('SIGKILL'), 5000)
   await exited; clearTimeout(bound)
 }
-
-test.beforeAll(async () => {
-  test.setTimeout(180_000)
-  compilerScratch = mkdtempSync(join(tmpdir(), 'hennery-source-policy-compiler-'))
-  const cargoHome = join(dirname(BIN), '..', 'source-policy-compiler-home')
-  const cache = process.env.CARGO_HOME ?? join(homedir(), '.cargo')
-  mkdirSync(cargoHome, { recursive: true })
-  for (const part of ['registry', 'git']) if (existsSync(join(cache, part)) && !existsSync(join(cargoHome, part))) {
-    const target = join(cargoHome, part)
-    if (lstatSync(target, { throwIfNoEntry: false })?.isSymbolicLink()) unlinkSync(target)
-    symlinkSync(join(cache, part), target, 'dir')
-  }
-  const toolchain = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:NIX_|SDKROOT$|CC$|CXX$|AR$|PKG_CONFIG_PATH$|PKG_CONFIG_LIBDIR$|OPENSSL_DIR$|LIBCLANG_PATH$|RUSTFLAGS$|CARGO_ENCODED_RUSTFLAGS$)/.test(key)))
-  const build = spawnHennery([resolve('e2e/build-delegation-host.sh')], compilerScratch, { ...toolchain, CARGO_HOME: cargoHome, CARGO_BUILD_JOBS: '2' }, ['ignore', 'ignore', 'pipe'], '/bin/sh')
-  let output = ''; build.stderr?.on('data', chunk => { output += chunk })
-  const code = await new Promise<number | null>((done, fail) => { build.once('error', fail); build.once('exit', done) })
-  expect(code, output).toBe(0)
-  harness = join(dirname(BIN), '..', 'hennery-delegation-host')
-})
-test.afterAll(() => { if (compilerScratch) rmSync(compilerScratch, { recursive: true, force: true }) })
 
 async function report(page: Page, width: number) {
   const toggle = page.getByRole('button', { name: 'Session details', exact: true })
