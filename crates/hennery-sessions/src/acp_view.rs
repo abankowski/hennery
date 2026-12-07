@@ -15,7 +15,7 @@ fn identity(event: &EventDto) -> Option<(String, String)> {
     let update = payload.get("update").unwrap_or(payload);
     let (kind, field) = match update["sessionUpdate"].as_str()? {
         "terminal_update" | "terminal_output_chunk" => ("terminal", "terminalId"),
-        "tool_call_update" | "tool_call_content_chunk" => ("tool", "toolCallId"),
+        "tool_call" | "tool_call_update" | "tool_call_content_chunk" => ("tool", "toolCallId"),
         "agent_message" | "agent_message_chunk" => ("message", "messageId"),
         "agent_thought" | "agent_thought_chunk" => ("thought", "messageId"),
         _ => return None,

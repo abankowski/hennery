@@ -3190,3 +3190,117 @@ fn the_sse_reader_decodes_a_character_split_across_chunks() {
     }
     whole(reader.next());
 }
+
+/// Start and patches share identity; group paging hydrates late updates.
+#[tokio::test]
+async fn tool_lifecycle_keeps_one_card_live_replayed_and_group_paged() {
+    use hennery_proto::frames::{Indexed, SessionBody};
+    use std::collections::BTreeMap;
+    for protocol in [1, 2] {
+        let c = Collector::start().await;
+        let store = &c.state.store;
+        store.create_session("s", "h", "claude", "/tmp", "hat", None).unwrap();
+        store
+            .ingest(
+                "s",
+                1,
+                &SessionBody::SessionStarted {
+                    request_id: "r".into(),
+                    agent_session_id: "lineage".into(),
+                    indexed: Indexed {
+                        acp_protocol: Some(protocol),
+                        ..Default::default()
+                    },
+                    agent_home: None,
+                },
+            )
+            .unwrap();
+        let mut live = hennery_view::Fold::new();
+        let mut cards = BTreeMap::new();
+        let updates = [
+            json!({"sessionUpdate":"tool_call","toolCallId":"call","title":"Read fixture","kind":"read","status":"pending","rawInput":{"path":"fixture.txt"}}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"in_progress"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed"}),
+        ];
+        for (i, update) in updates.into_iter().enumerate() {
+            let events = store
+                .ingest(
+                    "s",
+                    i as u64 + 2,
+                    &SessionBody::AcpUpdate {
+                        indexed: Indexed {
+                            acp_protocol: Some(protocol),
+                            ..Default::default()
+                        },
+                        payload: json!({"sessionId":"lineage","update":update}),
+                    },
+                )
+                .unwrap();
+            for event in events {
+                live.apply(&event, &none_answerable);
+                for item in live.take() {
+                    if matches!(item.body, Body::ToolCall(_)) {
+                        cards.insert(item.id.clone(), item);
+                    }
+                }
+            }
+            assert_eq!(cards.len(), 1, "protocol {protocol}, stage {i}");
+        }
+        let check = |items: &[Item]| {
+            let calls: Vec<_> = items
+                .iter()
+                .filter(|item| matches!(item.body, Body::ToolCall(_)))
+                .collect();
+            assert_eq!(calls.len(), 1, "protocol {protocol}: {calls:?}");
+            let value = serde_json::to_value(calls[0]).unwrap();
+            assert_eq!(value["title"], "Read fixture");
+            assert_eq!(value["input"], json!({"path":"fixture.txt"}));
+            assert_eq!(value["status"], "completed");
+        };
+        check(&cards.into_values().collect::<Vec<_>>());
+        check(&fold(&store.events("s", 0, 100).unwrap(), &none_answerable));
+        check(&c.page("s", "?limit=1").await.items);
+        if protocol == 2 {
+            // Force a new browser page whose first tool event is an update.
+            assert!(store.open_turn("s", "next", &[]).unwrap());
+            store
+                .ingest(
+                    "s",
+                    5,
+                    &SessionBody::TurnStarted {
+                        request_id: "next".into(),
+                        turn_id: "next".into(),
+                    },
+                )
+                .unwrap();
+            store.ingest("s", 6, &SessionBody::AcpUpdate {
+                indexed: Indexed { acp_protocol:Some(2), turn_id:Some("next".into()), ..Default::default() },
+                payload:json!({"sessionId":"lineage","update":{"sessionUpdate":"tool_call_update","toolCallId":"call","status":"completed"}}),
+            }).unwrap();
+            let page = c.page("s", "?limit=1").await;
+            check(&page.items);
+            assert!(page.older);
+            let cursor = page.before_turn.as_deref().unwrap();
+            let older = c.page("s", &format!("?limit=1&before_turn={cursor}")).await;
+            check(&older.items);
+            assert!(!older.older);
+            // Browser pages upsert stable ids, keeping the newest version.
+            let mut merged = BTreeMap::<String, Item>::new();
+            for item in page.items.iter().chain(&older.items) {
+                if merged.get(&item.id).is_none_or(|old| old.version <= item.version) {
+                    merged.insert(item.id.clone(), item.clone());
+                }
+            }
+            check(&merged.into_values().collect::<Vec<_>>());
+            let tool_id = |items: &[Item]| {
+                items
+                    .iter()
+                    .find(|item| matches!(item.body, Body::ToolCall(_)))
+                    .unwrap()
+                    .id
+                    .clone()
+            };
+            assert_eq!(tool_id(&page.items), tool_id(&older.items));
+        }
+    }
+}
