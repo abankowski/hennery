@@ -38,11 +38,11 @@ it('offers revision choices and retries preview errors', async () => {
   }
   render(<Form />, { wrapper: server.wrapper })
   expect(screen.getByLabelText('Start from')).toHaveValue('HEAD')
-  await screen.findByText(/Host Git failed/)
+  await screen.findByText('Could not resolve the selected commit: Host Git failed')
   fail = false
   fireEvent.click(screen.getByRole('button', { name: 'Retry preview' }))
   await screen.findByText(commit)
-  expect(screen.queryByText(/Host Git failed/)).not.toBeInTheDocument()
+  expect(screen.queryByText('Could not resolve the selected commit: Host Git failed')).not.toBeInTheDocument()
   fireEvent.change(screen.getByLabelText('Start from'), { target: { value: 'remote-default' } })
   await waitFor(() => expect(server.fetch.mock.calls.some(call => String(call[1]?.body).includes('remote-default'))).toBe(true))
 })
@@ -54,7 +54,7 @@ it('rejects malformed preview replies instead of silently leaving start blocked'
     return <WorkspaceOptionsEditor source={{ session_id: 'source' }} value={value} onChange={setValue} />
   }
   render(<Form />, { wrapper: server.wrapper })
-  await screen.findByText(/The host returned no valid commit/)
+  await screen.findByText('Could not resolve the selected commit: The host returned no valid commit. Update the host and retry.')
   expect(screen.getByRole('button', { name: 'Retry preview' })).toBeEnabled()
 })
 
