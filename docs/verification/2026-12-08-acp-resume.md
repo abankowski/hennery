@@ -22,6 +22,22 @@ intended. Routine CI ignores this test.
 - The supplied source credentials were expired. No v2 resume was attempted.
 - Result: **blocked by provider authentication; no live cross-version pass**.
 
+## Retry on 2026-12-08 after renewed authentication
+
+- Tested commit: `4c758671f8b7142d4fb83f267510b2dd9bdf5196`.
+- Same pinned adapters, isolated harness and exact test invocation.
+- Result: **1 passed, 0 failed**, two genuine provider turns, 5.80 seconds.
+- Required v2 negotiated successfully after parking the v1 conversation.
+- Native agent session ID and cwd remained unchanged.
+- Stored history retained its original entries unchanged.
+- Claude recalled the random marker from the v1 turn without the v2 prompt
+  supplying its value.
+- A subsequent ordinary Resume retained v2 and the same native identity.
+- The scratch session was closed and the isolated host shut down normally.
+
+This verifies the Linux Claude cross-version path for these pinned inputs;
+it is not a three-platform release qualification or a deployment result.
+
 After the operator refreshes the source login, repeat the exact test using an
 explicit credential file and the matching installed pinned adapter set:
 
