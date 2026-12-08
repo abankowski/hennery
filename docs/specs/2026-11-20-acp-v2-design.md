@@ -75,6 +75,25 @@ spawn, or runtime failures. Never resend accepted prompts through fallback.
 Strict v2 rejects v1 with an actionable error. Switching an existing live
 connection's protocol is outside the initial scope.
 
+### Explicit protocol choice on resume (2026-12-08)
+
+For a resumable session with a native agent record, `Resume with…` offers
+`ACP v1`, `ACP v2 (required)`, and `ACP v2 / v1 (allow fallback)`. The action
+reattaches the same native agent session and retains the Hennery conversation
+and history. It does not switch a running connection or alter hat defaults.
+The host must support the selected protocol; the adapter must support loading
+the existing native record through it. A failed load never creates a replacement
+conversation.
+
+`POST /api/sessions/{id}/resume` accepts an optional JSON body with `protocol`:
+`v1`, `v2`, or `v2-v1`. An empty body and `{}` preserve the saved preference,
+as do ordinary Resume and Resume and send. The explicit choice is saved in the
+same transaction as the resume attempt, for subsequent retries and resumes.
+Store refusals (including active sessions, missing records, and hat mismatch)
+leave it unchanged. After the attempt commits, the choice remains saved even
+if host delivery or adapter attachment fails, so a retry uses the same choice.
+No protocol fallback occurs after a native load has begun.
+
 Initial repository observations (before the dependency upgrade):
 
 - Rust SDK is pinned to `agent-client-protocol = 5.2.0`.
