@@ -371,3 +371,15 @@ async fn native_claude_steers_over_prompt_and_holds_intermediate_idle() {
         request_id: "close".into()
     }));
 }
+
+#[tokio::test]
+async fn ordinary_v1_start_reports_its_negotiated_protocol() {
+    let (uplink, handle) = fixture(AcpProtocolPreference::V1, 1, None);
+    let frames = wait(&uplink, started).await;
+    assert!(frames.iter().any(|frame| matches!(frame, HostFrame::Session {
+        body: SessionBody::SessionStarted { indexed, .. }, ..
+    } if indexed.acp_protocol == Some(1) && indexed.acp_fallback.is_none())));
+    assert!(handle.send(SessionCmd::Close {
+        request_id: "close".into()
+    }));
+}

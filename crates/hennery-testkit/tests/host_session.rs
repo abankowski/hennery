@@ -18,6 +18,7 @@ use std::time::Duration;
 
 fn unknown_normal_configuration() -> Indexed {
     Indexed {
+        acp_protocol: Some(1),
         config_evidence: Some(Box::new(hennery_proto::delegation_host::ConfigEvidence {
             attach_generation: 0,
             config_revision: 1,

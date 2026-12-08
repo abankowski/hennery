@@ -1243,7 +1243,7 @@ impl Actor {
         let mut indexed = self.catalogue_extracts();
         indexed.steering_supported = steering_supported;
         let protocol = self.protocol.lock().expect("protocol lock");
-        indexed.acp_protocol = (protocol.0 == 2 || protocol.1.is_some()).then_some(protocol.0);
+        indexed.acp_protocol = Some(protocol.0);
         indexed.acp_fallback = protocol.1.clone();
         drop(protocol);
         indexed.cache_retention = self.cache_retention;
