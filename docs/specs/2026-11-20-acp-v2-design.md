@@ -94,6 +94,23 @@ leave it unchanged. After the attempt commits, the choice remains saved even
 if host delivery or adapter attachment fails, so a retry uses the same choice.
 No protocol fallback occurs after a native load has begun.
 
+### MCP protocol defaults and background observations (2026-12-09)
+
+Agent `session_spawn` applies the target hat/agent's saved ACP preference,
+including cross-runtime children. This changes only protocol inheritance:
+existing child model/mode inheritance and catalog axes remain in effect.
+Agent standalone `session_create` retains full hat-default application;
+external-client creation retains its explicit-config precedence.
+
+Shared work observations used by MCP status/list/get expose background as
+`"not_reported"` when no authoritative observation is available, or
+`{"reported":{"active":N,"done":N,"all":N,"stale":false}}`. These
+are current-group counts, with the same completion/reset policy as the UI.
+A confirmed empty snapshot produces zero counts; it is not missing telemetry.
+Retained stale counts have `stale:true` and cannot establish completion.
+Metadata never includes task titles or identifiers, which may contain private
+transcript content. Existing session scope and transcript-consent rules apply.
+
 Initial repository observations (before the dependency upgrade):
 
 - Rust SDK is pinned to `agent-client-protocol = 5.2.0`.
