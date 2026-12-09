@@ -66,10 +66,13 @@ for (const [width, appearance] of [[390, 'light'], [1280, 'dark']] as const) {
       await git(host.dir, cwd, ['add', 'base.txt'])
       await git(host.dir, cwd, ['-c', 'user.name=Browser test', '-c', 'user.email=browser@example.invalid', 'commit', '-qm', 'base'])
       const base = await git(host.dir, cwd, ['rev-parse', 'HEAD'])
+      const remote = join(realpathSync(host.dir), 'synthetic-remote.git')
+      await git(host.dir, realpathSync(host.dir), ['clone', '--bare', cwd, remote])
+      await git(host.dir, cwd, ['remote', 'add', 'origin', remote])
       writeFileSync(join(cwd, 'base.txt'), 'SOURCE_LOCAL_CHANGES')
       const headers = { origin: collector.origin }
       const started = await context.request.post('/api/sessions', { headers, data: { host_id: hostId, agent: 'claude', cwd } })
-      expect(started.ok()).toBe(true)
+      expect(started.ok(), await started.text()).toBe(true)
       const source = (await started.json()).session_id
       // Change the live session after starting; these values must beat defaults.
       for (const [config_id, value] of [['model', 'sonnet'], ['mode', 'bypass'], ['effort', 'high'], ['fast', true], ['fast', false]] as const) {
@@ -108,7 +111,9 @@ for (const [width, appearance] of [[390, 'light'], [1280, 'dark']] as const) {
         await expect(createWorktree).toBeChecked({ checked: entry === 'header' })
         await createWorktree.setChecked(isolated)
         if (isolated) {
-          await expect(workspace.getByLabel('Base branch or commit', { exact: true })).toHaveValue(base)
+          await expect(workspace.getByLabel('Start from', { exact: true })).toHaveValue('HEAD')
+          await expect(workspace.getByText(`Resolved base commit: ${base}`, { exact: true })).toBeVisible()
+          await workspace.getByLabel('Start from', { exact: true }).selectOption('remote-default')
           await expect(workspace.getByText(`Resolved base commit: ${base}`, { exact: true })).toBeVisible()
         } else {
           await expect(workspace.getByText('Uses the existing directory, including its uncommitted changes.', { exact: true })).toBeVisible()
