@@ -3973,7 +3973,12 @@ impl Store {
             params![
                 self.owner,
                 session_id,
-                serde_json::to_string(&SessionConfig::default())?
+                // Transport preference is not an adapter setting. Preserve it
+                // when clearing model/mode/axes launch expectations.
+                serde_json::to_string(&SessionConfig {
+                    protocol: crate::background::requested_protocol(&tx, &self.owner, session_id)?,
+                    ..Default::default()
+                })?
             ],
         )?;
         let committed: Option<i64> = tx.query_row(
