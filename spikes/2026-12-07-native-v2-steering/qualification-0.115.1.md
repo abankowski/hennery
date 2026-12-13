@@ -52,3 +52,11 @@ ledger; reserve at most one replacement and use one stable idempotency key
 for retries of that create. Read its durable receipt after uncertain delivery.
 Only after the isolated strict-v2 canary passes may the controller requeue that
 one replacement. This patch does not change or operate the controller ledger.
+
+2026-12-13 follow-up: the repeatable supplement and exact operator invocation
+are now in [runtime acceptance](../../docs/runtime-acceptance.md#strict-claude-v2-steering-supplement).
+`packaging/steering_acceptance.py plan` needs no credentials. It adds asserted
+streaming, cancel/idle, confirmed mode and permission-deferral checks to replace
+the throwaway probe for qualification. It tests the adapter contract only;
+the documented managed-host canary remains necessary. No new live result is
+claimed. The native strategy and its exact-version gate are unchanged.
