@@ -1452,7 +1452,7 @@ fn native_child_snapshots_replace_and_message_content_is_bounded() {
         f.apply(
             &acp(
                 id,
-                json!({"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"text","text":"x"}}),
+                json!({"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"future","value":"x"}}),
             ),
             &none,
         );
@@ -1469,4 +1469,37 @@ fn native_child_snapshots_replace_and_message_content_is_bounded() {
     );
     f.apply(&malformed, &none);
     assert!(f.take().iter().any(|i| matches!(i.body, Body::Unrecognised(_))));
+}
+
+#[test]
+fn native_streamed_text_does_not_spend_one_block_per_fragment() {
+    let mut fold = Fold::new();
+    let first = acp(
+        1,
+        json!({"sessionUpdate":"session_message_chunk","messageId":"stream","content":{"type":"text","text":"x"}}),
+    );
+    for id in 1..=100 {
+        let mut event = first.clone();
+        event.event_id = id;
+        fold.apply(&event, &none);
+    }
+    let value = serde_json::to_value(fold.entity_state(&first).unwrap().0).unwrap();
+    let text: String = value["content"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|block| block["text"].as_str())
+        .collect();
+    assert_eq!(text, "x".repeat(100));
+    assert_eq!(value["truncated"], false);
+    fold.apply(
+        &acp(101, json!({"sessionUpdate":"session_message_chunk","messageId":"stream","content":{"type":"text","text":"é".repeat(hennery_view::cap::TEXT_MAX_BYTES)}})),
+        &none,
+    );
+    let value = serde_json::to_value(fold.entity_state(&first).unwrap().0).unwrap();
+    assert_eq!(
+        value["content"][0]["text"].as_str().unwrap().len(),
+        hennery_view::cap::TEXT_MAX_BYTES
+    );
+    assert_eq!(value["truncated"], true);
 }

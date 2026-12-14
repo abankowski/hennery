@@ -2,7 +2,7 @@
 use crate::cap::{
     CODE_MAX_BYTES, CONTENT_MAX_BLOCKS, ID_MAX_BYTES, LABEL_MAX_BYTES, TEXT_MAX_BYTES, TOOL_MAX_BYTES, cut,
 };
-use crate::item::{NativeSubagent, NativeSubagentState, SessionMessage, ToolCall};
+use crate::item::{NativeSubagent, NativeSubagentState, SessionMessage, ToolCall, ToolContent};
 use crate::tool;
 use serde_json::{Value, json};
 
@@ -100,6 +100,17 @@ pub(crate) fn message(message: &mut SessionMessage, update: &Value, chunk: bool)
         if chunk || content.is_array() {
             let blocks = message.content.get_or_insert_with(Vec::new);
             let mut append = |value: &Value| {
+                // Transport fragments of adjacent text form one logical block.
+                // Keep the text byte cap independent of streaming granularity.
+                if chunk
+                    && value["type"] == "text"
+                    && let Some(text) = value["text"].as_str()
+                    && let Some(ToolContent::Text { text: previous }) = blocks.last_mut()
+                {
+                    let (_, clipped) = crate::cap::append(previous, text, TEXT_MAX_BYTES);
+                    message.truncated |= clipped;
+                    return;
+                }
                 if blocks.len() >= CONTENT_MAX_BLOCKS {
                     message.truncated = true;
                     return;
