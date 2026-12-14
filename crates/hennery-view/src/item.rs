@@ -55,6 +55,8 @@ pub enum Body {
     /// The agent's reasoning: consecutive thought chunks, merged.
     Thinking(Text),
     ToolCall(ToolCall),
+    Subagent(NativeSubagent),
+    SessionMessage(SessionMessage),
     Terminal {
         terminal_id: String,
         command: Option<String>,
@@ -129,6 +131,35 @@ pub struct ToolCall {
     /// A field went past its cap and was cut or left out.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     #[ts(optional, as = "Option<bool>")]
+    pub truncated: bool,
+}
+
+/// Native ACP child association. Its state never controls the parent lifecycle.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct NativeSubagent {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub state: Option<NativeSubagentState>,
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct NativeSubagentState {
+    pub state: String,
+    pub stop_reason: Option<String>,
+    pub background_active: Option<u32>,
+}
+
+/// A message between native sessions, separate from root agent replies.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionMessage {
+    pub message_id: String,
+    pub sender_session_id: Option<String>,
+    pub recipient_session_id: Option<String>,
+    pub sender_message_id: Option<String>,
+    pub recipient_message_id: Option<String>,
+    pub content: Option<Vec<ToolContent>>,
     pub truncated: bool,
 }
 

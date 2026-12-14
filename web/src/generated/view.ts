@@ -20,7 +20,7 @@ ts: string, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind":
 /**
  * A text block went past `TEXT_MAX_BYTES` and was cut there.
  */
-truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
+truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "subagent" } & NativeSubagent | { "kind": "session_message" } & SessionMessage | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
 /**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
@@ -30,7 +30,7 @@ export type Body = { "kind": "artifact", artifact: ArtifactRevision, } | { "kind
 /**
  * A text block went past `TEXT_MAX_BYTES` and was cut there.
  */
-truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
+truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "subagent" } & NativeSubagent | { "kind": "session_message" } & SessionMessage | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
 /**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
@@ -69,6 +69,12 @@ fabricated?: string,
  * A field went past its cap and was cut or left out.
  */
 truncated?: boolean, };
+
+export type NativeSubagent = { session_id: string, title: string | null, description: string | null, state: NativeSubagentState | null, truncated: boolean, };
+
+export type NativeSubagentState = { state: string, stop_reason: string | null, background_active: number | null, };
+
+export type SessionMessage = { message_id: string, sender_session_id: string | null, recipient_session_id: string | null, sender_message_id: string | null, recipient_message_id: string | null, content: Array<ToolContent> | null, truncated: boolean, };
 
 export type ToolContent = { "type": "text", text: string, } | { "type": "diff", path: string,
 /**

@@ -1360,3 +1360,113 @@ fn confirmed_steering_adds_operator_input_without_resetting_the_group() {
     assert_eq!(serde_json::to_value(&items[2]).unwrap()["content"][0]["text"], "steer");
     assert!(items.iter().all(|i| i.turn_id.as_deref() == Some("original")));
 }
+
+#[test]
+fn native_entities_patch_stream_and_seed_without_becoming_root_messages() {
+    let mut f = Fold::new();
+    let a = acp(
+        1,
+        json!({"sessionUpdate":"subagent_update","sessionId":"child","title":"Scout","state":{"state":"idle","stopReason":"end_turn","background":[]}}),
+    );
+    f.apply(&a, &none);
+    let (seed, _) = f.entity_state(&a).expect("native child is projected");
+    let v = serde_json::to_value(&seed).unwrap();
+    assert_eq!(v["kind"], "subagent");
+    assert_eq!(v["state"]["background_active"], 0);
+    let mut patch = acp(
+        2,
+        json!({"sessionUpdate":"subagent_update","sessionId":"child","state":null}),
+    );
+    patch.body["_view_seed"] = serde_json::to_value(seed).unwrap();
+    let mut partial = Fold::new();
+    partial.apply(&patch, &none);
+    let v = serde_json::to_value(partial.entity_state(&patch).unwrap().0).unwrap();
+    assert_eq!(v["title"], "Scout");
+    assert!(v["state"].is_null());
+    let m = acp(
+        3,
+        json!({"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"text","text":"hello"}}),
+    );
+    f.apply(&m, &none);
+    let p = acp(
+        4,
+        json!({"sessionUpdate":"session_message","messageId":"m","senderSessionId":"child","recipientSessionId":"parent"}),
+    );
+    f.apply(&p, &none);
+    let v = serde_json::to_value(f.entity_state(&p).unwrap().0).unwrap();
+    assert_eq!(v["kind"], "session_message");
+    assert_eq!(v["content"][0]["text"], "hello");
+    assert_eq!(v["sender_session_id"], "child");
+}
+
+#[test]
+fn native_messages_preserve_unknown_blocks_clear_and_scope_lineages() {
+    let mut f = Fold::new();
+    let a = acp(
+        1,
+        json!({"sessionUpdate":"session_message","messageId":"m","senderMessageId":"out","content":[{"type":"future","value":"evidence"}]}),
+    );
+    f.apply(&a, &none);
+    let v = serde_json::to_value(f.entity_state(&a).unwrap().0).unwrap();
+    assert_eq!(v["content"][0]["type"], "other");
+    assert!(v["content"][0]["raw"].as_str().unwrap().contains("evidence"));
+    let mut b = acp(2, json!({"sessionUpdate":"session_message","messageId":"m"}));
+    b.body["payload"]["sessionId"] = json!("b");
+    f.apply(&b, &none);
+    assert_ne!(f.entity_state(&a).unwrap().0.id, f.entity_state(&b).unwrap().0.id);
+    let clear = acp(
+        3,
+        json!({"sessionUpdate":"session_message","messageId":"m","content":null,"senderMessageId":null}),
+    );
+    f.apply(&clear, &none);
+    let v = serde_json::to_value(f.entity_state(&clear).unwrap().0).unwrap();
+    assert!(v["content"].is_null());
+    assert!(v["sender_message_id"].is_null());
+}
+
+#[test]
+fn native_child_snapshots_replace_and_message_content_is_bounded() {
+    let mut f = Fold::new();
+    let first = acp(
+        1,
+        json!({"sessionUpdate":"subagent_update","sessionId":"child","title":"Scout","description":"purpose","state":{"state":"idle","stopReason":"end_turn","background":[]}}),
+    );
+    f.apply(&first, &none);
+    let running = acp(
+        2,
+        json!({"sessionUpdate":"subagent_update","sessionId":"child","title":null,"state":{"state":"running"}}),
+    );
+    f.apply(&running, &none);
+    let v = serde_json::to_value(f.entity_state(&running).unwrap().0).unwrap();
+    assert!(v["title"].is_null());
+    assert_eq!(v["description"], "purpose");
+    assert_eq!(v["state"]["state"], "running");
+    assert!(v["state"]["stop_reason"].is_null());
+    assert!(v["state"]["background_active"].is_null());
+    let initial = acp(
+        3,
+        json!({"sessionUpdate":"session_message","messageId":"m","content":[]}),
+    );
+    f.apply(&initial, &none);
+    for id in 4..100 {
+        f.apply(
+            &acp(
+                id,
+                json!({"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"text","text":"x"}}),
+            ),
+            &none,
+        );
+    }
+    let v = serde_json::to_value(f.entity_state(&initial).unwrap().0).unwrap();
+    assert_eq!(
+        v["content"].as_array().unwrap().len(),
+        hennery_view::cap::CONTENT_MAX_BLOCKS
+    );
+    assert_eq!(v["truncated"], true);
+    let malformed = acp(
+        101,
+        json!({"sessionUpdate":"session_message","messageId":"m","content":"evidence"}),
+    );
+    f.apply(&malformed, &none);
+    assert!(f.take().iter().any(|i| matches!(i.body, Body::Unrecognised(_))));
+}
