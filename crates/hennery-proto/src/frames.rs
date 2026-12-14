@@ -24,6 +24,8 @@ pub struct AttachedSession {
 #[serde(rename_all = "snake_case")]
 pub enum Capability {
     Workspaces,
+    /// Collector-authorized operator workspace sources may be outside configured roots.
+    OperatorWorkspaces,
     /// Optional typed context in the same ACP prompt as user input.
     PluginContext,
     /// Project enumeration and browsing.

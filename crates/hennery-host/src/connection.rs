@@ -417,6 +417,7 @@ async fn handshake(
                 Capability::Projects,
                 Capability::ResolvePath,
                 Capability::Workspaces,
+                Capability::OperatorWorkspaces,
                 Capability::ForgetSession,
                 Capability::McpServers,
                 Capability::McpSourcePolicy,

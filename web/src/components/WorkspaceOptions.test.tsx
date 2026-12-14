@@ -71,3 +71,19 @@ it('pins the same commit again after changing the source project', async () => {
   expect(screen.getByLabelText('Selected commit')).toHaveTextContent('HEAD')
   await waitFor(() => expect(screen.getByLabelText('Selected commit')).toHaveTextContent(commit))
 })
+
+it('waits for the launcher directory to resolve before requesting profiles or commit previews', async () => {
+  const commit = 'd'.repeat(40)
+  const server = routed(call => json(call.method === 'GET' ? { files: [] } : { base_commit: commit }))
+  function Form({ cwd }: { cwd?: string }) {
+    const [value, setValue] = useState<WorkspaceOptions | null>({ base: 'HEAD', files: [] })
+    return <WorkspaceOptionsEditor source={{ host_id: 'host', cwd }} value={value} onChange={setValue} />
+  }
+  const view = render(<Form />, { wrapper: server.wrapper })
+  expect(server.fetch).not.toHaveBeenCalled()
+  expect(screen.queryByRole('button', { name: 'Save preparation profile' })).not.toBeInTheDocument()
+  view.rerender(<Form cwd="/selected/project" />)
+  await screen.findByText(commit)
+  const preview = server.fetch.mock.calls.find(call => String(call[0]).includes('/api/workspace-preview'))
+  expect(JSON.parse(String(preview?.[1]?.body))).toEqual({ host_id: 'host', cwd: '/selected/project', base: 'HEAD' })
+})

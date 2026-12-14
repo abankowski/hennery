@@ -13,7 +13,7 @@ export default function WorkspaceOptionsEditor({ value, onChange, source }: { va
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [preview, setPreview] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
-  const key = source ? new URLSearchParams(Object.entries(source).filter((entry): entry is [string, string] => typeof entry[1] === 'string')).toString() : ''
+  const key = source && (source.session_id || (source.host_id && source.cwd)) ? new URLSearchParams(Object.entries(source).filter((entry): entry is [string, string] => typeof entry[1] === 'string')).toString() : ''
   useEffect(() => {
     if (!value || !key) return
     let live = true
@@ -50,7 +50,8 @@ export default function WorkspaceOptionsEditor({ value, onChange, source }: { va
         <option value="custom">Another branch or commit</option>
       </select></label>
       {selection === 'custom' && <label className="field">Base branch or commit<input className="input" value={revision} onChange={event => { setRevision(event.target.value); onChange({ ...value, base: event.target.value }) }} /></label>}
-      {!preview && !previewError && <p role="status">Resolving the selected commit…</p>}
+      {!key && <p role="status">Choose a directory to resolve the selected commit.</p>}
+      {key && !preview && !previewError && <p role="status">Resolving the selected commit…</p>}
       {previewError && <div role="alert"><p>Could not resolve the selected commit: {previewError}</p><button className="btn btn-secondary" type="button" onClick={() => setRetry(count => count + 1)}>Retry preview</button></div>}
       {preview && <p>Resolved base commit: <bdi>{preview}</bdi></p>}
       <p>The selected committed revision is checked out on a new branch. Uncommitted changes are left in the source workspace.</p>
