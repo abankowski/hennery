@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.13.1
+
+- Recognize managed Claude ACP 0.115.1 native steering for strict ACP v2 sessions, preserving permission modes and unknown-version rejection.
+- Add isolated operator steering qualification instructions and offline checks.
+
 ## 0.13.0
 
 - Resume existing conversations with an explicit ACP v1, required v2, or v2/v1 fallback preference.
