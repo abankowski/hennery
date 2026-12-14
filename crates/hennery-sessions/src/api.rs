@@ -409,6 +409,7 @@ async fn start_session(
                 files: workspace.files,
                 command: workspace.command,
             },
+            true,
         )
         .await
         {
@@ -461,6 +462,7 @@ async fn new_like_this(
                 files: options.files,
                 command: options.command,
             },
+            true,
         )
         .await
         {

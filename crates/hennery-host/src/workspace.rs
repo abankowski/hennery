@@ -125,6 +125,61 @@ mod tests {
     use super::*;
 
     #[tokio::test]
+    async fn operator_workspace_outside_roots_preserves_delegation_and_cleanup_fences() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        std::fs::create_dir(&source).unwrap();
+        git(&source, &["init", "-q"]).await.unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "initial",
+            ],
+        )
+        .await
+        .unwrap();
+        let preview = serde_json::json!({"kind":"preview", "id":"operator-test",
+            "source":source, "base":"HEAD", "operator_initiated":true});
+        assert!(operate(preview, &[]).await.unwrap()["base_commit"].is_string());
+        let create = serde_json::json!({"kind":"create", "id":"operator-test",
+            "source":source, "base":"HEAD", "operator_initiated":true});
+        let mut delegated = create.clone();
+        delegated.as_object_mut().unwrap().remove("operator_initiated");
+        assert!(
+            operate(delegated, &[])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("outside host roots")
+        );
+        let created = operate(create, &[]).await.unwrap();
+        assert_eq!(created["prepared"], true);
+        let root = PathBuf::from(created["root"].as_str().unwrap());
+        let inspect = serde_json::json!({"kind":"inspect", "id":"operator-test", "source":source});
+        assert_eq!(operate(inspect, &[]).await.unwrap()["root"], created["root"]);
+        let cleanup = serde_json::json!({"kind":"cleanup", "id":"operator-test",
+            "repository":created["repository"], "root":root});
+        tokio::fs::write(root.join("keep"), "local").await.unwrap();
+        assert!(
+            operate(cleanup.clone(), &[])
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("local files")
+        );
+        tokio::fs::remove_file(root.join("keep")).await.unwrap();
+        assert_eq!(operate(cleanup, &[]).await.unwrap()["removed"], true);
+        assert!(source.is_dir());
+    }
+
+    #[tokio::test]
     async fn remote_default_uses_advertised_head_and_fetches_commit() {
         let temp = tempfile::tempdir().unwrap();
         let remote = temp.path().join("remote");
@@ -415,10 +470,22 @@ enum Operation {
 
 /// Operations are host-local and bounded; only persisted ownership records may
 /// authorize cleanup. No recursive directory deletion is used.
-pub async fn operate(value: serde_json::Value, roots: &[PathBuf]) -> Result<serde_json::Value> {
+pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<serde_json::Value> {
     static OPERATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let _operation_guard = OPERATIONS.lock().await;
+    // This metadata is authored by the authenticated collector, never forwarded
+    // from browser or delegated tool arguments. Absent means delegated authority.
+    let operator_initiated: bool = value
+        .as_object_mut()
+        .and_then(|object| object.remove("operator_initiated"))
+        .map(serde_json::from_value)
+        .transpose()?
+        .unwrap_or(false);
     let operation: Operation = serde_json::from_value(value)?;
+    // Recovery may locate existing ownership records after a restart. It cannot
+    // create workspaces; cleanup still verifies the exact root and nonce below.
+    let owned_operation = matches!(&operation, Operation::Inspect { .. } | Operation::Cleanup { .. });
+    let restricted = !operator_initiated && !owned_operation;
     let (id, source) = match &operation {
         Operation::Create { id, source, .. }
         | Operation::Inspect { id, source }
@@ -431,7 +498,7 @@ pub async fn operate(value: serde_json::Value, roots: &[PathBuf]) -> Result<serd
     );
     let source = tokio::fs::canonicalize(source).await?;
     ensure!(
-        roots.iter().any(|root| source.starts_with(root)),
+        !restricted || roots.iter().any(|root| source.starts_with(root)),
         "workspace outside host roots"
     );
     let common = PathBuf::from(git(&source, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?);
@@ -443,7 +510,7 @@ pub async fn operate(value: serde_json::Value, roots: &[PathBuf]) -> Result<serd
     let common = tokio::fs::canonicalize(common).await?;
     let registry = common.join("hennery-workspaces");
     ensure!(
-        roots.iter().any(|root| registry.starts_with(root)),
+        !restricted || roots.iter().any(|root| registry.starts_with(root)),
         "generated workspace outside host roots"
     );
     if let Ok(metadata) = tokio::fs::symlink_metadata(&registry).await {
@@ -452,12 +519,22 @@ pub async fn operate(value: serde_json::Value, roots: &[PathBuf]) -> Result<serd
             "invalid workspace registry"
         );
     } else {
+        ensure!(
+            matches!(&operation, Operation::Create { .. }),
+            "workspace ownership registry missing"
+        );
         tokio::fs::DirBuilder::new().mode(0o700).create(&registry).await?;
     }
     let record = registry.join(format!("{id}.json"));
     match operation {
         Operation::Preview { .. } => unreachable!("preview returned above"),
-        Operation::Inspect { .. } => Ok(serde_json::from_slice(&tokio::fs::read(&record).await?)?),
+        Operation::Inspect { .. } => {
+            ensure!(
+                !tokio::fs::symlink_metadata(&record).await?.file_type().is_symlink(),
+                "invalid ownership record"
+            );
+            Ok(serde_json::from_slice(&tokio::fs::read(&record).await?)?)
+        }
         Operation::Create {
             id,
             base,
