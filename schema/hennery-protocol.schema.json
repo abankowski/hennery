@@ -477,6 +477,11 @@
           "type": "string"
         },
         {
+          "const": "operator_workspaces",
+          "description": "Collector-authorized operator workspace sources may be outside configured roots.",
+          "type": "string"
+        },
+        {
           "const": "plugin_context",
           "description": "Optional typed context in the same ACP prompt as user input.",
           "type": "string"
