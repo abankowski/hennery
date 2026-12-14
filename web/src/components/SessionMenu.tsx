@@ -74,6 +74,7 @@ export default function SessionMenu({ id, lifecycle, family, queuedCount = 0, ca
   const open = row ? row.open && row.available : localOpen
   const setOpen = row?.setOpen ?? setLocalOpen
   const [confirming, setConfirming] = useState(false)
+  const [archiveConfirmation, setArchiveConfirmation] = useState<'close' | 'archive' | null>(null)
   const [actionBusy, setBusy] = useState(false)
   const [workspaceDialog, setWorkspaceDialog] = useState(false)
   const [workspace, setWorkspace] = useState<WorkspaceOptions | null>(() => {
@@ -251,7 +252,11 @@ export default function SessionMenu({ id, lifecycle, family, queuedCount = 0, ca
           Close
         </button>
       )}
-      {lifecycle === 'closed' && <button type="button" disabled={busy} onClick={() => void act(async () => { await client.request('POST', `/api/sessions/${encodeURIComponent(id)}/archive`) }, () => 'Could not archive session')}>Archive</button>}
+      {(showClose || lifecycle === 'closed') && <button type="button" className="warning" disabled={busy} onClick={() => {
+        setOpen(false)
+        setError(null)
+        setArchiveConfirmation(showClose ? 'close' : 'archive')
+      }}>{showClose ? 'Close & Archive' : 'Archive'}</button>}
       <hr />
       <button
         type="button"
@@ -268,6 +273,27 @@ export default function SessionMenu({ id, lifecycle, family, queuedCount = 0, ca
       </button>
     </div>
   )
+
+  const archiveDialog = archiveConfirmation && <ConfirmDialog
+    title={archiveConfirmation === 'close' ? 'Close and archive this session?' : 'Archive this session?'}
+    confirm={archiveConfirmation === 'close' ? 'Close & Archive' : 'Archive'}
+    warning
+    action={async () => {
+      const current = lifetime.current
+      setBusy(true)
+      try {
+        if (archiveConfirmation === 'close') await close(client, id, undefined, true)
+        else await client.request('POST', `/api/sessions/${encodeURIComponent(id)}/archive`)
+      } catch (err) {
+        throw new Error(archiveConfirmation === 'close' ? closeRefusal(err) : 'Could not archive session. Try again.')
+      } finally { if (current === lifetime.current) setBusy(false) }
+    }}
+    onClose={() => setArchiveConfirmation(null)}
+    returnFocus={() => { const target = anchor ?? trigger.current; return target?.isConnected ? target : (focusAfterDelete?.() ?? null) }}
+  >
+    <p>Its history is retained, but this session cannot be resumed after archiving.</p>
+    <p>A managed workspace may be cleaned up after archiving.</p>
+  </ConfirmDialog>
 
   const confirmation = confirming && (
     <ConfirmDialog
@@ -319,6 +345,7 @@ export default function SessionMenu({ id, lifecycle, family, queuedCount = 0, ca
         try { localStorage.setItem('hennery.new-like-worktree', String(workspace !== null)) } catch { /* preference is optional */ }
         await like.start(workspace)
       }} onClose={() => setWorkspaceDialog(false)}><WorkspaceOptionsEditor source={{ session_id: id }} value={workspace} onChange={setWorkspace} /></ConfirmDialog>, document.body)}
+      {row ? archiveDialog && createPortal(archiveDialog, document.body) : archiveDialog}
       {row ? confirmation && createPortal(confirmation, document.body) : confirmation}
     </div>
   )

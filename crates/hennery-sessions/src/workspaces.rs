@@ -12,7 +12,7 @@ const CLEANUP_JOBS_SQL: &str = "SELECT id,host_id,repository,root FROM session_w
 use crate::store::Store;
 use anyhow::{Result, ensure};
 use hennery_kernel::json::ApiJson;
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 pub struct WorkspaceRegistration<'a> {
     pub profile_source: &'a str,
@@ -166,21 +166,14 @@ impl Store {
     pub fn archive_workspace_session(&self, id: &str) -> Result<Option<hennery_proto::rest::EventDto>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
-        let changed = tx.execute("UPDATE sessions SET lifecycle='archived' WHERE owner_id = ?1 AND id = ?2
+        let changed = tx.execute("UPDATE sessions SET archive_requested=1 WHERE owner_id = ?1 AND id = ?2
             AND lifecycle='closed' AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id = ?1 AND hat_id=sessions.hat_id)",params![self.owner_id(),id])?;
         if changed == 0 {
             return Ok(None);
         }
-        let event = crate::store::collector_event(
-            &tx,
-            self.owner_id(),
-            id,
-            "session_archived",
-            serde_json::json!({}),
-            &crate::store::now(),
-        )?;
+        let event = crate::store::archive_closed_in(&tx, self.owner_id(), id)?;
         tx.commit()?;
-        Ok(Some(event))
+        Ok(event)
     }
 }
 
@@ -188,22 +181,75 @@ pub(crate) async fn archive(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> axum::response::Response {
+    archive_authorized(state, id, None).await
+}
+
+pub(crate) async fn archive_authorized(
+    state: crate::AppState,
+    id: String,
+    external: Option<crate::external_control::Command>,
+) -> axum::response::Response {
     use axum::response::IntoResponse;
-    match state.store.archive_workspace_session(&id) {
-        Ok(Some(event)) => {
-            state.hub.publish(event);
+    let result = (|| -> Result<Option<hennery_proto::rest::EventDto>> {
+        let mut conn = state.store.conn();
+        let tx = conn.transaction()?;
+        if let Some(command) = external.as_ref() {
+            state.store.external_guard_in(&tx, command, None)?;
+        }
+        let lifecycle: Option<String> = tx.query_row("SELECT lifecycle FROM sessions WHERE owner_id = ?1 AND id=?2 AND lifecycle<>'deleted' AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id = ?1 AND hat_id=sessions.hat_id)", params![state.store.owner_id(),id], |r| r.get(0)).optional()?;
+        ensure!(
+            matches!(lifecycle.as_deref(), Some("closed" | "archived")),
+            "Only a closed session can be archived"
+        );
+        let event = if lifecycle.as_deref() == Some("closed") {
+            tx.execute(
+                "UPDATE sessions SET archive_requested=1 WHERE owner_id = ?1 AND id=?2",
+                params![state.store.owner_id(), id],
+            )?;
+            let event = crate::store::archive_closed_in(&tx, state.store.owner_id(), &id)?;
+            if let (Some(command), Some(event)) = (external.as_ref(), event.as_ref()) {
+                state.store.external_intent_in(&tx, command, event.event_id)?;
+            }
+            event
+        } else {
+            let mut proof = None;
+            if let Some(command) = external.as_ref() {
+                let event: Option<i64> = tx.query_row("SELECT MAX(event_id) FROM events WHERE owner_id = ?1 AND session_id=?2 AND kind='session_archived'", params![state.store.owner_id(),id], |r|r.get(0))?;
+                let event_id = if let Some(event) = event {
+                    event
+                } else {
+                    let event = crate::store::collector_event(
+                        &tx,
+                        state.store.owner_id(),
+                        &id,
+                        "session_archived",
+                        serde_json::json!({}),
+                        &crate::store::now(),
+                    )?;
+                    let event_id = event.event_id;
+                    proof = Some(event);
+                    event_id
+                };
+                state.store.external_intent_in(&tx, command, event_id)?;
+            }
+            proof
+        };
+        tx.commit()?;
+        Ok(event)
+    })();
+    match result {
+        Ok(event) => {
+            if let Some(event) = event {
+                state.hub.publish(event);
+            }
             axum::Json(serde_json::json!({"lifecycle":"archived"})).into_response()
         }
-        Ok(None) => (
+        Err(err) if err.to_string() == "Only a closed session can be archived" => crate::api::error(
             axum::http::StatusCode::CONFLICT,
+            "not_closed",
             "Only a closed session can be archived",
-        )
-            .into_response(),
-        Err(_) => (
-            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            "Could not archive session",
-        )
-            .into_response(),
+        ),
+        Err(err) => crate::api::internal(err),
     }
 }
 

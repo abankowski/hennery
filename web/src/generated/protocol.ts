@@ -236,9 +236,14 @@ export type CreationStatusArgs = { operation_key: string, };
 export type ListArgs = { cursor: string | null, limit: number | null, };
 
 /**
- * Close one direct child. Does not delete sessions or clean files.
+ * Close one direct child. Archiving retains history, prevents resume and may clean up a managed workspace.
  */
-export type CloseArgs = { operation_key: string, child_id: string, };
+export type CloseArgs = { operation_key: string, child_id: string, archive?: boolean, };
+
+/**
+ * Archive a closed direct child, retaining history and preventing resume.
+ */
+export type ArchiveArgs = { operation_key: string, child_id: string, };
 
 /**
  * Durable acceptance/delivery record. Delivery never implies completion.

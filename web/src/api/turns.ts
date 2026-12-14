@@ -48,8 +48,8 @@ export function park(client: Client, id: string): Promise<LifecycleResponse> {
 }
 
 /** `POST /api/sessions/{id}/close` → 202 once the session is closed. */
-export function close(client: Client, id: string, options?: RequestOptions): Promise<LifecycleResponse> {
-  return client.request<LifecycleResponse>('POST', `/api/sessions/${enc(id)}/close`, undefined, options)
+export function close(client: Client, id: string, options?: RequestOptions, archive = false): Promise<LifecycleResponse> {
+  return client.request<LifecycleResponse>('POST', `/api/sessions/${enc(id)}/close`, archive ? { archive: true } : undefined, options)
 }
 
 /** `DELETE /api/sessions/{id}` → 200 `DeleteResult` (a server from before

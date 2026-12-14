@@ -157,8 +157,22 @@ tool_args! {
     }
 }
 tool_args! {
-    /// Close one direct child. Does not delete sessions or clean files.
+    /// Close one direct child. Archiving retains history, prevents resume and may clean up a managed workspace.
     pub struct CloseArgs {
+        pub operation_key: String,
+        pub child_id: String,
+        #[serde(default, skip_serializing_if = "is_false")]
+        pub archive: bool,
+    }
+}
+
+fn is_false(value: &bool) -> bool {
+    !*value
+}
+
+tool_args! {
+    /// Archive a closed direct child, retaining history and preventing resume.
+    pub struct ArchiveArgs {
         pub operation_key: String,
         pub child_id: String,
     }
@@ -242,7 +256,7 @@ impl<'de> Deserialize<'de> for OperationState {
 }
 
 /// Self-contained tool argument schemas for MCP discovery.
-pub fn argument_schemas() -> [(&'static str, serde_json::Value); 9] {
+pub fn argument_schemas() -> [(&'static str, serde_json::Value); 10] {
     macro_rules! schema {
         ($name:literal, $ty:ty) => {
             (
@@ -259,6 +273,7 @@ pub fn argument_schemas() -> [(&'static str, serde_json::Value); 9] {
         schema!("session_status", StatusArgs),
         schema!("session_list", ListArgs),
         schema!("session_close", CloseArgs),
+        schema!("session_archive", ArchiveArgs),
         schema!("session_create", SpawnArgs),
         schema!("session_create_status", CreationStatusArgs),
     ]

@@ -130,6 +130,23 @@
       ],
       "type": "object"
     },
+    "ArchiveArgs": {
+      "additionalProperties": false,
+      "description": "Archive a closed direct child, retaining history and preventing resume.",
+      "properties": {
+        "child_id": {
+          "type": "string"
+        },
+        "operation_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_key",
+        "child_id"
+      ],
+      "type": "object"
+    },
     "ArtifactListArgs": {
       "additionalProperties": false,
       "properties": {
@@ -799,8 +816,11 @@
     },
     "CloseArgs": {
       "additionalProperties": false,
-      "description": "Close one direct child. Does not delete sessions or clean files.",
+      "description": "Close one direct child. Archiving retains history, prevents resume and may clean up a managed workspace.",
       "properties": {
+        "archive": {
+          "type": "boolean"
+        },
         "child_id": {
           "type": "string"
         },

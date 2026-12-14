@@ -16,6 +16,7 @@ interface Props {
   /** The button that runs `action`. */
   confirm: string
   danger?: boolean
+  warning?: boolean
   /** The action cannot run now; the body says why. */
   disabled?: boolean
   /** Runs on the confirm button; the dialog closes when it resolves. */
@@ -27,7 +28,7 @@ interface Props {
   returnFocus?: () => HTMLElement | null
 }
 
-export default function ConfirmDialog({ title, children, confirm, danger, disabled, action, onClose, returnFocus }: Props) {
+export default function ConfirmDialog({ title, children, confirm, danger, warning, disabled, action, onClose, returnFocus }: Props) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const dialog = useRef<HTMLDivElement>(null)
@@ -87,7 +88,7 @@ export default function ConfirmDialog({ title, children, confirm, danger, disabl
             Cancel
           </button>
           <span className="spacer" />
-          <button type="button" className={danger ? 'btn btn-danger' : 'btn btn-primary'} onClick={run} disabled={busy || disabled}>
+          <button type="button" className={danger ? 'btn btn-danger' : warning ? 'btn btn-warning' : 'btn btn-primary'} onClick={run} disabled={busy || disabled}>
             {confirm}
           </button>
         </div>
