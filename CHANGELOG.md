@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.14.1
+
+- Keep the mobile session view inside the viewport while preserving scrollable sign-in screens.
+- Give queued attachments a separate 64 MiB budget and clear stale attachment size errors.
+
 ## 0.14.0
 
 - Close and archive sessions from the UI or scoped MCP tools, retaining history and preventing resume after confirmed close.
