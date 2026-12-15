@@ -172,10 +172,14 @@ def check_pr_ci(repo, number, sha, request=api):
     newest = max(runs, key=lambda run: run['id'])
     refs = [ref for ref in newest['pull_requests'] if ref['id'] == pr['id'] and ref['head']['sha'] == sha]
     if not refs:
+        if newest['pull_requests']:
+            raise WatchError('Core CI PR association contradicts the requested head')
         base = fork_pr_base(repo, number, sha, newest, pr, request)
-    elif not any(ref['base']['ref'] == base['ref'] and ref['base']['sha'] == base['sha'] for ref in refs):
+    elif len(refs) != 1 or not any(ref['base']['ref'] == base['ref'] and ref['base']['sha'] == base['sha'] for ref in refs):
         raise WatchError('Core CI run was recorded against a different base')
     current = snapshot(repo, sha, [newest['id']], request)
+    if current['runs'][0]['run_attempt'] != newest['run_attempt']:
+        raise WatchError('Core CI attempt changed while checking identity')
     result = [job for job in current['runs'][0]['jobs'] if job['name'] == 'result']
     if current['outcome'] == 'success' and (len(result) != 1
             or result[0]['status'] != 'completed' or result[0]['conclusion'] != 'success'):
