@@ -395,6 +395,23 @@ assert receipt.read_text() == key
         self.assertEqual(requests[0], requests[2])
 
 class ForkEvidence(PullRequestCheck):
+    def test_nonempty_contradictory_association_cannot_use_recovery(self):
+        self.run['pull_requests'] = [self.pr | {'head': {'sha': 'c' * 40}}]
+        with patch.object(watcher, 'fork_pr_base', side_effect=AssertionError('must not recover')):
+            with self.assertRaisesRegex(watcher.WatchError, 'contradicts'):
+                self.check()
+
+    def test_duplicate_associations_fail_closed(self):
+        self.run['pull_requests'] *= 2
+        with self.assertRaises(watcher.WatchError):
+            self.check()
+
+    def test_attempt_change_invalidates_checkout_evidence(self):
+        current = {'outcome': 'success', 'runs': [{'run_attempt': 3, 'jobs': self.jobs}]}
+        with patch.object(watcher, 'snapshot', return_value=current):
+            with self.assertRaisesRegex(watcher.WatchError, 'attempt changed'):
+                self.fallback()
+
     def setUp(self):
         super().setUp()
         self.pr['head'].update(ref='feature', repo={'full_name': 'fork/repo'})
