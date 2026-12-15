@@ -134,6 +134,7 @@ pub async fn execute(
                         files: vec![],
                         command: None,
                     },
+                    false,
                 )
                 .await?;
                 cwd = checked_cwd(state, caller.host_id(), caller.hat_id(), &cwd).await?;

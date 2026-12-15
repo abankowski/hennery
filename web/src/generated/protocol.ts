@@ -301,7 +301,7 @@ export type AcpProtocolPreference = "v1" | "v2" | "v2-v1";
  * collector never sends a frame that needs a capability to a host that
  * lacks it.
  */
-export type Capability = "workspaces" | "plugin_context" | "projects" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets";
+export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets";
 
 /**
  * `hello.capabilities`. Deserialized leniently: a capability this build

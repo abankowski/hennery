@@ -78,7 +78,20 @@ pub(crate) struct CreateRequest {
     pub command: Option<String>,
 }
 
-pub(crate) async fn provision(state: &crate::AppState, mut request: CreateRequest) -> anyhow::Result<String> {
+/// Omit new metadata entirely for delegated requests and older hosts, whose
+/// operation parser rejects unknown fields. Only collector decisions reach here.
+fn operator_workspace_operation(mut operation: serde_json::Value, authorized: bool) -> serde_json::Value {
+    if authorized {
+        operation["operator_initiated"] = true.into();
+    }
+    operation
+}
+
+pub(crate) async fn provision(
+    state: &crate::AppState,
+    mut request: CreateRequest,
+    operator_initiated: bool,
+) -> anyhow::Result<String> {
     use hennery_proto::frames::{CollectorFrame, HostFrame};
     let source = crate::resolve::resolve_on_host(state, &request.host_id, &request.cwd)
         .await
@@ -110,11 +123,18 @@ pub(crate) async fn provision(state: &crate::AppState, mut request: CreateReques
         "INSERT OR IGNORE INTO workspace_provisioning(owner_id,id,host_id,source) VALUES(?1,?2,?3,?4)",
         params![state.store.owner_id(), id, request.host_id, source.canonical],
     )?;
+    let operator_authorized = operator_initiated
+        && state
+            .hub
+            .has_capability(&request.host_id, hennery_proto::frames::Capability::OperatorWorkspaces);
     let frame = CollectorFrame::Workspace {
         request_id: id.clone(),
-        operation: serde_json::json!({
-            "kind":"create", "id":id,"source":source.canonical,"base":request.base,"files":request.files,"command":request.command
-        }),
+        operation: operator_workspace_operation(
+            serde_json::json!({
+                "kind":"create", "id":id,"source":source.canonical,"base":request.base,"files":request.files,"command":request.command
+            }),
+            operator_authorized,
+        ),
     };
     let reply = state
         .hub
@@ -467,7 +487,12 @@ pub(crate) async fn preview(
                 &id,
                 CollectorFrame::Workspace {
                     request_id: id.clone(),
-                    operation: serde_json::json!({"kind":"preview","id":id,"source":cwd,"base":request.base}),
+                    operation: operator_workspace_operation(
+                        serde_json::json!({"kind":"preview","id":id,"source":cwd,"base":request.base}),
+                        state
+                            .hub
+                            .has_capability(&host, hennery_proto::frames::Capability::OperatorWorkspaces),
+                    ),
                 },
                 std::time::Duration::from_secs(15),
             )
@@ -559,6 +584,17 @@ pub(crate) async fn discard(
 mod tests {
     use super::{BLOCKED_CLEANUP_RETRY_SECS, CLEANUP_JOBS_SQL};
     use rusqlite::{Connection, params};
+
+    #[test]
+    fn workspace_authority_metadata_preserves_legacy_wire_format() {
+        let operation = serde_json::json!({"kind":"create","id":"test","source":"/repo","base":"HEAD"});
+        assert_eq!(super::operator_workspace_operation(operation.clone(), false), operation);
+        let authorized = super::operator_workspace_operation(operation.clone(), true);
+        assert_eq!(authorized["operator_initiated"], true);
+        let mut original = authorized;
+        original.as_object_mut().unwrap().remove("operator_initiated");
+        assert_eq!(original, operation);
+    }
 
     #[test]
     fn cleanup_defers_recent_refusals_but_reconciles_uncertain_jobs() {
