@@ -91,6 +91,72 @@ def snapshot(repo, sha, run_ids, request=api):
             'outcome': 'failed' if failed else 'success' if complete else 'pending'}
 
 
+def github_text(arguments):
+    result = subprocess.run(['gh', *arguments], capture_output=True, text=True, timeout=30)
+    if result.returncode:
+        raise WatchError('GitHub supplementary identity evidence unavailable')
+    return result.stdout
+
+
+def fork_pr_base(repo, number, sha, run, pr, request):
+    """Recover omitted fork associations, never infer identity from green alone."""
+    if (run.get('path') != '.github/workflows/ci.yml'
+            or run.get('repository', {}).get('full_name') != repo
+            or not pr['head'].get('repo', {}).get('full_name') or not pr['head'].get('ref')
+            or run.get('head_repository', {}).get('full_name') != pr['head'].get('repo', {}).get('full_name')
+            or run.get('head_branch') != pr['head'].get('ref')):
+        raise WatchError('Fork CI repository or workflow identity mismatch')
+    owner, name = repo.split('/')
+    query = '''query($owner:String!,$name:String!,$number:Int!){repository(owner:$owner,name:$name){
+      pullRequest(number:$number){headRefOid baseRefName commits(last:1){nodes{commit{oid
+      statusCheckRollup{contexts(first:100){pageInfo{hasNextPage} nodes{... on CheckRun{
+      name checkSuite{databaseId workflowRun{databaseId event}}}}}}}}}}}}'''
+    evidence = json.loads(github_text(['api', 'graphql', '-f', 'query=' + query,
+        '-f', 'owner=' + owner, '-f', 'name=' + name, '-F', f'number={number}']))
+    if evidence.get('errors'):
+        raise WatchError('Fork CI GraphQL evidence incomplete')
+    graph = evidence['data']['repository']['pullRequest']
+    commits = graph['commits']['nodes']
+    if (graph['headRefOid'] != sha or graph['baseRefName'] != pr['base']['ref']
+            or len(commits) != 1 or commits[0]['commit']['oid'] != sha):
+        raise WatchError('Fork CI PR identity mismatch')
+    contexts = commits[0]['commit']['statusCheckRollup']['contexts']
+    matches = [c for c in contexts['nodes'] if c.get('name') == 'result'
+               and c.get('checkSuite', {}).get('databaseId') == run.get('check_suite_id')
+               and c['checkSuite'].get('workflowRun') == {'databaseId': run['id'], 'event': 'pull_request'}]
+    if contexts['pageInfo']['hasNextPage'] or len(matches) != 1:
+        raise WatchError('Fork CI rollup identity ambiguous or missing')
+    (branch,) = request(repo, 'git/ref/heads/' + pr['base']['ref'])
+    base = branch['object']['sha']
+    (head,) = request(repo, f'git/ref/pull/{number}/head')
+    (merge,) = request(repo, f'git/ref/pull/{number}/merge')
+    merge_sha = merge['object']['sha']
+    if not all(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value)
+               for value in (base, sha, merge_sha)):
+        raise WatchError('Fork CI source digest invalid')
+    (commit,) = request(repo, 'git/commits/' + merge_sha)
+    if head['object']['sha'] != sha or [p['sha'] for p in commit['parents']] != [base, sha]:
+        raise WatchError('Fork CI merge ref does not bind current head and base')
+    # This fallback supports the reviewed, unchanged core workflow only.
+    blobs = []
+    for ref in (base, sha):
+        (blob,) = request(repo, 'contents/.github/workflows/ci.yml?ref=' + ref)
+        blobs.append(blob['sha'])
+    if not all(isinstance(value, str) and re.fullmatch('[0-9a-f]{40}', value) for value in blobs) or blobs[0] != blobs[1]:
+        raise WatchError('Fork CI workflow changed; explicit PR association required')
+    pages = request(repo, f"actions/runs/{run['id']}/attempts/{run['run_attempt']}/jobs?per_page=100")
+    jobs = [job for page in pages for job in page['jobs'] if job['name'] == 'checks']
+    if len(jobs) != 1 or jobs[0]['conclusion'] != 'success':
+        raise WatchError('Fork CI checkout job missing or unsuccessful')
+    log = github_text(['run', 'view', str(run['id']), '--repo', repo, '--attempt',
+                      str(run['run_attempt']), '--job', str(jobs[0]['id']), '--log'])
+    # Require exactly one checkout's full git-log digest; short hashes never qualify.
+    digests = re.findall(r'\[command\]/[^\n]*git log -1 --format=%H\n[^\n]*Z ([0-9a-f]{40})\r?\n', log)
+    if digests != [merge_sha]:
+        raise WatchError('Fork CI checkout does not prove current merge source')
+    return {'ref': pr['base']['ref'], 'sha': base}
+
+
 def check_pr_ci(repo, number, sha, request=api):
     """Verify Hennery's aggregate core CI for the current PR head and base."""
     (pr,) = request(repo, f'pulls/{number}')
@@ -106,8 +172,8 @@ def check_pr_ci(repo, number, sha, request=api):
     newest = max(runs, key=lambda run: run['id'])
     refs = [ref for ref in newest['pull_requests'] if ref['id'] == pr['id'] and ref['head']['sha'] == sha]
     if not refs:
-        raise WatchError('Latest core CI run does not identify this PR and head')
-    if not any(ref['base']['ref'] == base['ref'] and ref['base']['sha'] == base['sha'] for ref in refs):
+        base = fork_pr_base(repo, number, sha, newest, pr, request)
+    elif not any(ref['base']['ref'] == base['ref'] and ref['base']['sha'] == base['sha'] for ref in refs):
         raise WatchError('Core CI run was recorded against a different base')
     current = snapshot(repo, sha, [newest['id']], request)
     result = [job for job in current['runs'][0]['jobs'] if job['name'] == 'result']
@@ -119,7 +185,8 @@ def check_pr_ci(repo, number, sha, request=api):
     (latest,) = request(repo, f'pulls/{number}')
     (branch,) = request(repo, 'git/ref/heads/' + base['ref'])
     if (latest['state'] != 'open' or latest['head']['sha'] != sha
-            or latest['base']['ref'] != base['ref'] or latest['base']['sha'] != base['sha']
+            or latest['head'] != pr['head']
+            or latest['base']['ref'] != base['ref'] or (refs and latest['base']['sha'] != base['sha'])
             or branch['object']['sha'] != base['sha']):
         raise WatchError('PR head or base changed while checking core CI')
     return current | {'pr': number, 'base_ref': base['ref'], 'base_sha': base['sha']}
