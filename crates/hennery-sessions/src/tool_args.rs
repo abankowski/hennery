@@ -25,6 +25,7 @@ pub enum ToolCall {
     Status(StatusArgs),
     List(ListArgs),
     Close(CloseArgs),
+    Archive(ArchiveArgs),
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolArgsError {
@@ -66,6 +67,7 @@ pub fn decode_tool(name: &str, arguments: &Value) -> Result<ToolCall, ToolArgsEr
         "session_status" => decode!(StatusArgs, Status),
         "session_list" => decode!(ListArgs, List),
         "session_close" => decode!(CloseArgs, Close),
+        "session_archive" => decode!(ArchiveArgs, Archive),
         _ => return Err(ToolArgsError::UnknownTool),
     };
     if let ToolCall::Answer(args) = &mut call {
@@ -118,6 +120,7 @@ impl ToolCall {
             Self::Status(_) => "session_status",
             Self::List(_) => "session_list",
             Self::Close(_) => "session_close",
+            Self::Archive(_) => "session_archive",
         }
     }
     pub fn operation_key(&self) -> Option<&str> {
@@ -127,6 +130,7 @@ impl ToolCall {
             Self::Send(a) => Some(&a.operation_key),
             Self::Answer(a) => Some(&a.operation_key),
             Self::Close(a) => Some(&a.operation_key),
+            Self::Archive(a) => Some(&a.operation_key),
             Self::Status(a) => a.operation_key.as_deref(),
             _ => None,
         }
@@ -171,6 +175,7 @@ impl ToolCall {
                 optional(&a.cursor, opaque) && a.limit.is_none_or(|limit| (1..=MAX_LIST_LIMIT).contains(&limit))
             }
             Self::Close(a) => opaque(&a.child_id),
+            Self::Archive(a) => opaque(&a.child_id),
         }
     }
     /// Canonical typed request, including the tool name. Optional absent/null
@@ -188,6 +193,7 @@ impl ToolCall {
             Self::Status(a) => value(a),
             Self::List(a) => value(a),
             Self::Close(a) => value(a),
+            Self::Archive(a) => value(a),
         };
         hennery_proto::codegen::sort_keys(json!({"name":self.name(),"arguments":arguments}))
     }
@@ -212,10 +218,11 @@ pub fn discovery() -> Value {
             "session_answer" => "Answer ordinary elicitation only using its pending_id. For action accept, content must be a JSON object matching the child's requestedSchema, embedded in the question delivery and session_status. Example: requestedSchema={\"type\":\"object\",\"properties\":{\"question_0\":{\"type\":\"string\",\"enum\":[\"blue\",\"green\"]}},\"required\":[\"question_0\"]} requires content={\"question_0\":\"blue\"}. Use the actual schema's property names and values, not this example's. Omit content for decline/cancel. Invalid content returns invalid_arguments as a tool error; correct the content and retry. Permission requests raised by a child go to the operator; the parent cannot answer them (operator_required). Escalate missing facts and product decisions to the operator.",
             "session_status" => "Read one owned direct child's lifecycle, configuration, questions, reports and operation receipts. Permission requests raised by a child go to the operator; the parent cannot answer them and receives no answerable schema for them.",
             "session_list" => "Page only the caller's direct children with shared work observations, bounded last-response excerpts, waiting and queue counts, and advisory plans. To find an independent session in the same hat, use hennery_peers.session_list when enabled. Missing background telemetry does not establish completion. Follow next_cursor; no owner-wide or recursive enumeration.",
-            "session_close" => "Close one direct child and cancel its unstarted follow-ups. Does not delete files, cascade or delete sessions.",
+            "session_close" => "Close one direct child and cancel its unstarted follow-ups. Set archive true to retain history and prevent resume after close completes. A managed workspace may be cleaned up after archiving. Executes under the existing delegation grant without additional confirmation.",
+            "session_archive" => "Archive a closed direct child, retaining history and preventing resume. A managed workspace may be cleaned up after archiving. Executes under the existing delegation grant without additional confirmation.",
             _ => unreachable!("generated tool names are fixed"),
         };
-        let mutation = matches!(name, "session_create" | "session_spawn" | "session_send" | "session_answer" | "session_close");
+        let mutation = matches!(name, "session_create" | "session_spawn" | "session_send" | "session_answer" | "session_close" | "session_archive");
         let description = if mutation { format!("{summary}{RETRY}") } else { summary.to_owned() };
         json!({"name":name,"description":description,"inputSchema":schema})
     }).collect();

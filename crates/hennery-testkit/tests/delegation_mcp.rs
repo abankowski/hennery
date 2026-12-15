@@ -375,6 +375,7 @@ async fn starting_discovery_stateless_protocol_and_native_control_tools() {
             "session_status",
             "session_list",
             "session_close",
+            "session_archive",
             "session_answer"
         ]
         .into_iter()

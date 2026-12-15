@@ -129,7 +129,7 @@ it('loads the parent’s other children only on request, uses the encoded parent
 
 it('uses readable words for every operation and routing outcome, including unknown future codes', () => {
   for (const [value, label] of [['accepted', 'Accepted'], ['queued', 'Queued'], ['waiting_config', 'Checking configuration'], ['awaiting_reconciliation', 'Confirming'], ['not_delivered', 'Not delivered yet'], ['completed', 'Done'], ['failed', 'Failed'], ['cancelled', 'Cancelled'], ['future', 'Operation status unavailable']]) expect(operationWords(value)).toBe(label)
-  for (const [value, label] of [['session_spawn', 'Start child'], ['session_send', 'Message'], ['session_close', 'Close'], ['session_answer', 'Answer'], ['operator_prompt', 'Your message'], ['future', 'Session operation']]) expect(operationName(value)).toBe(label)
+  for (const [value, label] of [['session_spawn', 'Start child'], ['session_send', 'Message'], ['session_close', 'Close'], ['session_archive', 'Archive'], ['session_answer', 'Answer'], ['operator_prompt', 'Your message'], ['future', 'Session operation']]) expect(operationName(value)).toBe(label)
   for (const [value, label] of [['active', 'Parent-driven'], ['detached', 'Operator-driven'], ['suspended', 'Delegation paused'], ['future', 'Routing unavailable']]) expect(routingWords(value)).toBe(label)
   expect(routingWords('detached', 'closed')).toBe('Closed')
   expect(handlingWords('future')).toBe('Question routing is unavailable')

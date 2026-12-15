@@ -335,7 +335,8 @@ integration and acceptance above require no desktop binary.
 | `session_wait(operation_id, timeout_ms?)` | Bounded wait, up to ten seconds, returning operation state and whether operator input is needed. |
 | `session_read(session_id, cursor?, before_turn?, max_items?)` | Canonical transcript excerpts, up to ten items, with opaque continuation and explicit resync on revision changes. |
 | `session_cancel(request_key, session_id, turn_id)` | Cancel exactly the named turn; an already-ended turn returns its outcome and never cancels a successor. |
-| `session_park`, `session_resume`, `session_close` | Explicit lifecycle operations, each taking request_key and session_id; close preserves history. |
+| `session_park`, `session_resume`, `session_close` | Explicit lifecycle operations, each taking request_key and session_id; close preserves history and accepts optional `archive: true` to prevent resume after close completes. |
+| `session_archive` | Archive an already closed session with request_key and session_id. Retains history and prevents resume. Uses existing session control consent, durable queued operations and scope checks without additional confirmation. |
 
 Mutation tools, operation lookup and wait require session control. Transcript
 read requires transcript scope. Missing and out-of-scope resources remain
@@ -419,7 +420,7 @@ through Hennery's operator UI; no approval tool is provided.
 ## Additional tools and bounds
 
 The operator authorized this remaining tool set on 2026-11-03. With full consent,
-discovery advertises 30 tools. These extend the
+discovery advertises 31 tools. These extend the
 same explicit metadata, transcript and control grants; old read-only grants
 remain read-only. No tool can answer an agent permission request.
 

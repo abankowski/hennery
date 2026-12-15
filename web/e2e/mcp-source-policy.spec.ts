@@ -101,7 +101,9 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     await expect(page.getByRole('combobox', { name: 'Codex MCP sources', exact: true })).toHaveValue('legacy')
     // Build an equal-revision destination through public API transitions below.
     if (width === 390) await page.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('legacy')
+    const creation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/hats')
     await page.getByRole('button', { name: 'Create', exact: true }).click()
+    expect((await creation).status()).toBe(201)
     const hats = await (await page.request.get('/api/hats')).json()
     let restricted = hats.find((hat: { name: string }) => hat.name === 'Restricted')
     expect(restricted.mcp_source_policy).toBe('legacy')

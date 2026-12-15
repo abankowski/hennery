@@ -507,7 +507,7 @@ impl Store {
         tx.execute("UPDATE session_operations SET state=CASE WHEN EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.turn_id=session_operations.turn_id AND t.state='ended') THEN 'completed' ELSE 'delivered' END,code=NULL
             WHERE owner_id = ?1 AND tool='operator_prompt' AND state='failed'
             AND EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.turn_id=session_operations.turn_id AND t.state IN ('started','ended'))",[self.owner_id()])?;
-        tx.execute("UPDATE session_operations SET state = 'completed' WHERE owner_id = ?1 AND tool = 'session_close' AND state = 'awaiting_reconciliation' AND EXISTS (SELECT 1 FROM sessions WHERE owner_id = ?1 AND id = session_operations.child_id AND lifecycle = 'closed')",[self.owner_id()])?;
+        tx.execute("UPDATE session_operations SET state = 'completed' WHERE owner_id = ?1 AND tool = 'session_close' AND state = 'awaiting_reconciliation' AND EXISTS (SELECT 1 FROM sessions WHERE owner_id = ?1 AND id = session_operations.child_id AND lifecycle IN ('closed','archived'))",[self.owner_id()])?;
         tx.execute("UPDATE session_operations SET state = CASE
             WHEN EXISTS (SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.turn_id = session_operations.turn_id AND t.state = 'ended') THEN 'completed'
             WHEN EXISTS (SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.turn_id = session_operations.turn_id AND t.state = 'started') THEN 'delivered'
