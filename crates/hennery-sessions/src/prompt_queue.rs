@@ -30,15 +30,27 @@ fn retryable_failure(code: Option<&str>) -> bool {
     )
 }
 
-fn bounds(tx: &Transaction<'_>, owner: &str, target: &str, exclude: &str, bytes: i64) -> Result<()> {
-    let (count, used): (i64, i64) = tx.query_row(
-        "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))+image_bytes),0)
+pub(crate) fn bounds(
+    tx: &Transaction<'_>,
+    owner: &str,
+    target: &str,
+    exclude: &str,
+    bytes: i64,
+    attachment_bytes: i64,
+) -> Result<()> {
+    let (count, used, attachments): (i64, i64, i64) = tx.query_row(
+        "SELECT COUNT(*),COALESCE(SUM(length(CAST(payload AS BLOB))),0),COALESCE(SUM(image_bytes),0)
          FROM session_dispatch_queue WHERE owner_id = ?1 AND target_id=?2 AND operation_id<>?3
          AND state IN ('queued','waiting_config','awaiting_reconciliation','steering','uncertain')",
         params![owner, target, exclude],
-        |r| Ok((r.get(0)?, r.get(1)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
-    ensure!(count < MAX_QUEUE && used + bytes <= MAX_QUEUE_BYTES, "queue_full");
+    ensure!(
+        count < MAX_QUEUE
+            && used + bytes <= MAX_QUEUE_BYTES
+            && attachments + attachment_bytes <= crate::delegation_queue::MAX_QUEUE_ATTACHMENT_BYTES,
+        "queue_full"
+    );
     Ok(())
 }
 
@@ -207,7 +219,7 @@ impl Store {
         ensure!(eligible, "queue_unavailable");
         let payload = serde_json::to_string(&prompt.stored)?;
         let image_bytes = prompt.images.iter().map(|i| i.bytes.len() as i64).sum::<i64>();
-        bounds(&tx, self.owner_id(), session, "", payload.len() as i64 + image_bytes)?;
+        bounds(&tx, self.owner_id(), session, "", payload.len() as i64, image_bytes)?;
         let id = uuid::Uuid::now_v7().to_string();
         tx.execute(
             "INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state)
@@ -319,16 +331,16 @@ impl Store {
     pub(crate) fn retry_operator_prompt(&self, session: &str, id: &str, hub: &Hub) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let item: Option<(i64, Option<String>)> = tx.query_row(
-            "SELECT length(CAST(q.payload AS BLOB))+q.image_bytes,o.code
+        let item: Option<(i64, i64, Option<String>)> = tx.query_row(
+            "SELECT length(CAST(q.payload AS BLOB)),q.image_bytes,o.code
              FROM session_dispatch_queue q JOIN session_operations o ON o.owner_id = q.owner_id AND o.operation_id=q.operation_id
              WHERE q.owner_id = ?1 AND q.target_id=?2 AND q.operation_id=?3 AND q.origin='operator'
              AND q.state='failed' AND q.source_id=q.target_id AND json_extract(q.input_origin,'$.kind')='operator'
              AND o.tool='operator_prompt' AND o.state='failed' AND o.turn_id IS NULL AND o.request_id IS NULL",
             params![self.owner_id(), session, id],
-            |r| Ok((r.get(0)?, r.get(1)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         ).optional()?;
-        let (bytes, code) = item.context("queue_retry_unavailable")?;
+        let (bytes, attachment_bytes, code) = item.context("queue_retry_unavailable")?;
         ensure!(retryable_failure(code.as_deref()), "queue_retry_unavailable");
         let host: Option<String> = tx.query_row(
              "SELECT s.host_id FROM sessions s JOIN hosts h ON h.owner_id = s.owner_id AND h.id=s.host_id
@@ -340,7 +352,7 @@ impl Store {
         ).optional()?;
         let host = host.context("queue_retry_session_unavailable")?;
         ensure!(hub.is_ready(&host), "host_offline");
-        bounds(&tx, self.owner_id(), session, id, bytes)?;
+        bounds(&tx, self.owner_id(), session, id, bytes, attachment_bytes)?;
         tx.execute(
             "UPDATE session_operations SET state='queued',code=NULL WHERE owner_id = ?1 AND operation_id=?2",
             params![self.owner_id(), id],
@@ -373,7 +385,7 @@ impl Store {
         );
         ensure!(!text.trim().is_empty() || content.len() > 1, "empty_prompt");
         let payload = serde_json::to_string(&content)?;
-        bounds(&tx, self.owner_id(), session, id, payload.len() as i64 + image_bytes)?;
+        bounds(&tx, self.owner_id(), session, id, payload.len() as i64, image_bytes)?;
         tx.execute(
             "UPDATE session_dispatch_queue SET payload=?4,input_origin=json_object('kind','operator') WHERE owner_id = ?1 AND target_id=?2 AND operation_id=?3",
             params![self.owner_id(), session, id, payload],
