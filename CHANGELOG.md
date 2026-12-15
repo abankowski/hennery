@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+## 0.14.0
+
+- Close and archive sessions from the UI or scoped MCP tools, retaining history and preventing resume after confirmed close.
+- Authorize operator-created workspaces outside configured roots while preserving delegated workspace and cleanup boundaries.
+- Render native ACP subagent activity and inter-session messages with stable identities, safe content and bounded streaming.
+
 ## 0.13.1
 
 - Recognize managed Claude ACP 0.115.1 native steering for strict ACP v2 sessions, preserving permission modes and unknown-version rejection.
