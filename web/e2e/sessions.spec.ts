@@ -193,6 +193,19 @@ for (const width of [1280, 390]) {
       expect(await item.evaluate((el) => getComputedStyle(el).listStyleType)).toBe('disc')
     })
 
+    test('the session stays inside the viewport after focusing the mobile composer', async () => {
+      test.skip(!narrow, 'Mobile viewport regression')
+      const textarea = page.locator('.composer textarea')
+      await textarea.focus()
+      await page.setViewportSize({ width, height: 400 })
+      await textarea.blur()
+      await page.setViewportSize({ width, height: 844 })
+      await page.evaluate(() => window.scrollTo(0, 100000))
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+      expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
+      await expect(textarea).toBeInViewport()
+    })
+
     test('usage follows real host observations and the meter opens its responsive panel', async ({}, testInfo) => {
       await expect(page.locator('.usage-meter-button')).toHaveText('62%')
       await page.locator('.usage-meter-button').click()
