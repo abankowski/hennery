@@ -695,6 +695,47 @@ describe('Composer: images', () => {
     })
   })
 
+  it('reclaims only the removed attachment size and enforces the new total when adding and sending', async () => {
+    const c = mount(accepted, { capabilities: ['files'] })
+    const MiB = 1024 * 1024
+    // Real File objects with small contents; advertised sizes exercise admission
+    // without encoding 16 MiB in this component test.
+    const pdf = (name: string, size: number) => {
+      const file = new File([name], name, { type: 'application/pdf' })
+      Object.defineProperty(file, 'size', { value: size })
+      return file
+    }
+    const total = () => heldFor('s1').attachments.reduce((sum, a) => sum + a.file.size, 0)
+    paste(pdf('removed.pdf', 5 * MiB), pdf('kept.pdf', 5 * MiB))
+    expect(total()).toBe(10 * MiB)
+    fireEvent.click(screen.getByRole('button', { name: 'Remove file #1' }))
+    expect(total()).toBe(5 * MiB)
+    expect(heldFor('s1').attachments.map(a => a.file.name)).toEqual(['kept.pdf'])
+
+    paste(pdf('new-a.pdf', 5 * MiB), pdf('new-b.pdf', 5 * MiB), pdf('last.pdf', MiB))
+    expect(screen.queryByRole('alert')).toBeNull()
+    expect(total()).toBe(16 * MiB)
+    paste(pdf('overflow.pdf', 1))
+    expect(screen.getByRole('alert')).toHaveTextContent('at most 16 MiB')
+    expect(total()).toBe(16 * MiB)
+
+    fireEvent.click(sendButton())
+    await waitFor(() => expect(c.prompts()).toHaveLength(1), WAIT)
+    const body = c.prompts()[0].body as { content: { type: string; name?: string }[] }
+    expect(body.content.filter(block => block.type === 'file').map(block => block.name)).toEqual([
+      'kept.pdf', 'new-a.pdf', 'new-b.pdf', 'last.pdf',
+    ])
+  })
+
+  it('clears a size refusal when an attachment is removed', async () => {
+    mount()
+    paste(png('a.png'))
+    paste(new File([new Uint8Array(5 * 1024 * 1024 + 1)], 'large.png', { type: 'image/png' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('over 5 MiB')
+    fireEvent.click(screen.getByRole('button', { name: 'Remove image #1' }))
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
   it('removing an image takes its marker out, and its number is never used again', async () => {
     mount()
     paste(png('a.png'), png('b.png'))
