@@ -4094,3 +4094,88 @@ fn refused_resume_does_not_change_the_saved_protocol() {
     ));
     assert_eq!(store.find_session("s1").unwrap().unwrap().config.protocol, P::V1);
 }
+
+#[test]
+fn archive_intent_waits_for_close_and_is_consumed_once() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    store.record_close_request_with_archive("s1", true).unwrap();
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "active");
+    let events = store.ingest("s1", 2, &SessionBody::SessionClosed).unwrap();
+    assert!(events.iter().any(|e| e.kind == "session_archived"));
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+    assert!(store.archive_workspace_session("s1").unwrap().is_none());
+    assert!(store.close_now("s1").unwrap().is_empty());
+}
+
+#[test]
+fn archive_intent_is_consumed_by_unattached_close() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    store.record_close_request_with_archive("s1", true).unwrap();
+    assert!(
+        store
+            .close_now("s1")
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "session_archived")
+    );
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+    assert!(
+        matches!(store.request_resume("s1", "hat-1").unwrap(), hennery_sessions::store::ResumeRequest::Busy(lifecycle) if lifecycle == "archived")
+    );
+}
+
+#[test]
+fn archive_intent_survives_reopen_and_reconciliation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("archive.sqlite");
+    {
+        let store = Store::open(&path).unwrap();
+        started(&store);
+        store.record_close_request_with_archive("s1", true).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let result = store.reconcile_host("h1", &[]).unwrap();
+    assert!(result.events.iter().any(|e| e.kind == "session_archived"));
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+}
+
+#[test]
+fn ordinary_close_stays_resumable_without_archive_intent() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    store.close_now("s1").unwrap();
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "closed");
+    assert!(
+        !store
+            .events("s1", 0, 100)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "session_archived")
+    );
+    assert!(matches!(
+        store.request_resume("s1", "hat-1").unwrap(),
+        hennery_sessions::store::ResumeRequest::Starting { .. }
+    ));
+}
+
+#[test]
+fn archived_sessions_do_not_emit_another_archive_fact_on_late_close() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    assert!(store.archive_workspace_session("s1").unwrap().is_none());
+    store.close_now("s1").unwrap();
+    assert!(store.archive_workspace_session("s1").unwrap().is_some());
+    assert!(store.ingest("s1", 2, &SessionBody::SessionClosed).unwrap().is_empty());
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+    assert_eq!(
+        store
+            .events("s1", 0, 100)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "session_archived")
+            .count(),
+        1
+    );
+}

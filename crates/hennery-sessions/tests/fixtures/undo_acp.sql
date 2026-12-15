@@ -1,4 +1,5 @@
--- Test-only rollback of the ACP v2 projection migration before historical fixtures.
+-- Test-only rollback of newer session schema additions before historical fixtures.
+ALTER TABLE sessions DROP COLUMN archive_requested;
 DROP TRIGGER acp_view_scrub;
 DROP TABLE acp_view_refs;
 DROP TABLE acp_view_entities;

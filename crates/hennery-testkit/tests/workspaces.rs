@@ -121,3 +121,103 @@ async fn archive_and_delete_release_only_their_own_workspace_membership() {
     );
     state.shutdown.cancel();
 }
+
+#[tokio::test]
+async fn close_archive_body_and_empty_body_preserve_the_http_contract() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let state = AppState::new(
+        Store::open(&db).unwrap(),
+        Hosts::open(&db).unwrap(),
+        Operator::open(&db).unwrap(),
+    );
+    hennery_testkit::operator_client(&state.operator);
+    let token = state
+        .operator
+        .open_session("test", &owner_phc(&state.operator), unix_now())
+        .unwrap()
+        .unwrap();
+    let hat = state.hosts.hats().unwrap()[0].id.clone();
+    for id in ["ordinary", "archive", "invalid"] {
+        state
+            .store
+            .create_session(id, "offline", "fake", "/tmp", &hat, None)
+            .unwrap();
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(hennery_sessions::serve(listener, state.clone()));
+    let client = reqwest::Client::new();
+    let post = |path: &str| {
+        client
+            .post(format!("{url}/api/sessions/{path}"))
+            .header("origin", PUBLIC_URL)
+            .header("cookie", format!("__Host-hennery_session={token}"))
+    };
+    assert_eq!(post("ordinary/close").send().await.unwrap().status(), 202);
+    assert_eq!(
+        state.store.find_session("ordinary").unwrap().unwrap().lifecycle,
+        "closed"
+    );
+    assert_eq!(
+        post("archive/close")
+            .json(&serde_json::json!({"archive":true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        202
+    );
+    assert_eq!(
+        state.store.find_session("archive").unwrap().unwrap().lifecycle,
+        "archived"
+    );
+    assert_eq!(post("archive/archive").send().await.unwrap().status(), 200);
+    assert_eq!(
+        post("invalid/close")
+            .header("content-type", "application/json")
+            .body("{broken")
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        400
+    );
+    assert_eq!(post("invalid/close").body("{}").send().await.unwrap().status(), 415);
+    assert_eq!(
+        post("invalid/close")
+            .json(&serde_json::json!({"archive":true,"unknown":true}))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        422
+    );
+    assert_eq!(
+        post("invalid/close")
+            .header("content-type", "application/json")
+            .body(" ".repeat(1025))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        413
+    );
+    for body in ["[true]", "[]", r#"{"archive":true,"archive":false}"#] {
+        assert_eq!(
+            post("invalid/close")
+                .header("content-type", "application/json")
+                .body(body)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            422,
+            "body {body} must be refused"
+        );
+    }
+    assert_eq!(
+        state.store.find_session("invalid").unwrap().unwrap().lifecycle,
+        "starting"
+    );
+}

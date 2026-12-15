@@ -84,10 +84,11 @@ fn all_native_tools_decode_and_discover_strict_schemas() {
         ("session_create_status", json!({"operation_key":"creation"})),
         ("session_list", json!({"limit":100})),
         ("session_close", json!({"operation_key":"c", "child_id":"child"})),
+        ("session_archive", json!({"operation_key":"a", "child_id":"child"})),
     ];
     let listed = discovery();
     let tools = listed["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     for (name, args) in cases {
         let call = decode_tool(name, &args).unwrap();
         assert_eq!(call.name(), name);
@@ -126,6 +127,7 @@ fn every_argument_and_nested_config_requires_exact_object_fields() {
             "session_status",
             "session_list",
             "session_close",
+            "session_archive",
         ] {
             assert!(decode_tool(name, &value).is_err(), "{name}: {value}");
         }
@@ -372,6 +374,41 @@ fn every_text_config_axis_and_pagination_bound_has_an_edge_case() {
         decode_tool(
             "session_status",
             &json!({"child_id":"c", "operation_key":"x".repeat(129)})
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn archive_is_scoped_and_close_archive_participates_in_request_digest() {
+    let close = json!({"operation_key":"archive-1","child_id":"child"});
+    let ordinary = decode_tool("session_close", &close).unwrap();
+    let explicit = decode_tool(
+        "session_close",
+        &json!({"operation_key":"archive-1","child_id":"child","archive":false}),
+    )
+    .unwrap();
+    let archive = decode_tool(
+        "session_close",
+        &json!({"operation_key":"archive-1","child_id":"child","archive":true}),
+    )
+    .unwrap();
+    assert_eq!(ordinary.request_digest(), explicit.request_digest());
+    assert_ne!(ordinary.request_digest(), archive.request_digest());
+    let call = decode_tool("session_archive", &close).unwrap();
+    assert_eq!(call.operation_key(), Some("archive-1"));
+    assert_ne!(archive.request_digest(), call.request_digest());
+    assert!(
+        decode_tool(
+            "session_archive",
+            &json!({"operation_key":"a","child_id":"child","owner_id":"other"})
+        )
+        .is_err()
+    );
+    assert!(
+        decode_tool(
+            "session_close",
+            &json!({"operation_key":"a","child_id":"child","archive":"true"})
         )
         .is_err()
     );

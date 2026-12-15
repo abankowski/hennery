@@ -267,7 +267,16 @@ pub async fn execute(
             args.cursor.as_deref(),
             args.limit.unwrap_or(25),
         )?)?),
-        ToolCall::Close(args) => Ok(serde_json::to_value(state.store.queue_child_close(
+        ToolCall::Close(args) => Ok(serde_json::to_value(state.store.queue_child_close_with_archive(
+            identity,
+            revision,
+            &args.operation_key,
+            &digest,
+            &args.child_id,
+            args.archive,
+            &state.hub,
+        )?)?),
+        ToolCall::Archive(args) => Ok(serde_json::to_value(state.store.archive_child(
             identity,
             revision,
             &args.operation_key,
@@ -285,6 +294,7 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
         "artifact_revision_conflict",
         "request_conflict",
         "session_changed",
+        "session_not_closed",
         "host_offline",
         crate::mcp_source::UNSUPPORTED,
         crate::api::HOOK_SETS_UNSUPPORTED,

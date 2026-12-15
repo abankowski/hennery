@@ -34,7 +34,7 @@ and [repo-local skill](../.agents/skills/hennery-work/SKILL.md). The
      bounded admission, timed reads and negotiated small host authentication.
    - [MCP gateway](specs/2026-09-26-mcp-gateway-design.md) — connections,
      OAuth, per-session tokens, streaming proxy, renderers.
-   - [External session MCP](specs/2026-10-29-external-session-mcp.md) — public HTTPS/OAuth, consent across selected or explicitly future hats/hosts, 30 tools for session control, forms/configuration, queue, usage and images; direct remote Desktop setup and pending live acceptance.
+   - [External session MCP](specs/2026-10-29-external-session-mcp.md) — public HTTPS/OAuth, consent across selected or explicitly future hats/hosts, 31 tools for session control, forms/configuration, queue, usage and images; direct remote Desktop setup and pending live acceptance.
    - [Per-hat, per-ACP MCP sources](specs/2026-10-28-mcp-source-policy.md) —
      independent agent source permissions, compatible fallback/reset revisions
      and attach acknowledgement.

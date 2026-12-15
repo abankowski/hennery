@@ -7854,3 +7854,55 @@ async fn standalone_retry_after_target_deletion_never_allocates_a_replacement() 
         "operation_conflict"
     );
 }
+
+#[test]
+fn archive_closed_child_has_durable_scoped_receipt_without_confirmation() {
+    let (w, parent) = pair();
+    let (hub, _) = connected();
+    assert!(
+        w.store
+            .archive_child(&parent, 1, "archive", "digest", "child", &hub)
+            .is_err()
+    );
+    w.store.ingest("child", 2, &SessionBody::SessionClosed).unwrap();
+    let receipt = w
+        .store
+        .archive_child(&parent, 1, "archive", "digest", "child", &hub)
+        .unwrap();
+    assert_eq!(receipt.state, hennery_proto::delegation::OperationState::Completed);
+    assert_eq!(w.store.find_session("child").unwrap().unwrap().lifecycle, "archived");
+    assert_eq!(
+        w.store
+            .archive_child(&parent, 1, "archive", "digest", "child", &hub)
+            .unwrap(),
+        receipt
+    );
+    assert!(
+        w.store
+            .archive_child(&parent, 1, "archive", "different", "child", &hub)
+            .unwrap_err()
+            .to_string()
+            .contains("operation_conflict")
+    );
+    assert!(
+        w.store
+            .archive_child(&parent, 1, "other", "digest", "parent", &hub)
+            .is_err()
+    );
+}
+
+#[test]
+fn archive_close_intent_is_atomic_and_waits_for_child_close() {
+    let (w, parent) = pair();
+    let (hub, _rx) = connected();
+    w.store
+        .queue_child_close_with_archive(&parent, 1, "close", "digest", "child", true, &hub)
+        .unwrap();
+    assert_ne!(w.store.find_session("child").unwrap().unwrap().lifecycle, "archived");
+    w.store.ingest("child", 2, &SessionBody::SessionClosed).unwrap();
+    assert_eq!(w.store.find_session("child").unwrap().unwrap().lifecycle, "archived");
+    w.store
+        .queue_child_close_with_archive(&parent, 1, "close", "digest", "child", true, &hub)
+        .unwrap();
+    assert_eq!(w.store.find_session("child").unwrap().unwrap().lifecycle, "archived");
+}
