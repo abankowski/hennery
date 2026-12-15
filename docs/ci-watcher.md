@@ -21,6 +21,15 @@ a run, in which case this command cannot verify it. If the branch moved, read
 the new head and base and verify them before merging.
 
 This covers core PR CI. Check packaging or other required workflows separately.
+When REST omits a fork run's PR association, the verifier requires supplementary
+GitHub evidence: the exact PR commit's GraphQL result check/run/suite binding,
+repository and core workflow identity, current head and merge refs, ordered
+merge parents matching the current target/head, and the full checkout digest
+from that attempt's successful checks job. The core workflow must be unchanged
+between head and target. Missing, paginated, ambiguous or mismatching evidence
+refuses verification. Successful workflow and aggregate result requirements
+still apply; this recovery neither changes GitHub protections nor accepts green
+checks alone. GitHub API and hosted job logs remain trusted evidence providers.
 For a failing check that may predate the change, reproduce the same check with
 the same inputs on the recorded base in a clean checkout and keep both results.
 For UI changes, use controlled fixtures and exercise the affected path in the
