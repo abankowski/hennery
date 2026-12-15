@@ -6,13 +6,13 @@
 
 * { box-sizing:border-box; }
 /* Keep native overscroll from shifting the entire installed app window. */
-html,body { margin:0; height:100%; overflow-x:hidden; overscroll-behavior:none; }
+html,body { margin:0; height:100%; overflow:hidden; overscroll-behavior:none; }
 body {
   background:var(--bg); color:var(--fg-1);
   font-family:var(--font-body); font-size:15px; line-height:1.55;
   -webkit-font-smoothing:antialiased; text-rendering:optimizeLegibility;
 }
-#root { height:100dvh; }
+#root { height:100dvh; overflow:hidden; }
 ::selection { background:var(--accent-soft); }
 button { font-family:var(--font-display); cursor:pointer; }
 input,textarea,select,td { font-family:var(--font-data); }
@@ -61,7 +61,7 @@ input,textarea,select,td { font-family:var(--font-data); }
 
 
 /* ── Sign-in screens: setup and login ── */
-.auth { min-height:100dvh; display:flex; align-items:center; justify-content:center; padding:calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
+.auth { height:100dvh; overflow-y:auto; min-height:0; display:flex; align-items:safe center; justify-content:center; padding:calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom)); }
 .auth-card { width:100%; max-width:420px; background:var(--surface); border:1px solid var(--border); border-radius:var(--r-lg); box-shadow:var(--sh-md); padding:28px; }
 .auth-card h1 { font-family:var(--font-display); font-weight:500; font-size:24px; letter-spacing:-.01em; margin:6px 0 18px; }
 .auth-card .btn { width:100%; }
