@@ -746,6 +746,32 @@
           "type": "object"
         },
         {
+          "$ref": "#/$defs/NativeSubagent",
+          "properties": {
+            "kind": {
+              "const": "subagent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "$ref": "#/$defs/SessionMessage",
+          "properties": {
+            "kind": {
+              "const": "session_message",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
           "properties": {
             "command": {
               "type": [
@@ -1087,6 +1113,69 @@
         }
       ]
     },
+    "NativeSubagent": {
+      "description": "Native ACP child association. Its state never controls the parent lifecycle.",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        },
+        "state": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/NativeSubagentState"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "title": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "session_id",
+        "truncated"
+      ],
+      "type": "object"
+    },
+    "NativeSubagentState": {
+      "properties": {
+        "background_active": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "state": {
+          "type": "string"
+        },
+        "stop_reason": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "type": "object"
+    },
     "Pairing": {
       "description": "A free-text field's tie to the select it goes with.",
       "properties": {
@@ -1418,6 +1507,55 @@
         "event_id",
         "turn_id",
         "outcome"
+      ],
+      "type": "object"
+    },
+    "SessionMessage": {
+      "description": "A message between native sessions, separate from root agent replies.",
+      "properties": {
+        "content": {
+          "items": {
+            "$ref": "#/$defs/ToolContent"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "message_id": {
+          "type": "string"
+        },
+        "recipient_message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "recipient_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sender_message_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "sender_session_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "truncated": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "message_id",
+        "truncated"
       ],
       "type": "object"
     },

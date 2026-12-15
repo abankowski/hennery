@@ -19,6 +19,7 @@ import PluginContext from './items/PluginContext'
 import QuestionCard from './items/QuestionCard'
 import Thinking from './items/Thinking'
 import ToolCall from './items/ToolCall'
+import { Subagent, SessionMessage } from './items/NativeEvents'
 import Terminal from './items/Terminal'
 import Unrecognised from './items/Unrecognised'
 import UserTurn from './items/UserTurn'
@@ -39,6 +40,10 @@ export function ItemView({ item, env }: { item: Item; env: ItemEnv }) {
       return <Thinking item={item} env={env} />
     case 'terminal':
       return <Terminal item={item} />
+    case 'subagent':
+      return <Subagent item={item} env={env} />
+    case 'session_message':
+      return <SessionMessage item={item} env={env} />
     case 'tool_call':
       return <ToolCall item={item} env={env} />
     case 'plan':

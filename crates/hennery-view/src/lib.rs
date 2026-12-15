@@ -15,6 +15,7 @@ pub mod cap;
 pub mod codegen;
 pub mod fold;
 pub mod item;
+pub mod native;
 pub mod question;
 pub mod tool;
 pub mod work;
@@ -25,4 +26,4 @@ pub use item::*;
 /// The fold's rules' version. Ordinal ids and versions follow the rules:
 /// raise it whenever they change what an event makes, so a client holding
 /// items of the old rules resyncs.
-pub const FOLD_VERSION: u32 = 6;
+pub const FOLD_VERSION: u32 = 7;
