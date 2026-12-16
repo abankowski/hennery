@@ -1328,4 +1328,80 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
     stale["params"]["arguments"]["request_key"] = json!("after-pause");
     let denied = rpc(token, stale).await.json::<Value>().await.unwrap();
     assert_eq!(denied["result"]["structuredContent"]["code"], "work_assignment_changed");
+    let finisher = attach("finisher", "/project")
+        .into_iter()
+        .find_map(|server| match server {
+            McpServer::Http { name, headers, .. } if name == "hennery_work" => {
+                Some(headers[0].value.strip_prefix("Bearer ").unwrap().to_owned())
+            }
+            _ => None,
+        })
+        .unwrap();
+    h.state
+        .store
+        .ingest(
+            "finisher",
+            1,
+            &hennery_proto::frames::SessionBody::session_started("r", "finisher"),
+        )
+        .unwrap();
+    let source_id = from_source["id"].as_str().unwrap();
+    let to_working = serde_json::from_value(
+        json!({"request_key":"assign-source","expected_version":from_source["version"],"status":"working"}),
+    )
+    .unwrap();
+    let working = h
+        .state
+        .store
+        .update_ticket(&h.hat, source_id, "controller", &to_working)
+        .unwrap();
+    conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget) VALUES(?1,?2,1,'finisher','host','claude','/project','running',1)",[h.state.store.owner_id(),source_id]).unwrap();
+    let criteria=working.criteria.iter().map(|criterion|json!({"text":criterion.text,"evidence":"Verified the final report against both referenced documents."})).collect::<Vec<_>>();
+    let done = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_report","arguments":{"request_key":"verified-result","outcome":"done","note":"Delivered the verified result","result":"Report summary: both references agree.","criteria":criteria,"expected_version":working.version}}});
+    let closed = rpc(finisher.clone(), done.clone()).await.json::<Value>().await.unwrap();
+    assert_eq!(closed["result"]["isError"], false, "{closed}");
+    let replayed = rpc(finisher, done).await.json::<Value>().await.unwrap();
+    assert_eq!(
+        closed["result"]["structuredContent"],
+        replayed["result"]["structuredContent"]
+    );
+    h.state
+        .store
+        .ingest(
+            "finisher",
+            2,
+            &hennery_proto::frames::SessionBody::SessionParked {
+                reason: hennery_proto::frames::ParkReason::Idle,
+            },
+        )
+        .unwrap();
+    hennery_sessions::work_runner::start(&h.state);
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let phase: String = conn
+                .query_row("SELECT phase FROM work_attempts WHERE session_id='finisher'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            if phase == "stopped" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.state.shutdown.cancel();
+    let persisted = reopen.get_ticket(&h.hat, source_id).unwrap();
+    assert_eq!(persisted.status, "done");
+    assert_eq!(persisted.result, "Report summary: both references agree.");
+    assert!(persisted.history.iter().any(|entry| entry.actor == "session:finisher"));
+    let attempts: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM work_attempts WHERE ticket_id=?1",
+            [source_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1);
 }
