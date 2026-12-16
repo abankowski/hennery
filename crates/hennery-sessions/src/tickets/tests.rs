@@ -496,3 +496,48 @@ fn only_fresh_observations_of_the_actual_github_object_allow_unattended_link_del
     assert_eq!(captured["results"][0]["availability"], "observed");
     assert_eq!(captured["results"][0]["observations"][0]["detail"], "Merged");
 }
+
+#[test]
+fn local_result_paths_must_be_published_and_prose_with_dotted_words_stays_text() {
+    let (store, hat) = setup();
+    let t = store
+        .create_ticket(
+            &hat,
+            "operator",
+            &input(
+                "open",
+                json!({"criteria":[{"text":"Read result","evidence":"Reviewed"}]}),
+            ),
+        )
+        .unwrap();
+    for (i, result) in [
+        "reports/out.pdf",
+        "report.pdf",
+        "./results",
+        "/tmp/Final report.pdf",
+        r"C:\work\out.pdf",
+        "[Report](reports/out.pdf)",
+        "Read [data](<Data files/report>)",
+    ]
+    .iter()
+    .enumerate()
+    {
+        let edit = patch(&t, &format!("file-{i}"), json!({"status":"done","result":result}));
+        let error = store.update_ticket(&hat, &t.id, "operator", &edit).unwrap_err();
+        assert_eq!(error.to_string(), "ticket_result_unavailable");
+    }
+    for text in ["v2.17", "example.org", "Release v1.4 is ready."] {
+        let t = store
+            .create_ticket(
+                &hat,
+                "operator",
+                &input(text, json!({"criteria":[{"text":"Readable","evidence":"Reviewed"}]})),
+            )
+            .unwrap();
+        let edit = patch(&t, &format!("text-{text}"), json!({"status":"done","result":text}));
+        assert_eq!(
+            store.update_ticket(&hat, &t.id, "operator", &edit).unwrap().status,
+            "done"
+        );
+    }
+}

@@ -58,11 +58,40 @@ enum Reference<'a> {
     Local,
 }
 
+fn local_file(raw: &str) -> bool {
+    let path = raw.trim_matches('\u{60}');
+    if path.starts_with('/')
+        || path.starts_with("~/")
+        || path.starts_with("./")
+        || path.starts_with("../")
+        || path.starts_with(r"\\")
+        || path.as_bytes().get(1..3) == Some(b":\\")
+        || (!path.contains(char::is_whitespace) && path.contains('\\'))
+        || path.starts_with("file:")
+    {
+        return true;
+    }
+    if path.contains(char::is_whitespace) {
+        return false;
+    }
+    let basename = path.rsplit('/').next().unwrap_or(path);
+    let Some((stem, ext)) = basename.rsplit_once('.') else {
+        return false;
+    };
+    if stem.is_empty() || ext.is_empty() {
+        return false;
+    }
+    // An extension plus a directory makes a relative file path explicit. A bare
+    // word with a dot can be normal text, e.g. a release number or a domain name.
+    const OUTPUT_EXTENSIONS: &str = "pdf doc docx odt txt md rtf csv xls xlsx ods ppt pptx odp zip tar gz tgz json yaml yml html png jpg jpeg gif svg webp mp3 mp4 wav";
+    path.contains('/')
+        || OUTPUT_EXTENSIONS
+            .split_whitespace()
+            .any(|known| known.eq_ignore_ascii_case(ext))
+}
+
 fn reference(raw: &str) -> Reference<'_> {
     let raw = raw.trim();
-    if raw.contains(char::is_whitespace) {
-        return Reference::Text;
-    }
     if let Ok(uri) = raw.parse::<Uri>() {
         let segments: Vec<_> = uri.path().split('/').collect();
         if raw.starts_with("/api/sessions/")
@@ -91,7 +120,7 @@ fn reference(raw: &str) -> Reference<'_> {
     {
         return Reference::External(raw);
     }
-    if raw.starts_with(['/', '~']) || raw.starts_with("./") || raw.starts_with("../") || raw.contains("://") {
+    if local_file(raw) || (!raw.contains(char::is_whitespace) && raw.contains("://")) {
         Reference::Local
     } else {
         Reference::Text
@@ -146,6 +175,26 @@ fn delivery_targets(result: &str, origin: Option<&str>) -> Vec<String> {
             targets.push(target);
         }
         rest = &start[end..];
+    }
+    // Relative Markdown destinations refer to files on the originating host.
+    // In-document anchors refer to text already delivered on the ticket itself.
+    for link in result.split("](").skip(1) {
+        let Some((destination, _)) = link.split_once(')') else {
+            continue;
+        };
+        let destination = destination.trim();
+        let target = if let Some(inner) = destination.strip_prefix('<') {
+            inner.split('>').next().unwrap_or(inner)
+        } else {
+            destination.split_whitespace().next().unwrap_or_default()
+        };
+        if !target.is_empty()
+            && !target.starts_with('#')
+            && !matches!(reference(target), Reference::External(_) | Reference::Artifact { .. })
+            && !targets.iter().any(|t| t == target)
+        {
+            targets.push(target.to_owned());
+        }
     }
     targets
 }
