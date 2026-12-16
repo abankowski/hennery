@@ -334,7 +334,7 @@ fn native_claude(response: &Value) -> bool {
     response.pointer("/info/name").and_then(Value::as_str) == Some("@agentclientprotocol/claude-agent-acp")
         && matches!(
             response.pointer("/info/version").and_then(Value::as_str),
-            Some("0.115.0" | "0.115.1")
+            Some("0.115.0" | "0.115.1" | "0.118.1")
         )
         && response.pointer("/_meta/steering/supported").and_then(Value::as_bool) != Some(true)
 }
@@ -921,6 +921,9 @@ mod tests {
     #[test]
     fn native_claude_is_an_exact_verified_identity_not_a_generic_v2_assumption() {
         assert!(native_claude(
+            &json!({"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.118.1"}})
+        ));
+        assert!(native_claude(
             &json!({"info":{"name":"@agentclientprotocol/claude-agent-acp","version":"0.115.0"}})
         ));
         assert!(native_claude(
@@ -934,6 +937,7 @@ mod tests {
             ("@agentclientprotocol/claude-agent-acp", "0.109.0"),
             ("@agentclientprotocol/claude-agent-acp", "0.116.0"),
             ("@agentclientprotocol/claude-agent-acp", "0.115.2"),
+            ("@agentclientprotocol/claude-agent-acp", "0.118.2"),
         ] {
             assert!(!native_claude(&json!({"info":{"name":name,"version":version}})));
         }

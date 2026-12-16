@@ -82,6 +82,10 @@ name: packaging
     - crates/hennery-host/manifest.json
 permissions:
   contents: read
+env:
+  # Packaging uses public images and loopback registries only. Isolate every
+  # job, including assembly, from expired runner-provided Docker Hub logins.
+  DOCKER_CONFIG: ${{ github.workspace }}/.superpowers/public-docker
 concurrency:
   group: packaging-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
