@@ -1260,6 +1260,16 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
     assert_eq!(first["result"]["isError"], false, "{first}");
     let ticket = &first["result"]["structuredContent"];
     assert_eq!(ticket["project"], "alpha");
+    let ticket_url = reqwest::Url::parse(ticket["ticket_url"].as_str().unwrap()).unwrap();
+    assert_eq!(ticket_url.origin().ascii_serialization(), ORIGIN);
+    assert_eq!(ticket_url.path(), "/work");
+    let mut query = ticket_url.query_pairs();
+    let (key, value) = query.next().unwrap();
+    assert_eq!(key, "hat");
+    assert_eq!(value, h.hat);
+    let (key, value) = query.next().unwrap();
+    assert_eq!(key, "ticket");
+    assert_eq!(value, ticket["id"].as_str().unwrap());
     assert_eq!(
         ticket["original_request"],
         "Prepare the report from https://example.test/reports/1 and https://example.test/reports/2"

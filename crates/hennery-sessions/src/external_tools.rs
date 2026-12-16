@@ -695,10 +695,13 @@ pub(crate) fn dispatch_answers(state: &AppState) -> Result<()> {
         // A second send after reconnect is safe: host dedupes pending_id. The
         // same request ID is retained, and every retry rechecks the grant.
         state.store.external_request_in(&conn, &command, &request)?;
-        if state.hub.notify(
-            &host,
-            crate::store::answer_frame(request, &command.session_id, &pending, serde_json::from_str(&answer)?),
-        ) {
+        let frame = crate::store::answer_frame(request, &command.session_id, &pending, serde_json::from_str(&answer)?);
+        if state
+            .store
+            .send_work_answer_in(&conn, &command.session_id, &pending, |_| {
+                Ok(state.hub.notify(&host, frame))
+            })?
+        {
             state
                 .external_commands
                 .answer_connections

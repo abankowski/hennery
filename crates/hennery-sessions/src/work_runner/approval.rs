@@ -26,13 +26,25 @@ impl Store {
     }
 
     pub(crate) fn deliver_answer_if_current(&self, session: &str, pending: &str, send: impl FnOnce()) -> Result<bool> {
-        let mut c = self.conn();
-        let tx = c.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        self.send_work_answer_in(&self.conn(), session, pending, |_| {
+            send();
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn send_work_answer_in(
+        &self,
+        c: &Connection,
+        session: &str,
+        pending: &str,
+        send: impl FnOnce(&Connection) -> Result<bool>,
+    ) -> Result<bool> {
+        let tx = rusqlite::Transaction::new_unchecked(c, rusqlite::TransactionBehavior::Immediate)?;
         if !self.work_answer_allowed_in(&tx, session, pending)? {
             return Ok(false);
         }
-        send();
+        let sent = send(&tx)?;
         tx.commit()?;
-        Ok(true)
+        Ok(sent)
     }
 }

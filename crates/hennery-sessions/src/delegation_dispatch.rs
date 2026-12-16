@@ -646,6 +646,20 @@ impl Store {
             params![self.owner_id(), source],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )?;
+        let pending = match &frame {
+            CollectorFrame::AnswerPermission {
+                session_id, pending_id, ..
+            }
+            | CollectorFrame::AnswerElicitation {
+                session_id, pending_id, ..
+            } => Some((session_id.clone(), pending_id.clone())),
+            _ => None,
+        };
+        if let Some((session, pending)) = pending {
+            return self.send_work_answer_in(conn, &session, &pending, |_| {
+                Ok(hub.notify_parent_transfer(host, &agent, &mode, frame))
+            });
+        }
         Ok(hub.notify_parent_transfer(host, &agent, &mode, frame))
     }
 }

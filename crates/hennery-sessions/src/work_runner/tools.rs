@@ -293,6 +293,26 @@ pub(crate) async fn execute(
     name: &str,
     args: Value,
 ) -> Result<Value> {
+    let mut result = execute_tool(state, identity, name, args).await?;
+    if name == "work_capture" {
+        let hat = result["hat_id"].as_str().context("missing_ticket")?;
+        let ticket = result["id"].as_str().context("missing_ticket")?;
+        let origin = state.operator.public_url();
+        let base = origin.as_ref().map_or("http://localhost", |url| url.origin());
+        let mut url = hennery_kernel::egress::Url::parse(base)?.join("/work")?;
+        url.query_pairs_mut()
+            .append_pair("hat", hat)
+            .append_pair("ticket", ticket);
+        result["ticket_url"] = json!(if origin.is_some() {
+            url.to_string()
+        } else {
+            format!("{}?{}", url.path(), url.query().unwrap_or_default())
+        });
+    }
+    Ok(result)
+}
+
+async fn execute_tool(state: &crate::AppState, identity: &SessionIdentity, name: &str, args: Value) -> Result<Value> {
     if name != "work_capture" || args.get("source_url").is_none_or(Value::is_null) {
         return execute_local(&state.store, identity, name, args);
     }
