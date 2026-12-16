@@ -649,6 +649,15 @@ pub(crate) fn dispatch_answers(state: &AppState) -> Result<()> {
         let authorized = state
             .store
             .external_guard_in(&conn, &command, None)
+            .and_then(|()| {
+                anyhow::ensure!(
+                    state
+                        .store
+                        .work_answer_allowed_in(&conn, &command.session_id, &pending)?,
+                    "work_assignment_changed"
+                );
+                Ok(())
+            })
             .and_then(|()| form_in(&conn, state.store.owner_id(), &command.session_id, &pending).map(|_| ()));
         if authorized.is_err() {
             if handed.is_none() {

@@ -1016,7 +1016,9 @@ fn validate(item: &PluginActivityItem, epoch: &str) -> Result<()> {
                         && operation_id.len() <= 256,
                     "invalid external client evidence"
                 ),
-                InputOrigin::PluginContext { .. } => anyhow::bail!("injected context is not source material"),
+                InputOrigin::Work { .. } | InputOrigin::PluginContext { .. } => {
+                    anyhow::bail!("automatic instructions are not source material")
+                }
                 InputOrigin::Peer {
                     session_id,
                     operation_id,

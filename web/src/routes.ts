@@ -4,6 +4,7 @@ export type RouteName =
   | 'external_mcp'
   | 'external_mcp_consent'
   | 'sessions'
+  | 'work'
   | 'needs-you'
   | 'more'
   | 'defaults'
@@ -28,6 +29,7 @@ const STATIC: Record<string, RouteName> = {
   '/external-mcp': 'external_mcp',
   '/external-mcp/consent': 'external_mcp_consent',
   '/sessions': 'sessions',
+  '/work': 'work',
   '/needs-you': 'needs-you',
   '/more': 'more',
   '/defaults': 'defaults',

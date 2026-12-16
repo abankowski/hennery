@@ -507,6 +507,9 @@ END;",
        DELETE FROM acp_view_refs WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
      END;",
     "ALTER TABLE sessions ADD COLUMN archive_requested INTEGER NOT NULL DEFAULT 0 CHECK(archive_requested IN (0,1));",
+    include_str!("tickets.sql"),
+    include_str!("work_controller.sql"),
+    include_str!("native_work_rules.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
@@ -2886,7 +2889,7 @@ impl Store {
         let Some((kind, state, option_ids, host_id, queued)) = row else {
             return Ok(AnswerSubmission::NotFound);
         };
-        if state != "open" {
+        if state != "open" || !self.work_answer_allowed_in(tx, session_id, pending_id)? {
             return Ok(AnswerSubmission::NotOpen);
         }
         if queued {
@@ -2946,6 +2949,9 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (request_id, session_id, pending_id, answer) = row?;
+            if !self.work_answer_allowed_in(&conn, &session_id, &pending_id)? {
+                continue;
+            }
             out.push(answer_frame(
                 request_id,
                 &session_id,

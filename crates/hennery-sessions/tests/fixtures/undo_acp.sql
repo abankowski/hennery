@@ -1,4 +1,28 @@
 -- Test-only rollback of newer session schema additions before historical fixtures.
+DROP VIEW native_work_external_stewards;
+DROP VIEW native_work_live_stewards;
+DROP VIEW work_active_assignments;
+DROP VIEW work_unpaused_tickets;
+DROP VIEW work_prerequisites;
+DROP TABLE native_work_handoff_receipts;
+DROP TABLE native_work_source_holds;
+DROP TABLE native_work_intake_observations;
+DROP TABLE native_work_imports;
+DROP TABLE native_work_links;
+DROP TABLE native_work_observations;
+DROP TABLE native_work_rules;
+DROP TABLE work_stop_verifications;
+DROP TABLE work_agent_receipts;
+DROP TABLE work_session_grants;
+DROP TABLE work_attempts;
+DROP TABLE work_runners;
+DROP TABLE work_ticket_notices;
+DROP TABLE work_ticket_dependencies;
+DROP TABLE work_category_receipts;
+DROP TABLE work_ticket_categories;
+DROP TABLE work_ticket_receipts;
+DROP TABLE work_ticket_history;
+DROP TABLE work_tickets;
 ALTER TABLE sessions DROP COLUMN archive_requested;
 DROP TRIGGER acp_view_scrub;
 DROP TABLE acp_view_refs;

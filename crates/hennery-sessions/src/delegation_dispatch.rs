@@ -211,10 +211,15 @@ impl Store {
         };
         // Catalog and path probes may await I/O after the worker's precheck.
         // Revalidate peer intent inside the attach writer transaction too.
-        if operator && self.independent_origin_in(&tx, target, &operation)?.is_none() {
-            tx.commit()?;
-            return Ok(false);
-        }
+        let work_assignment = if operator {
+            let Some(origin) = self.independent_origin_in(&tx, target, &operation)? else {
+                tx.commit()?;
+                return Ok(false);
+            };
+            matches!(origin, hennery_proto::plugin::InputOrigin::Work { .. })
+        } else {
+            false
+        };
         if !self.queue_transfer_in(&tx, &source, target, revision, operator)? {
             return Ok(false);
         }
@@ -290,6 +295,24 @@ impl Store {
             |r| r.get(0),
         )?;
         let (given, cut) = self.deliver_in(&tx, target, &host, &hat, mcp, &crate::store::now())?;
+        if work_assignment
+            && !given
+                .servers
+                .iter()
+                .any(|entry| matches!(entry,hennery_proto::frames::McpServer::Http{name,..} if name=="hennery_work"))
+        {
+            self.fail_operator_queue_in(&tx, target, "work_tools_unavailable")?;
+            tx.execute(
+                "UPDATE session_attach_evidence SET launch_sent=0 WHERE owner_id=?1 AND session_id=?2",
+                params![self.owner_id(), target],
+            )?;
+            let gateway = self.mcp();
+            let undelivered = gateway.revoke_in(&tx, target)?;
+            crate::store::commit_then_cut(tx, gateway.as_ref(), cut)?;
+            gateway.cut(undelivered);
+            return Ok(false);
+        }
+
         let request_id = given.request_id();
         tx.execute(
             "UPDATE session_attach_evidence SET request_id = ?3 WHERE owner_id = ?1 AND session_id = ?2",

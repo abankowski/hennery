@@ -1813,12 +1813,27 @@ async fn answer(
 ) -> Response {
     match state.store.submit_answer(&id, &pending_id, &req) {
         Ok(AnswerSubmission::Queued(queued)) => {
-            state.hub.publish(queued.event);
-            state.hub.notify(&queued.host_id, queued.frame);
-            let body = AnswerResponse {
-                pending_id,
-                request_id: queued.request_id,
-            };
+            let crate::store::QueuedAnswer {
+                event,
+                host_id,
+                frame,
+                request_id,
+            } = *queued;
+            state.hub.publish(event);
+            match state.store.deliver_answer_if_current(&id, &pending_id, || {
+                state.hub.notify(&host_id, frame);
+            }) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "work_assignment_changed",
+                        "The assignment changed before this answer was sent",
+                    );
+                }
+                Err(e) => return internal(e),
+            }
+            let body = AnswerResponse { pending_id, request_id };
             (StatusCode::ACCEPTED, Json(body)).into_response()
         }
         Ok(AnswerSubmission::NotFound) => error(StatusCode::NOT_FOUND, "not_found", "no such pending request"),
