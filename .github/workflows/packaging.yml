@@ -209,6 +209,11 @@ jobs:
         TARGET: ${{ matrix.target }}
         RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       run: |
+        # All images in this acceptance step are public. Runner-provided Docker
+        # Hub credentials can expire; use an isolated anonymous configuration.
+        export DOCKER_CONFIG
+        DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/public-docker.XXXXXX")
+        trap 'rm -rf "$DOCKER_CONFIG"' EXIT
         binary="$PWD/unpacked/hennery-$TARGET/hennery"
         docker run --rm -v "$binary:/hennery:ro" alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 /hennery --version
         mkdir -p "dist/linux-$IMAGE_ARCH"
