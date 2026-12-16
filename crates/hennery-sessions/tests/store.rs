@@ -3231,12 +3231,32 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
             .publish_artifact(session, "h1", "hat-1", &request, "report.png", bytes, None)
             .unwrap();
     }
+    conn.execute(
+        "INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency)
+        SELECT owner_id,hat_id,'delete-test',host_id,agent,cwd,1,2 FROM sessions WHERE id='s1'",
+        [],
+    )
+    .unwrap();
+    let mut tickets = Vec::new();
+    for session in ["s1", "s2"] {
+        let hat = store.find_session(session).unwrap().unwrap().hat_id;
+        let actor = format!("session:{session}");
+        let ticket=store.create_ticket(&hat,&actor,&serde_json::from_value(json!({"title":"Keep the independently owned report","project":"delete-test","request_key":"capture"})).unwrap()).unwrap();
+        store.update_ticket(&hat,&ticket.id,"controller",&serde_json::from_value(json!({"status":"working","request_key":format!("assign-{session}"),"expected_version":ticket.version})).unwrap()).unwrap();
+        conn.execute("INSERT INTO work_session_grants(owner_id,hat_id,project,session_id) SELECT owner_id,hat_id,'delete-test',id FROM sessions WHERE id=?1",[session]).unwrap();
+        conn.execute("INSERT INTO work_agent_receipts(owner_id,session_id,request_key,request,response) SELECT owner_id,id,'req','private session request','private response' FROM sessions WHERE id=?1",[session]).unwrap();
+        conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget,checkpoint,effect_pending) SELECT owner_id,?2,1,id,host_id,agent,cwd,'running',1,'private checkpoint',1 FROM sessions WHERE id=?1",rusqlite::params![session,ticket.id]).unwrap();
+        tickets.push((hat, ticket.id));
+    }
     store.close_now("s1").unwrap();
     let s1_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s1");
     let s2_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s2");
     let before = rows_of(&conn, "s1", &events, &turns, &hashes, &s1_uploads);
     let walked: Vec<&str> = before.iter().map(|(t, _)| t.as_str()).collect();
     for table in [
+        "work_agent_receipts",
+        "work_session_grants",
+        "work_attempts",
         "acp_view_entities",
         "acp_view_refs",
         "answer_queue",
@@ -3298,6 +3318,24 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
 
     let event = delete(&store, "s1");
     assert_eq!((event.kind.as_str(), &event.body), ("session_deleted", &json!({})));
+    let (hat, deleted_ticket) = &tickets[0];
+    let held = store.get_ticket(hat, deleted_ticket).unwrap();
+    assert_eq!(held.status, "blocked");
+    assert_eq!(held.title, "Keep the independently owned report");
+    assert!(
+        held.history
+            .iter()
+            .any(|entry| entry.summary == "Assignment session deleted")
+    );
+    assert!(held.history.iter().all(|entry| entry.actor != "session:s1"));
+    let preserved:bool=conn.query_row("SELECT session_id IS NULL AND phase='stopped' AND checkpoint='' AND agent='' AND cwd='' AND host_id='' AND effect_pending=1 FROM work_attempts WHERE ticket_id=?1",[deleted_ticket],|r|r.get(0)).unwrap();
+    assert!(
+        preserved,
+        "retain effect uncertainty without a session reference or private checkpoint"
+    );
+    let other = store.get_ticket(&tickets[1].0, &tickets[1].1).unwrap();
+    assert_eq!(other.status, "working");
+    assert!(other.history.iter().any(|entry| entry.actor == "session:s2"));
     let after = rows_of(&conn, "s1", &events, &turns, &hashes, &s1_uploads);
     for (table, n) in &after {
         let left = match table.as_str() {

@@ -33,7 +33,7 @@ struct Runner {
 #[derive(Serialize)]
 struct Attempt {
     generation: i64,
-    session_id: String,
+    session_id: Option<String>,
     phase: String,
     checkpoint: String,
     next_check: Option<i64>,
@@ -81,7 +81,7 @@ pub fn start(state: &AppState) {
             tokio::select! {
                 ()=state.shutdown.cancelled()=>return,
                 Some(Ok(session))=jobs.join_next(), if !jobs.is_empty()=>{closing.remove(&session);},
-                _=interval.tick()=>match tick(&state){
+                _=interval.tick()=>match run_tick(state.clone()).await{
                     Err(err)=>tracing::warn!(%err,"work reconciliation deferred"),
                     Ok(sessions)=>for s in sessions {
                         if jobs.len()>=16 {break}
@@ -102,7 +102,23 @@ pub fn start(state: &AppState) {
     });
 }
 
+async fn run_tick(state: AppState) -> Result<Vec<crate::store::SessionRow>> {
+    tokio::task::spawn_blocking(move || tick(&state)).await?
+}
+
 fn tick(state: &AppState) -> Result<Vec<crate::store::SessionRow>> {
+    let store = &state.store;
+    // Keep an installation without scheduled work on the read path. In WAL
+    // mode a read remains possible while an unrelated writer holds SQLite.
+    let pending = store.conn().query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_tickets WHERE owner_id=?1 AND status IN ('queued','working','waiting','blocked'))
+         OR EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?1 AND phase IN ('starting','running','stopping'))",
+        [store.owner_id()],|row| row.get::<_,bool>(0),
+    )?;
+    if !pending {
+        return Ok(Vec::new());
+    }
+
     let mut closing = Vec::new();
     for session in state.store.reconcile_work(|host| state.hub.is_ready(host))? {
         if let Some(s) = state.store.find_session(&session)?
@@ -140,6 +156,78 @@ fn tick(state: &AppState) -> Result<Vec<crate::store::SessionRow>> {
 }
 
 impl Store {
+    pub(crate) fn detach_deleted_work_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        hat: &str,
+        unconfirmed: bool,
+    ) -> Result<()> {
+        let owner = self.owner_id();
+        tx.execute(
+            "DELETE FROM work_session_grants WHERE owner_id=?1 AND session_id=?2",
+            params![owner, session],
+        )?;
+        // Session tool replay receipts cascade from the grant. The ticket store
+        // also records that actor's retry keys independently of the timeline.
+        let actor = format!("session:{session}");
+        tx.execute(
+            "DELETE FROM work_ticket_receipts WHERE owner_id=?1 AND hat_id=?2 AND actor=?3",
+            params![owner, hat, actor],
+        )?;
+        tx.execute(
+            "UPDATE work_ticket_history SET actor='deleted-session' WHERE owner_id=?1 AND hat_id=?2 AND actor=?3",
+            params![owner, hat, actor],
+        )?;
+        let assignment=tx.query_row("SELECT ticket_id,generation,phase,effect_pending,runtime_pending IS NOT NULL FROM work_attempts WHERE owner_id=?1 AND session_id=?2",params![owner,session],|r|Ok((r.get::<_,String>(0)?,r.get::<_,i64>(1)?,r.get::<_,String>(2)?,r.get::<_,bool>(3)?,r.get::<_,bool>(4)?))).optional()?;
+        let Some((id, generation, phase, uncertain, runtime_gate)) = assignment else {
+            return Ok(());
+        };
+        let live = matches!(phase.as_str(), "starting" | "running" | "stopping");
+        let provably_unsent=phase=="starting" && tx.query_row("SELECT EXISTS(SELECT 1 FROM session_attach_evidence WHERE owner_id=?1 AND session_id=?2 AND launch_sent=0)",params![owner,session],|r|r.get::<_,bool>(0))?;
+        let require_stop = live && unconfirmed && !provably_unsent;
+        // Keep only ticket-owned scheduling and recovery evidence. A deletion
+        // on an unreachable host cannot prove the original process has ended.
+        tx.execute("UPDATE work_attempts SET session_id=NULL,host_id='',agent='',cwd='',phase=?3,checkpoint='',question=NULL,runtime_pending=NULL,
+            stopping_since=CASE WHEN ?4 THEN unixepoch()-180 ELSE NULL END,changed_at=unixepoch() WHERE owner_id=?1 AND session_id=?2",
+            params![owner,session,if require_stop{"stopping"}else{"stopped"},require_stop])?;
+        let purging: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2)",
+            params![owner, hat],
+            |r| r.get(0),
+        )?;
+        if purging {
+            return Ok(());
+        }
+        let ticket = self.ticket_fact_in(
+            tx,
+            hat,
+            &id,
+            "controller",
+            "Assignment session deleted",
+            &serde_json::json!({"generation":generation,"stop_unconfirmed":require_stop,"effect_unresolved":uncertain}),
+        )?;
+        if live
+            && (matches!(ticket.status.as_str(), "working" | "queued") || (ticket.status == "blocked" && runtime_gate))
+        {
+            let (status, next) = if require_stop {
+                ("blocked", STOP_QUESTION)
+            } else if uncertain {
+                (
+                    "blocked",
+                    "Verify the external effect of the deleted session before authorizing a retry",
+                )
+            } else {
+                (
+                    "queued",
+                    "Recover the ticket from its recorded results after the previous session was deleted",
+                )
+            };
+            change(self, tx, &ticket, status, next)?;
+        }
+        Ok(())
+    }
+
     fn assign_work(&self, hat: &str, project: &str, id: &str, host: &str) -> Result<()> {
         let mut c = self.conn();
         let tx = c.transaction()?;
@@ -183,7 +271,7 @@ impl Store {
         }
         let changed_location: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2
-            AND generation=?3 AND budget>0 AND (host_id<>?4 OR cwd<>?5))",
+            AND generation=?3 AND session_id IS NOT NULL AND budget>0 AND (host_id<>?4 OR cwd<>?5))",
             params![owner, id, generation - 1, host, r.cwd],
             |r| r.get(0),
         )?;
@@ -247,7 +335,7 @@ impl Store {
         let now = unix_now();
         let missing = {
             let mut query=tx.prepare("SELECT t.id,t.hat_id,a.session_id FROM work_attempts a JOIN work_tickets t ON t.owner_id=a.owner_id AND t.id=a.ticket_id
-                WHERE a.owner_id=?1 AND a.phase IN ('starting','running','stopping') AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id=a.owner_id AND s.id=a.session_id)
+                WHERE a.owner_id=?1 AND a.session_id IS NOT NULL AND a.phase IN ('starting','running','stopping') AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id=a.owner_id AND s.id=a.session_id)
                 AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id=t.owner_id AND p.hat_id=t.hat_id)")?;
             query
                 .query_map([owner], |r| {

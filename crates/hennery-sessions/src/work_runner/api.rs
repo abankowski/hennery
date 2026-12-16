@@ -154,7 +154,7 @@ async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(St
             .collect::<rusqlite::Result<Vec<_>>>()?
         };
         let stop_verification=tx.query_row("SELECT generation,session_id FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND phase='stopping' AND stopping_since<=unixepoch()-180",
-            params![state.store.owner_id(),id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,String>(1)?}))).optional()?;
+            params![state.store.owner_id(),id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,Option<String>>(1)?}))).optional()?;
         let runtime_question=tx.query_row("SELECT a.session_id,p.pending_id,p.kind FROM work_attempts a JOIN pending p ON p.session_id=a.session_id AND p.state='open' AND p.owner_id=a.owner_id
             WHERE a.ticket_id=?1 AND a.owner_id=?2 AND a.phase IN ('starting','running') ORDER BY p.opened_event_id,p.pending_id LIMIT 1",params![id,state.store.owner_id()],|r|Ok(json!({"session_id":r.get::<_,String>(0)?,"pending_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?}))).optional()?;
         let uncertain:bool=tx.query_row("SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",params![state.store.owner_id(),id],|r|r.get(0))?;
@@ -276,7 +276,7 @@ async fn confirm_stop(
             ensure!(old==payload,"conflict");return Ok(serde_json::from_str(&response)?)
         }
         ensure!(t.version == req.expected_version, "conflict");
-        let (session,uncertain):(String,bool)=tx.query_row("SELECT session_id,effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND generation=?3 AND phase='stopping' AND stopping_since<=?4",params![owner,id,req.generation,now-180],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(||anyhow::anyhow!("conflict"))?;
+        let (session,uncertain):(Option<String>,bool)=tx.query_row("SELECT session_id,effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND generation=?3 AND phase='stopping' AND stopping_since<=?4",params![owner,id,req.generation,now-180],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(||anyhow::anyhow!("conflict"))?;
         tx.execute("UPDATE work_attempts SET phase='stopped',runtime_pending=NULL,changed_at=?4 WHERE owner_id=?1 AND ticket_id=?2 AND generation=?3",params![owner,id,req.generation,now])?;
         tx.execute("UPDATE sessions SET close_requested=1 WHERE owner_id=?1 AND id=?2 AND close_requested=0 AND lifecycle IN ('starting','active','parked')",params![owner,session])?;
         let mut saved = store.ticket_fact_in(

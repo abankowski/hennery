@@ -308,8 +308,7 @@ impl Store {
             )?;
             let gateway = self.mcp();
             let undelivered = gateway.revoke_in(&tx, target)?;
-            crate::store::commit_then_cut(tx, gateway.as_ref(), cut)?;
-            gateway.cut(undelivered);
+            crate::store::commit_then_cut(tx, gateway.as_ref(), cut.and(undelivered))?;
             return Ok(false);
         }
 

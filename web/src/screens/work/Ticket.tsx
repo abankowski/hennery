@@ -26,6 +26,14 @@ export function TicketBadge({ status }: { status: TicketStatus }) {
   return <span className={'work-badge work-state-' + status}>{statusLabel[status]}</span>
 }
 
+function AttemptSession({ sessionId, label = 'Open session' }: { sessionId: string | null; label?: string }) {
+  return sessionId ? (
+    <Link to={'/sessions/' + encodeURIComponent(sessionId)}>{label}</Link>
+  ) : (
+    <span>Session deleted</span>
+  )
+}
+
 const splitLines = (s: string) =>
   s
     .split('\n')
@@ -593,7 +601,7 @@ export function TicketDetail({
       {current && (
         <p className="work-meta">
           {t.status === 'working' && current.phase === 'running' ? 'Working session' : 'Latest attempt'} ·{' '}
-          {current.phase} · <Link to={'/sessions/' + encodeURIComponent(current.session_id)}>Open session</Link>
+          {current.phase} · <AttemptSession sessionId={current.session_id} />
         </p>
       )}
       {current?.checkpoint && (
@@ -611,9 +619,10 @@ export function TicketDetail({
       {execution.data?.stop_verification && (
         <section className="work-panel">
           <h3>Verify previous session stopped</h3>
-          <Link to={'/sessions/' + encodeURIComponent(execution.data.stop_verification.session_id)}>
-            Inspect the previous session
-          </Link>
+          <AttemptSession
+            sessionId={execution.data.stop_verification.session_id}
+            label="Inspect the previous session"
+          />
           {stop ? (
             <form
               className="work-editor"
@@ -950,7 +959,7 @@ export function TicketDetail({
                 Attempt {a.generation} · {a.phase}
               </strong>
               <p>
-                {when(a.started_at)} · <Link to={'/sessions/' + encodeURIComponent(a.session_id)}>Open session</Link>
+                {when(a.started_at)} · <AttemptSession sessionId={a.session_id} />
               </p>
               {a.checkpoint && <p className="work-prose">{a.checkpoint}</p>}
             </li>

@@ -89,7 +89,12 @@ pub(crate) fn start(state: &AppState) {
     let state = state.clone();
     tokio::spawn(async move {
         loop {
-            match state.store.next_work_notices() {
+            let store = state.store.clone();
+            match tokio::task::spawn_blocking(move || store.next_work_notices())
+                .await
+                .map_err(anyhow::Error::from)
+                .and_then(|result| result)
+            {
                 Ok(notices) => {
                     for notice in notices {
                         state.push.notify(notice)

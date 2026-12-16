@@ -384,7 +384,7 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
         ensure!(args.as_object().is_some_and(|o| o.is_empty()), "invalid_arguments");
         let t = bound(&tx, store, &c)?;
         let mut s=tx.prepare("SELECT generation,session_id,checkpoint,effect_pending,host_id,agent,cwd FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 8")?;
-        let checkpoints=s.query_map(params![store.owner_id(),t.id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,String>(1)?,"checkpoint":r.get::<_,String>(2)?,"effect_pending":r.get::<_,bool>(3)?,"host_id":r.get::<_,String>(4)?,"agent":r.get::<_,String>(5)?,"cwd":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        let checkpoints=s.query_map(params![store.owner_id(),t.id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,Option<String>>(1)?,"checkpoint":r.get::<_,String>(2)?,"effect_pending":r.get::<_,bool>(3)?,"host_id":r.get::<_,String>(4)?,"agent":r.get::<_,String>(5)?,"cwd":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let links = crate::work_rules::ticket_links_in(&tx, store, c.hat_id(), &t.id)?;
         let children = {
             let mut s=tx.prepare("SELECT id,status,json_extract(body,'$.title') FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND parent_id=?3 ORDER BY id LIMIT 256")?;

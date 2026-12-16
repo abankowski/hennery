@@ -359,3 +359,51 @@ fn an_unconfirmed_host_start_has_one_stop_decision_and_never_duplicates_automati
     f.assign();
     assert_eq!(f.count(), 1);
 }
+
+#[test]
+fn first_idle_reconciliation_leaves_the_database_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hennery.db");
+    let store = Store::open(&path).unwrap();
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let version = || {
+        reader
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    store.reconcile_work(|_| false).unwrap();
+    assert_eq!(version(), before);
+}
+
+#[test]
+fn deleting_an_unreachable_worker_keeps_one_fenced_generation() {
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE session_attach_evidence SET launch_sent=1 WHERE session_id=?1",
+            [&session],
+        )
+        .unwrap();
+    let verdict = f
+        .store
+        .delete_session(
+            &session,
+            Some(&crate::store::Unattached {
+                lifecycle: "starting".into(),
+                presumed_parked: false,
+            }),
+        )
+        .unwrap();
+    assert!(matches!(verdict, crate::store::Deletion::Done { .. }));
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "blocked");
+    assert_eq!(f.ticket().next_action, super::STOP_QUESTION);
+    f.assign();
+    assert_eq!(f.count(), 1);
+    let detached:bool=f.store.conn().query_row("SELECT session_id IS NULL AND phase='stopping' AND stopping_since<=unixepoch()-180 FROM work_attempts WHERE ticket_id=?1",[&f.ticket.id],|r|r.get(0)).unwrap();
+    assert!(detached);
+}

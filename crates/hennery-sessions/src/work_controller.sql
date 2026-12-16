@@ -16,7 +16,7 @@ CREATE TABLE work_attempts (
     owner_id TEXT NOT NULL,
     ticket_id TEXT NOT NULL REFERENCES work_tickets(id) ON DELETE CASCADE,
     generation INTEGER NOT NULL,
-    session_id TEXT NOT NULL UNIQUE,
+    session_id TEXT UNIQUE,
     host_id TEXT NOT NULL,
     agent TEXT NOT NULL,
     cwd TEXT NOT NULL,
@@ -63,7 +63,7 @@ CREATE TABLE work_stop_verifications (
 -- Arrival order is independent of ticket creation time. A requeued ticket,
 -- or one whose prerequisites just cleared, goes behind existing ready work.
 CREATE TABLE work_ready_positions (
-    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+    sequence INTEGER PRIMARY KEY,
     owner_id TEXT NOT NULL,
     ticket_id TEXT NOT NULL REFERENCES work_tickets(id) ON DELETE CASCADE,
     UNIQUE(owner_id,ticket_id)

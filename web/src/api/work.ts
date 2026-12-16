@@ -41,14 +41,14 @@ export interface Ticket extends TicketFields {
 }
 export interface Attempt {
   generation: number
-  session_id: string
+  session_id: string | null
   phase: string
   checkpoint: string
   next_check: number | null
   started_at: number
 }
 export interface Execution {
-  stop_verification?: { generation: number; session_id: string } | null
+  stop_verification?: { generation: number; session_id: string | null } | null
   uncertain_effect?: boolean
   reason?: string | null
   runtime_question?: { session_id: string; pending_id: string; kind: string } | null

@@ -386,6 +386,9 @@ fn patch(
     store.update_ticket_in(tx, &t.hat_id, &t.id, "source-observer", &change)
 }
 pub(crate) fn start(state: &AppState) {
+    if state.work_observer.is_none() {
+        return;
+    }
     use futures::{StreamExt, stream::FuturesUnordered};
     let s = state.clone();
     tokio::spawn(async move {

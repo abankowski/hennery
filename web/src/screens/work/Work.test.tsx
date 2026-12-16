@@ -224,3 +224,34 @@ it('forgets previously loaded ticket details when the hat is removed', async () 
   expect(await screen.findByRole('alert')).toHaveTextContent('Hat unavailable')
   await waitFor(() => expect(screen.queryByRole('heading', { name: ticket.title })).toBeNull())
 })
+it('preserves attempt history and verifies a deleted session stopped using its generation', async () => {
+  const confirmPath = base + '/work/tickets/ticket-1/confirm-stop'
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, {
+      enabled: true,
+      attempts: [{ generation: 4, phase: 'stopping', session_id: null, checkpoint: 'Saved report', started_at: 20 }],
+      stop_verification: { generation: 4, session_id: null },
+    }),
+    ['POST ' + confirmPath]: json(200, { ...ticket, version: 4 }),
+  })
+  await userEvent.click(await screen.findByText('Execution and attempts · 1'))
+  expect(screen.getByText('Attempt 4 · stopping')).toBeVisible()
+  expect(screen.getAllByText('Session deleted')).toHaveLength(3)
+  expect(screen.queryByRole('link', { name: 'Open session' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Inspect the previous session' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Record stop verification' }))
+  const confirm = screen.getByRole('button', { name: 'Confirm previous session stopped' })
+  expect(confirm).toBeDisabled()
+  await userEvent.type(screen.getByLabelText('Evidence that the session stopped'), 'Verified process exit on host')
+  await userEvent.click(screen.getByLabelText('I verified the previous process can no longer act'))
+  await userEvent.click(confirm)
+  await waitFor(() =>
+    expect(server.sent.find((r) => r.path === confirmPath)?.body).toEqual({
+      confirmed: true,
+      expected_version: ticket.version,
+      generation: 4,
+      evidence: 'Verified process exit on host',
+      request_key: expect.any(String),
+    })
+  )
+})

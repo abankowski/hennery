@@ -3473,6 +3473,7 @@ impl Store {
                 _ => return Ok(Deletion::Refused(lifecycle)),
             }
         }
+        self.detach_deleted_work_in(&tx, session_id, &hat_id, unconfirmed)?;
         crate::files::queue_cleanup_in(&tx, &self.owner, session_id, &host_id)?;
         let hashes: BTreeSet<String> = {
             let mut stmt = tx.prepare(

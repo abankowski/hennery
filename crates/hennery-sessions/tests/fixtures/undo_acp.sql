@@ -1,4 +1,6 @@
 -- Test-only rollback of newer session schema additions before historical fixtures.
+DROP TRIGGER work_ticket_leaves_queue;
+DROP TABLE work_ready_positions;
 DROP VIEW native_work_external_stewards;
 DROP VIEW native_work_live_stewards;
 DROP VIEW work_active_assignments;
