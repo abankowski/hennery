@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Expose negotiated `acp_protocol` and `acp_fallback` in external MCP session list/get metadata.
+
 ## 0.14.1
 
 - Keep the mobile session view inside the viewport while preserving scrollable sign-in screens.

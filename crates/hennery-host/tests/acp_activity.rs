@@ -108,3 +108,19 @@ fn evicted_early_final_evidence_leaves_old_work_conservatively_unresolved() {
     activity.observe(&json!({"update":{"sessionUpdate":"terminal_update","terminalId":"terminal-0","exitStatus":{}}}));
     assert!(!activity.blocks_parking());
 }
+
+#[test]
+fn unreported_background_cannot_inhibit_parking_without_prior_membership() {
+    for update in [
+        json!({"sessionUpdate":"state_update","state":"idle"}),
+        json!({"sessionUpdate":"state_update","state":"idle","background":null}),
+        json!({"sessionUpdate":"terminal_update","terminalId":"unlisted","command":"preflight"}),
+    ] {
+        let mut activity = Activity::default();
+        activity.observe(&json!({"update":update}));
+        assert!(
+            !activity.blocks_parking(),
+            "only reported background membership protects detached work"
+        );
+    }
+}
