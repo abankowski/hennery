@@ -27,6 +27,13 @@
       "source": "https://raw.githubusercontent.com/agentclientprotocol/rust-sdk/4656755a625c6747ecde84b3358a0a9e8af9f9b0/LICENSE"
     }
   ],
+  "cargo:agent-client-protocol-derive@5.9.0": [
+    {
+      "file": "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a.txt",
+      "sha256": "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a",
+      "source": "https://raw.githubusercontent.com/agentclientprotocol/rust-sdk/ba6ead7e57b622fa7bc8ceb07c9c7a93dec3ddd0/LICENSE"
+    }
+  ],
   "cargo:agent-client-protocol-schema@1.12.0": [
     {
       "file": "f250d08cee4549b22b3b4aaaf3a743473336fd280316df5d0340717e5127a221.txt",
@@ -62,6 +69,13 @@
       "source": "https://raw.githubusercontent.com/agentclientprotocol/agent-client-protocol/065b57951b6b2a91ac5eddd249e145d1f6d54545/LICENSE"
     }
   ],
+  "cargo:agent-client-protocol-schema@1.25.0": [
+    {
+      "file": "f250d08cee4549b22b3b4aaaf3a743473336fd280316df5d0340717e5127a221.txt",
+      "sha256": "f250d08cee4549b22b3b4aaaf3a743473336fd280316df5d0340717e5127a221",
+      "source": "https://raw.githubusercontent.com/agentclientprotocol/agent-client-protocol/2326d480c710350a8fc88c6b73e759befccec3f2/LICENSE"
+    }
+  ],
   "cargo:agent-client-protocol-schema@1.9.1": [
     {
       "file": "f250d08cee4549b22b3b4aaaf3a743473336fd280316df5d0340717e5127a221.txt",
@@ -95,6 +109,13 @@
       "file": "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a.txt",
       "sha256": "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a",
       "source": "https://raw.githubusercontent.com/agentclientprotocol/rust-sdk/4656755a625c6747ecde84b3358a0a9e8af9f9b0/LICENSE"
+    }
+  ],
+  "cargo:agent-client-protocol@5.9.0": [
+    {
+      "file": "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a.txt",
+      "sha256": "6ed4f049cce59e05197d585bdf8a39980b45d546d6ea718ee344555f3a867c3a",
+      "source": "https://raw.githubusercontent.com/agentclientprotocol/rust-sdk/ba6ead7e57b622fa7bc8ceb07c9c7a93dec3ddd0/LICENSE"
     }
   ],
   "cargo:asn1-rs-impl@0.2.0": [
@@ -145,6 +166,18 @@
       "file": "c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c.txt",
       "sha256": "c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c",
       "source": "https://raw.githubusercontent.com/leotaku/web-push-native/6b0a3f10377af3c9401a7c1a60b1e34d41155c5d/LICENSE-APACHE"
+    }
+  ],
+  "cargo:ece-native@0.6.0": [
+    {
+      "file": "5ea65e0650efc73dc8b3612ff337f8c5dd94ffbd73e0e722a936957cf740098b.txt",
+      "sha256": "5ea65e0650efc73dc8b3612ff337f8c5dd94ffbd73e0e722a936957cf740098b",
+      "source": "https://raw.githubusercontent.com/leotaku/web-push-native/d9ad03b76144c824a97a0201562e09e5ed645dd7/LICENSE-MIT"
+    },
+    {
+      "file": "c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c.txt",
+      "sha256": "c95bae1d1ce0235ecccd3560b772ec1efb97f348a79f0fbe0a634f0c2ccefe2c",
+      "source": "https://raw.githubusercontent.com/leotaku/web-push-native/d9ad03b76144c824a97a0201562e09e5ed645dd7/LICENSE-APACHE"
     }
   ],
   "cargo:kbkdf@0.1.0-rc.1": [
