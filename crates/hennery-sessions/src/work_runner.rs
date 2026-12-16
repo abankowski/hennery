@@ -69,6 +69,7 @@ fn change(store: &Store, tx: &Transaction<'_>, ticket: &Ticket, status: &str, ne
 }
 
 pub fn start(state: &AppState) {
+    crate::delegation_worker::install_push_guard(state);
     crate::work_rules::start(state);
     crate::work_notices::start(state);
     let state = state.clone();
@@ -119,6 +120,7 @@ fn tick(state: &AppState) -> Result<Vec<crate::store::SessionRow>> {
         return Ok(Vec::new());
     }
 
+    crate::delegation_worker::after_startup(state);
     let mut closing = Vec::new();
     for session in state.store.reconcile_work(|host| state.hub.is_ready(host))? {
         if let Some(s) = state.store.find_session(&session)?
