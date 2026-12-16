@@ -94,6 +94,23 @@ leave it unchanged. After the attempt commits, the choice remains saved even
 if host delivery or adapter attachment fails, so a retry uses the same choice.
 No protocol fallback occurs after a native load has begun.
 
+### Negotiated protocol in external MCP metadata (2026-12-16)
+
+External `session_list` and `session_get` session metadata expose
+`acp_protocol` (1, 2, or null when negotiation has not been observed) and
+`acp_fallback` (the recorded fallback reason, or null). A launch preference
+such as `v2-v1` does not identify the negotiated protocol. These fields use
+the stored observations without inferring a version for old sessions.
+
+Automatic idle parking protects open turns and reported ACP background work.
+ACP v1 cannot report an authoritative background inventory: a detached process
+can outlive a turn and the session can then park. ACP v2 prevents parking while
+reported background work remains unresolved, even if later snapshots are
+missing or malformed. Version 2 alone does not discover OS processes: work
+that the adapter never lists in a background snapshot cannot inhibit parking.
+Keeping a session attached also does not itself guarantee that the agent will
+start another turn after a background process finishes.
+
 ### MCP protocol defaults and background observations (2026-12-09)
 
 Agent `session_spawn` applies the target hat/agent's saved ACP preference,
