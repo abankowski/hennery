@@ -433,7 +433,7 @@ fn save_rule_in(
         old.as_ref().and_then(|r| r.key_version)
     };
     tx.execute("INSERT INTO native_work_rules(owner_id,hat_id,id,version,config,starts_at,credential,key_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-      ON CONFLICT(owner_id,hat_id,id) DO UPDATE SET version=excluded.version,config=excluded.config,credential=excluded.credential,key_version=excluded.key_version,starts_at=CASE WHEN json_extract(native_work_rules.config,'$.enabled')=0 AND json_extract(excluded.config,'$.enabled')=1 THEN excluded.starts_at ELSE native_work_rules.starts_at END,repository_coverage='{}',last_checked_at=NULL,last_attempted_at=NULL,coverage_through=NULL,issue=NULL,next_check=0 WHERE owner_id=?1 AND hat_id=?2",
+      ON CONFLICT(owner_id,hat_id,id) DO UPDATE SET version=excluded.version,config=excluded.config,credential=excluded.credential,key_version=excluded.key_version,starts_at=CASE WHEN json_extract(native_work_rules.config,'$.enabled')=0 AND json_extract(excluded.config,'$.enabled')=1 THEN excluded.starts_at ELSE native_work_rules.starts_at END,repository_coverage=json_object(),last_checked_at=NULL,last_attempted_at=NULL,coverage_through=NULL,issue=NULL,next_check=0 WHERE owner_id=?1 AND hat_id=?2",
       params![owner,hat,id,version,serde_json::to_string(&c.rule)?,now,credential,key])?;
     let result = tx
         .query_row(
@@ -566,7 +566,7 @@ async fn observe(s: &AppState, r: Saved) -> (String, String) {
     .await;
     if let Err(e) = result {
         let reason = provider::failure(&e);
-        if let Err(err)=s.store.conn().execute("UPDATE native_work_rules SET repository_coverage='{}',last_attempted_at=?5,next_check=?5+120,issue=?6 WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND scan_epoch=?7",params![s.store.owner_id(),r.hat,r.id,r.version,unix_now(),reason,r.scan_epoch]){tracing::warn!(%err,"could not record Work observation gap");}
+        if let Err(err)=s.store.conn().execute("UPDATE native_work_rules SET repository_coverage=json_object(),last_attempted_at=?5,next_check=?5+120,issue=?6 WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND scan_epoch=?7",params![s.store.owner_id(),r.hat,r.id,r.version,unix_now(),reason,r.scan_epoch]){tracing::warn!(%err,"could not record Work observation gap");}
     }
     (r.hat, r.id)
 }
