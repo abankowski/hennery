@@ -1,0 +1,62 @@
+//! Fixed GitHub reads supported by Work observation hosts.
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use ts_rs::TS;
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum WorkGithubRead {
+    Open,
+    Closed,
+    Pull {
+        #[ts(type = "number")]
+        number: u64,
+    },
+    Threads {
+        #[ts(type = "number")]
+        number: u64,
+    },
+    Tracked {
+        #[ts(type = "number[]")]
+        numbers: Vec<u64>,
+    },
+    Issue {
+        #[ts(type = "number")]
+        number: u64,
+    },
+}
+
+const DETAIL: &str = "
+    number title body url createdAt updatedAt closedAt state isDraft mergeable
+    mergeStateStatus reviewDecision headRefOid author { login }
+    timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]) {
+        nodes { ... on ReadyForReviewEvent { createdAt } }
+    }
+    labels(first:80) { nodes { name } pageInfo { hasNextPage } }
+    comments(last:1) { nodes { id updatedAt } }
+    reviews(last:1) { nodes { id state submittedAt } }
+    reviewThreads(first:20) {
+        pageInfo { hasNextPage endCursor }
+        nodes { id isResolved isOutdated comments(last:1) { totalCount nodes { id updatedAt } } }
+    }
+    commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
+";
+
+impl WorkGithubRead {
+    /// Issue reads use the REST issue endpoint.
+    pub fn query(&self) -> String {
+        match self {
+            Self::Issue { .. } => String::new(),
+            Self::Pull { .. } => format!("query($o:String!,$r:String!,$n:Int!){{repository(owner:$o,name:$r){{pullRequest(number:$n){{{DETAIL}}}}}}}"),
+            Self::Threads { .. } => "query($o:String!,$r:String!,$n:Int!,$c:String!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){nodes{id isResolved isOutdated comments(last:1){totalCount nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}}".into(),
+            Self::Open | Self::Closed => {
+                let states = if matches!(self, Self::Open) { "[OPEN]" } else { "[CLOSED,MERGED]" };
+                format!("query($o:String!,$r:String!,$after:String){{repository(owner:$o,name:$r){{pullRequests(first:50,states:{states},orderBy:{{field:UPDATED_AT,direction:DESC}},after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{DETAIL}}}}}}}}}")
+            }
+            Self::Tracked { numbers } => {
+                let parts: Vec<_> = numbers.iter().enumerate().map(|(i, n)| format!("p{i}:pullRequest(number:{n}){{{DETAIL}}}")).collect();
+                format!("query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{}}}}}", parts.join(" "))
+            }
+        }
+    }
+}

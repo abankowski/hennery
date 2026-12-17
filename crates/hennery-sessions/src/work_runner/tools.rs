@@ -33,22 +33,71 @@ pub(crate) fn context(store: &Store, identity: &SessionIdentity, write: bool) ->
     Ok(access(&tx, store, identity, write)?.0)
 }
 
+/// Activate the accepted runner for its proposing chat, whose MCP client has
+/// already discovered capture. A fresh request still checks the live runner.
+pub(super) fn grant_proposer_capture_in(
+    tx: &Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    session: &str,
+    project: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO work_session_grants(owner_id,hat_id,project,session_id)
+         SELECT ?1,r.hat_id,r.project,s.id FROM work_runners r
+         JOIN sessions s ON s.owner_id=r.owner_id AND s.hat_id=r.hat_id
+             AND s.host_id=r.host_id AND s.agent=r.agent AND s.cwd=r.cwd
+         JOIN work_config_session_grants g ON g.owner_id=s.owner_id AND g.session_id=s.id
+         WHERE r.owner_id=?1 AND r.hat_id=?2 AND s.id=?3 AND r.project=?4 AND r.enabled=1
+           AND s.delegated_child=0 AND s.lifecycle='active' AND s.close_requested=0 AND s.presumed_parked=0
+           AND NOT EXISTS(SELECT 1 FROM work_attempts a WHERE a.owner_id=s.owner_id AND a.session_id=s.id)
+         ON CONFLICT(session_id) DO UPDATE SET hat_id=excluded.hat_id,project=excluded.project
+         WHERE work_session_grants.owner_id=excluded.owner_id",
+        params![owner, hat, session, project],
+    )?;
+    Ok(())
+}
+
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
-pub(crate) fn discovery() -> Value {
+pub(crate) fn discovery(runner_access: bool) -> Vec<Value> {
     let key = json!({"type":"string","minLength":1,"maxLength":160});
     let string = json!({"type":"string"});
     let ver = json!({"type":"integer","minimum":1});
     let criterion = json!({"type":"object","properties":{"text":string,"evidence":{"type":["string","null"]}},"required":["text"],"additionalProperties":false});
     let criteria = json!({"type":"array","items":criterion});
     let steps = json!({"type":"array","items":{"type":"object","properties":{"text":string,"done":{"type":"boolean"}},"required":["text"],"additionalProperties":false}});
-    json!({"tools":[
-        tool("work_current","Read your active ticket, criteria, original request, authority, linked sources and prior checkpoints. Re-read after a version conflict.",json!({}),&[]),
-        tool("work_capture","Capture an operator's new ticket from a normal project session, or add a child of your own active assignment. A broader proposal waits for the operator. When the operator includes a ticket URL, pass source_url for source identity, criteria and authority. The saved original request comes from their actual turn. Supply a stable request_key.",json!({"request_key":key,"title":string,"description":string,"criteria":criteria,"steps":steps,"proposal":{"type":"boolean"},"source_url":string,"related_urls":{"type":"array","maxItems":16,"items":string}}),&["request_key","title"]),
-        tool("work_link_source","Register an existing external object as belonging to this assignment; this does not change remote authority.",json!({"url":string,"request_key":key,"expected_version":ver}),&["url","request_key","expected_version"]),
-        tool("work_report","Report on your current assignment. Use checkpoint for enrichment, progress or checklists; effect_started before a nonrepeatable operation, effect_resolved only after verifying its outcome. wait needs a time and condition; ask a concrete question. done requires result and current evidence for every criterion.",json!({"request_key":key,"expected_version":ver,"outcome":{"enum":["checkpoint","effect_started","effect_resolved","wait","ask","done"]},"note":string,"description":string,"criteria":criteria,"steps":steps,"wait_source":{"type":"string","description":"Optional linked source URL that may wake this wait early, or timer for a timer-only wait."},"next_check":{"type":"integer","description":"Unix seconds"},"result":string}),&["request_key","expected_version","outcome","note"])
-    ]})
+    let capture = tool(
+        "work_capture",
+        "Requires a matching enabled project runner. Capture an operator's new ticket from a normal project session, or add a child of your own active assignment. A broader proposal waits for the operator. When the operator includes a ticket URL, pass source_url for source identity, criteria and authority. The saved original request comes from their actual turn. Supply a stable request_key.",
+        json!({"request_key":key,"title":string,"description":string,"criteria":criteria,"steps":steps,"proposal":{"type":"boolean"},"source_url":string,"related_urls":{"type":"array","maxItems":16,"items":string}}),
+        &["request_key", "title"],
+    );
+    if !runner_access {
+        return vec![capture];
+    }
+    vec![
+        tool(
+            "work_current",
+            "Read your active ticket, criteria, original request, authority, linked sources and prior checkpoints. Re-read after a version conflict.",
+            json!({}),
+            &[],
+        ),
+        capture,
+        tool(
+            "work_link_source",
+            "Register an existing external object as belonging to this assignment; this does not change remote authority.",
+            json!({"url":string,"request_key":key,"expected_version":ver}),
+            &["url", "request_key", "expected_version"],
+        ),
+        tool(
+            "work_report",
+            "Report on your current assignment. Use checkpoint for enrichment, progress or checklists; effect_started before a nonrepeatable operation, effect_resolved only after verifying its outcome. wait needs a time and condition; ask a concrete question. done requires result and current evidence for every criterion.",
+            json!({"request_key":key,"expected_version":ver,"outcome":{"enum":["checkpoint","effect_started","effect_resolved","wait","ask","done"]},"note":string,"title":string,"description":string,"criteria":criteria,"steps":steps,"wait_source":{"type":"string","description":"Optional linked source URL that may wake this wait early, or timer for a timer-only wait."},"next_check":{"type":"integer","description":"Unix seconds"},"result":string}),
+            &["request_key", "expected_version", "outcome", "note"],
+        ),
+    ]
 }
 
 #[derive(Deserialize)]
@@ -74,6 +123,7 @@ struct Report {
     request_key: String,
     expected_version: i64,
     outcome: String,
+    title: Option<String>,
     note: String,
     description: Option<String>,
     criteria: Option<Vec<Criterion>>,
@@ -154,9 +204,33 @@ fn capture(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, project:
     Ok(serde_json::to_value(t)?)
 }
 
-fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket, a: Report) -> Result<Value> {
+fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket, mut a: Report) -> Result<Value> {
     ensure!(t.version == a.expected_version, "ticket_conflict");
     ensure!(!a.note.trim().is_empty() && a.note.len() <= 8000, "invalid_arguments");
+    // A routine progress report may echo a proposed rewrite of the scope.
+    // Keep the accepted scope and save progress independently.
+    let mut preserved = Vec::new();
+    if a.outcome == "checkpoint" {
+        if a.title.is_some() && !t.provisional_title {
+            a.title = None;
+            preserved.push("title");
+        }
+        if !t.description.is_empty() && a.description.as_ref().is_some_and(|d| d != &t.description) {
+            a.description = None;
+            preserved.push("description");
+        }
+        if !t.criteria.is_empty()
+            && a.criteria
+                .as_ref()
+                .is_some_and(|cs| cs.iter().map(|c| &c.text).ne(t.criteria.iter().map(|c| &c.text)))
+        {
+            a.criteria = None;
+            preserved.push("criteria");
+        }
+    }
+    if a.title.is_some() {
+        ensure!(t.provisional_title && a.outcome == "checkpoint", "operator_required");
+    }
     let pending: bool = tx.query_row(
         "SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND session_id=?2",
         params![store.owner_id(), c.session_id()],
@@ -184,7 +258,8 @@ fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket
                 .as_array()
                 .into_iter()
                 .flatten()
-                .any(|source| source["external_owner"].as_str().is_some_and(|s| !s.is_empty())),
+                .any(|source| source["handoff_required"] == true
+                    || source["external_owner"].as_str().is_some_and(|s| !s.is_empty())),
             "operator_required"
         );
     }
@@ -235,6 +310,7 @@ fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket
     let update = UpdateTicket {
         request_key: a.request_key,
         expected_version: a.expected_version,
+        title: a.title,
         description: a.description,
         criteria: a.criteria,
         steps: a.steps,
@@ -251,10 +327,18 @@ fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket
     };
     tx.execute("UPDATE work_attempts SET checkpoint=?3,question=?4,next_check=?5,effect_pending=?6,wait_source=?7,changed_at=unixepoch() WHERE owner_id=?1 AND session_id=?2",
       params![store.owner_id(),c.session_id(),a.note,(status=="blocked").then_some(&a.note),a.next_check,effect,wait_source])?;
-    Ok(serde_json::to_value(updated)?)
+    let mut response = serde_json::to_value(updated)?;
+    if !preserved.is_empty() {
+        response["preserved_scope_fields"] = json!(preserved);
+    }
+    Ok(response)
 }
 
-fn operator_turn(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext) -> Result<Option<(String, String)>> {
+pub(super) fn operator_turn(
+    tx: &Transaction<'_>,
+    store: &Store,
+    c: &SessionToolContext,
+) -> Result<Option<(String, String)>> {
     let source=tx.query_row("SELECT t.turn_id,t.content FROM sessions s JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id AND t.turn_id=s.open_turn_id
         WHERE s.owner_id=?1 AND s.id=?2 AND json_extract(t.input_origin,'$.kind')='operator'",params![store.owner_id(),c.session_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
     source
@@ -386,6 +470,15 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
         let mut s=tx.prepare("SELECT generation,session_id,checkpoint,effect_pending,host_id,agent,cwd FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 8")?;
         let checkpoints=s.query_map(params![store.owner_id(),t.id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,Option<String>>(1)?,"checkpoint":r.get::<_,String>(2)?,"effect_pending":r.get::<_,bool>(3)?,"host_id":r.get::<_,String>(4)?,"agent":r.get::<_,String>(5)?,"cwd":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let links = crate::work_rules::ticket_links_in(&tx, store, c.hat_id(), &t.id)?;
+        let repositories = crate::work_rules::project_repositories_in(&tx, store, c.hat_id(), &project)?;
+        let operator_answers = {
+            let mut query = tx.prepare("SELECT version,json_extract(changes,'$.next_action') FROM work_ticket_history WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor IN ('operator:answer','operator:resume') ORDER BY version DESC LIMIT 8")?;
+            query
+                .query_map(params![store.owner_id(), c.hat_id(), t.id], |r| {
+                    Ok(json!({"version":r.get::<_,i64>(0)?, "answer":r.get::<_,Option<String>>(1)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let children = {
             let mut s=tx.prepare("SELECT id,status,json_extract(body,'$.title') FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND parent_id=?3 ORDER BY id LIMIT 256")?;
             s.query_map(params![store.owner_id(), c.hat_id(), t.id], |r| {
@@ -400,7 +493,7 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
             s.query_map(params![store.owner_id(),c.hat_id(),t.parent_id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"original_request":r.get::<_,String>(1)?,"authority":r.get::<_,Option<String>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
         return Ok(
-            json!({"ticket":t,"parent_scope":parent_scope,"checkpoints":checkpoints,"children":children,"linked_sources":links}),
+            json!({"ticket":t,"project_repositories":repositories,"operator_answers":operator_answers,"parent_scope":parent_scope,"checkpoints":checkpoints,"children":children,"linked_sources":links}),
         );
     }
     let key = args

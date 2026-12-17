@@ -48,6 +48,7 @@ export interface Attempt {
   started_at: number
 }
 export interface Execution {
+  previous_answer?: { version: number; answer: string } | null
   stop_verification?: { generation: number; session_id: string | null } | null
   uncertain_effect?: boolean
   reason?: string | null
@@ -63,6 +64,8 @@ export interface WorkRule {
   name: string
   provider: 'github' | 'feed'
   source: string
+  repositories?: string[]
+  observer_host_id?: string | null
   author: string
   finish: string
   authority: string
@@ -77,6 +80,7 @@ export interface WorkRule {
   has_token: boolean
 }
 export interface Runner {
+  quick_request_authority?: string | null
   revision: number
   host_id: string
   cwd: string

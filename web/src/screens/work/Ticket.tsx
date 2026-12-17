@@ -459,6 +459,7 @@ export function TicketDetail({
   const attempts = [...(execution.data?.attempts ?? [])].sort((a, b) => b.generation - a.generation)
   const current = attempts[0]
   const uncertain = Boolean(execution.data?.uncertain_effect)
+  const previousAnswer = execution.data?.previous_answer
   const resolvingPause = t.status === 'paused' && uncertain
   const question =
     t.status === 'blocked'
@@ -551,6 +552,19 @@ export function TicketDetail({
               <option value="verified_not_applied">The action did not take effect</option>
               <option value="verified_safe_retry">Repeating the action is safe</option>
             </Select>
+          )}
+          {previousAnswer && !uncertain && !answer && baseVersion === null && (
+            <section>
+              <h4>Previous answer</h4>
+              <p className="work-prose">{previousAnswer.answer}</p>
+              <Button type="button" disabled={action.busy} onClick={async () => {
+                const updated = await action.send<Ticket>('POST', execApi(hat, id) + '/answer', {
+                  expected_version: t.version,
+                  previous_answer_version: previousAnswer.version,
+                })
+                if (updated) accepted(updated)
+              }}>Resume with previous answer</Button>
+            </section>
           )}
           <Textarea
             label="Answer"

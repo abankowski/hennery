@@ -416,7 +416,8 @@ impl Store {
                      JOIN native_work_rules r ON r.owner_id = ?1 AND r.hat_id=o.hat_id AND r.id=o.rule
                      JOIN native_work_links l ON l.owner_id = ?1 AND l.hat_id=o.hat_id AND l.url=o.url
                      WHERE o.owner_id = ?1 AND o.hat_id=?2 AND l.ticket_id=?3 AND o.url=?4
-                     AND json_extract(r.config,'$.provider')='github' AND json_extract(r.config,'$.project')=?6 AND r.issue IS NULL AND r.credential IS NOT NULL
+                     AND json_extract(r.config,'$.provider')='github' AND json_extract(r.config,'$.project')=?6 AND EXISTS(SELECT 1 FROM native_work_object_coverage c WHERE c.owner_id=?1 AND c.hat_id=o.hat_id AND c.url=o.url AND c.rule=o.rule AND c.issue IS NULL)
+                     AND (r.credential IS NOT NULL OR EXISTS(SELECT 1 FROM hosts h WHERE h.owner_id=?1 AND h.id=json_extract(r.config,'$.observer_host_id') AND h.default_hat_id=o.hat_id AND h.revoked_at IS NULL))
                      AND r.next_check>?5 AND o.observed_at BETWEEN ?5-120 AND ?5 AND o.detail<>''
                      ORDER BY o.observed_at DESC LIMIT 1",
                         params![self.owner_id(), t.hat_id, t.id, url, t.updated_at, t.project],

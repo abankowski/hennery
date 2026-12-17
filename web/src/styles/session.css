@@ -677,3 +677,19 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
 .native-event-ids > div { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:5px; }
 .native-event-ids dt { color:var(--fg-muted); }
 .native-event-ids dd { margin:0; min-width:0; overflow-wrap:anywhere; font-family:var(--font-mono); }
+
+.work-config-proposals {
+  flex: 0 1 auto;
+  min-height: 0;
+  max-height: 40dvh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  padding: 8px 16px;
+  border-top: 1px solid var(--border);
+}
+.work-config-proposals article + article { border-top: 1px solid var(--border); }
+.work-config-proposals h3, .work-config-proposals p { margin: 4px 0; }
+.work-config-proposals dl { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 4px 8px; }
+.work-config-proposals dd, .work-config-proposals ul { margin: 0; }
+.work-config-proposals ul { padding-inline-start: 1em; }
+.work-config-decisions { display: flex; flex-wrap: wrap; gap: 8px; }

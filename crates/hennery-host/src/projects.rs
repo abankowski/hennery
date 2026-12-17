@@ -417,6 +417,7 @@ pub struct Probes {
     pub(crate) catalog: crate::delegation::CatalogProbes,
     lists: Arc<Semaphore>,
     browses: Arc<Semaphore>,
+    pub(crate) github_reads: Arc<Semaphore>,
     resolves: Arc<Semaphore>,
     limits: Limits,
 }
@@ -466,6 +467,7 @@ impl Probes {
             catalog: crate::delegation::CatalogProbes::default(),
             lists: Arc::new(Semaphore::new(lists)),
             browses: Arc::new(Semaphore::new(browses)),
+            github_reads: Arc::new(Semaphore::new(4)),
             resolves: Arc::new(Semaphore::new(MAX_RESOLVES)),
             limits,
         }

@@ -3,6 +3,7 @@
 use super::{AppState, Item, Runtime, Saved, digest, https};
 use anyhow::{Context, Result, ensure};
 use hennery_kernel::egress::{Method, Request, Url, header, read_capped};
+use hennery_proto::github::WorkGithubRead;
 use rusqlite::params;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -10,10 +11,13 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Snapshot {
     pub items: Vec<Item>,
+    pub repositories: super::Coverage,
     pub gap: Option<String>,
 }
 pub(super) fn failure(e: &anyhow::Error) -> &'static str {
     match e.to_string().as_str() {
+        "host_github_unavailable" => "Host GitHub read failed. Check host connectivity, version and gh access.",
+        "observer_host_unavailable" => "Observer host is unavailable for this hat.",
         "source_auth" => "Source rejected read access. Check this rule's credential.",
         "source_limit" => "Source rate limit reached. The next check is scheduled.",
         "source_large" => "Source inventory exceeds one reconciliation window. Coverage is incomplete.",
@@ -112,6 +116,7 @@ fn parse_feed(f: Feed) -> Result<Snapshot> {
         (!f.complete).then(|| "Provider reports incomplete history or coverage.".into())
     };
     Ok(Snapshot {
+        repositories: super::Coverage::new(),
         items: objects.into_values().flatten().collect(),
         gap,
     })
@@ -162,28 +167,36 @@ fn owned_by_bot(labels: &Value) -> Option<String> {
 }
 pub(super) async fn github_object(
     rt: &Runtime,
+    state: &AppState,
+    rule: Option<&Saved>,
     repository: &str,
     n: u64,
     kind: &str,
     token: Option<&[u8]>,
 ) -> Result<Item> {
     ensure!(repo(repository) && n > 0, "invalid_url");
-    if kind == "pull"
-        && let Some(token) = token
-    {
-        return pull_object(rt, token, repository, n).await;
+    let client = GithubClient { rt, state, rule, token };
+    if kind == "pull" && client.authenticated() {
+        return pull_object(&client, repository, n).await;
     }
     let path = if kind == "pull" { "pulls" } else { "issues" };
-    let v = request(
-        rt,
-        Url::parse(&format!("https://api.github.com/repos/{repository}/{path}/{n}"))?,
-        token,
-        None,
-    )
-    .await?;
+    let v = if client.host().is_some() {
+        let (owner, name) = repository.split_once('/').context("invalid_url")?;
+        client
+            .host_request(WorkGithubRead::Issue { number: n }, json!({"o":owner,"r":name}))
+            .await?
+    } else {
+        request(
+            rt,
+            Url::parse(&format!("https://api.github.com/repos/{repository}/{path}/{n}"))?,
+            token,
+            None,
+        )
+        .await?
+    };
     let kind = if kind == "issues" && v["pull_request"].is_object() {
-        if let Some(token) = token {
-            return pull_object(rt, token, repository, n).await;
+        if client.authenticated() {
+            return pull_object(&client, repository, n).await;
         }
         "pull"
     } else {
@@ -217,31 +230,49 @@ pub(super) async fn github_object(
         ),
     })
 }
-const DETAIL: &str = "
-    number title body url createdAt updatedAt closedAt state isDraft mergeable
-    mergeStateStatus reviewDecision headRefOid author { login }
-    timelineItems(last:1,itemTypes:[READY_FOR_REVIEW_EVENT]) {
-        nodes { ... on ReadyForReviewEvent { createdAt } }
+struct GithubClient<'a> {
+    rt: &'a Runtime,
+    state: &'a AppState,
+    rule: Option<&'a Saved>,
+    token: Option<&'a [u8]>,
+}
+
+impl GithubClient<'_> {
+    fn host(&self) -> Option<&str> {
+        self.rule.and_then(|r| r.rule.observer_host_id.as_deref())
     }
-    labels(first:80) { nodes { name } pageInfo { hasNextPage } }
-    comments(last:1) { nodes { id updatedAt } }
-    reviews(last:1) { nodes { id state submittedAt } }
-    reviewThreads(first:20) {
-        pageInfo { hasNextPage endCursor }
-        nodes { id isResolved isOutdated comments(last:1) { totalCount nodes { id updatedAt } } }
+
+    fn authenticated(&self) -> bool {
+        self.host().is_some() || self.token.is_some()
     }
-    commits(last:1) { nodes { commit { statusCheckRollup { state } } } }
-";
-async fn graphql(rt: &Runtime, t: &[u8], query: &str, vars: Value) -> Result<Value> {
-    let v = request(
-        rt,
-        Url::parse("https://api.github.com/graphql")?,
-        Some(t),
-        Some(json!({"query":query,"variables":vars})),
-    )
-    .await?;
-    ensure!(v.get("errors").is_none(), "source_unavailable");
-    Ok(v["data"]["repository"].clone())
+
+    async fn host_request(&self, read: WorkGithubRead, vars: Value) -> Result<Value> {
+        let rule = self.rule.context("invalid_rule")?;
+        let host = self.host().context("invalid_rule")?;
+        super::observer_access(
+            &self.state.store.conn(),
+            self.state.store.owner_id(),
+            &rule.hat,
+            Some(host),
+        )?;
+        self.state.hub.work_github(host, read, vars).await
+    }
+
+    async fn graphql(&self, read: WorkGithubRead, vars: Value) -> Result<Value> {
+        let v = if self.host().is_some() {
+            self.host_request(read, vars).await?
+        } else {
+            request(
+                self.rt,
+                Url::parse("https://api.github.com/graphql")?,
+                Some(self.token.context("source_auth")?),
+                Some(json!({"query":read.query(),"variables":vars})),
+            )
+            .await?
+        };
+        ensure!(v.get("errors").is_none(), "source_unavailable");
+        Ok(v["data"]["repository"].clone())
+    }
 }
 fn parse_node(repository: &str, v: &Value) -> Result<Item> {
     let n = v["number"].as_u64().context("source_unavailable")?;
@@ -278,7 +309,7 @@ fn parse_node(repository: &str, v: &Value) -> Result<Item> {
         observation,
     })
 }
-async fn with_threads(rt: &Runtime, token: &[u8], repository: &str, node: &Value) -> Result<Item> {
+async fn with_threads(client: &GithubClient<'_>, repository: &str, node: &Value) -> Result<Item> {
     let (owner, name) = repository.split_once('/').context("invalid_rule")?;
     let mut node = node.clone();
     let number = node["number"].as_u64().context("source_unavailable")?;
@@ -289,7 +320,12 @@ async fn with_threads(rt: &Runtime, token: &[u8], repository: &str, node: &Value
     while page["hasNextPage"].as_bool().context("source_unavailable")? {
         let cursor = page["endCursor"].as_str().context("source_unavailable")?;
         ensure!(cursors.insert(cursor.to_owned()), "source_unavailable");
-        let repo = graphql(rt,token, "query($o:String!,$r:String!,$n:Int!,$c:String!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){nodes{id isResolved isOutdated comments(last:1){totalCount nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}}",json!({"o":owner,"r":name,"n":number,"c":cursor})).await?;
+        let repo = client
+            .graphql(
+                WorkGithubRead::Threads { number },
+                json!({"o":owner,"r":name,"n":number,"c":cursor}),
+            )
+            .await?;
         let next = &repo["pullRequest"]["reviewThreads"];
         all.extend(next["nodes"].as_array().context("source_unavailable")?.iter().cloned());
         page = next["pageInfo"].clone();
@@ -299,18 +335,16 @@ async fn with_threads(rt: &Runtime, token: &[u8], repository: &str, node: &Value
 
 // Use the same normalized snapshot and revision for explicit adoption and
 // periodic observation. Reimporting an unchanged PR must not wake its ticket.
-async fn pull_object(rt: &Runtime, token: &[u8], repository: &str, n: u64) -> Result<Item> {
+async fn pull_object(client: &GithubClient<'_>, repository: &str, n: u64) -> Result<Item> {
     let (owner, name) = repository.split_once('/').context("invalid_rule")?;
-    let query = format!(
-        "query($o:String!,$r:String!,$n:Int!){{repository(owner:$o,name:$r){{pullRequest(number:$n){{{DETAIL}}}}}}}"
-    );
-    let result = graphql(rt, token, &query, json!({"o":owner,"r":name,"n":n})).await?;
-    with_threads(rt, token, repository, &result["pullRequest"]).await
+    let result = client
+        .graphql(WorkGithubRead::Pull { number: n }, json!({"o":owner,"r":name,"n":n}))
+        .await?;
+    with_threads(client, repository, &result["pullRequest"]).await
 }
 
-async fn github(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppState) -> Result<Snapshot> {
-    let token = token.context("source_auth")?;
-    let repository = r.rule.source.to_ascii_lowercase();
+async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Result<Snapshot> {
+    let s = client.state;
     let (owner, name) = repository.split_once('/').context("invalid_rule")?;
     // Include previously observed open tickets even after their PR disappears
     // from the open inventory (merged, closed, converted to draft).
@@ -337,20 +371,33 @@ async fn github(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppState) -> 
     // The closed inventory recovers PRs that became ready and closed while
     // the collector was down. Overlap the last check to tolerate concurrent
     // updates during pagination; stable source identities deduplicate replays.
-    let cutoff = r.coverage_through.unwrap_or(r.starts).saturating_sub(300).max(r.starts);
+    let cutoff = r
+        .repository_coverage
+        .get(repository)
+        .and_then(|c| c.through)
+        .or(r.coverage_through)
+        .unwrap_or(r.starts)
+        .saturating_sub(300)
+        .max(r.starts);
     let mut gap = None;
-    for states in ["[OPEN]", "[CLOSED,MERGED]"] {
-        let query = format!(
-            "query($o:String!,$r:String!,$after:String){{repository(owner:$o,name:$r){{pullRequests(first:50,states:{states},orderBy:{{field:UPDATED_AT,direction:DESC}},after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{DETAIL}}}}}}}}}"
-        );
+    for closed in [false, true] {
         let mut cursors = BTreeSet::new();
         loop {
-            let repo = graphql(rt, token, &query, json!({"o":owner,"r":name,"after":cursor})).await?;
+            let repo = client
+                .graphql(
+                    if closed {
+                        WorkGithubRead::Closed
+                    } else {
+                        WorkGithubRead::Open
+                    },
+                    json!({"o":owner,"r":name,"after":cursor}),
+                )
+                .await?;
             let prs = &repo["pullRequests"];
             let nodes = prs["nodes"].as_array().context("source_unavailable")?;
             let mut older = false;
             for v in nodes {
-                if states != "[OPEN]" {
+                if closed {
                     if iso(&v["updatedAt"]) < cutoff {
                         older = true;
                         break;
@@ -364,7 +411,7 @@ async fn github(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppState) -> 
                 if v["isDraft"] == true && !tracked.contains(&url) {
                     continue;
                 }
-                let i = with_threads(rt, token, &repository, v).await?;
+                let i = with_threads(client, repository, v).await?;
                 if seen.insert(i.url.clone()) {
                     items.push(i);
                 }
@@ -380,30 +427,82 @@ async fn github(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppState) -> 
     }
     let missing = tracked.difference(&seen).collect::<Vec<_>>();
     for batch in missing.chunks(25) {
-        let mut parts = Vec::new();
-        for (i, u) in batch.iter().enumerate() {
-            let (_, n, _) = object_url(&https(u)?).context("invalid_url")?;
-            parts.push(format!("p{i}:pullRequest(number:{n}){{{DETAIL}}}"));
-        }
-        let q = format!(
-            "query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{}}}}}",
-            parts.join(" ")
-        );
-        let found = graphql(rt, token, &q, json!({"o":owner,"r":name})).await?;
+        let numbers = batch
+            .iter()
+            .map(|u| Ok(object_url(&https(u)?).context("invalid_url")?.1))
+            .collect::<Result<Vec<_>>>()?;
+        let found = client
+            .graphql(WorkGithubRead::Tracked { numbers }, json!({"o":owner,"r":name}))
+            .await?;
         for (k, _) in batch.iter().enumerate() {
             let v = &found[format!("p{k}")];
             if v.is_null() {
                 gap = Some("A tracked PR is no longer visible.".into())
             } else {
-                items.push(with_threads(rt, token, &repository, v).await?);
+                items.push(with_threads(client, repository, v).await?);
             }
         }
     }
-    Ok(Snapshot { items, gap })
+    Ok(Snapshot {
+        items,
+        gap,
+        repositories: super::Coverage::new(),
+    })
 }
 pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppState) -> Result<Snapshot> {
     match r.rule.provider.as_str() {
-        "github" => github(rt, r, token, s).await,
+        "github" => {
+            use futures::{StreamExt, stream};
+            let client = GithubClient {
+                rt,
+                state: s,
+                rule: Some(r),
+                token,
+            };
+            let repo_timeout = std::time::Duration::from_secs(220 / r.rule.repositories.len().div_ceil(4) as u64);
+            let mut items = Vec::new();
+            let mut repositories = super::Coverage::new();
+            let mut gaps = Vec::new();
+            for batch in r.rule.repositories.chunks(4) {
+                let mut scans = stream::FuturesOrdered::new();
+                for repository in batch {
+                    scans.push_back(tokio::time::timeout(repo_timeout, github(&client, r, repository)));
+                }
+                for repo in batch {
+                    let result = scans.next().await.expect("one scan for each repository");
+                    let gap = match result {
+                        Ok(Ok(snapshot)) => {
+                            items.extend(snapshot.items);
+                            snapshot.gap
+                        }
+                        Ok(Err(err)) => Some(failure(&err).into()),
+                        Err(_) => Some("Observation timed out.".into()),
+                    };
+                    repositories.insert(
+                        repo.clone(),
+                        super::RepositoryCoverage {
+                            issue: gap.clone(),
+                            through: if gap.is_none() {
+                                Some(super::unix_now())
+                            } else {
+                                r.repository_coverage
+                                    .get(repo)
+                                    .and_then(|c| c.through)
+                                    .or(r.coverage_through)
+                            },
+                        },
+                    );
+                    if let Some(reason) = gap {
+                        gaps.push(format!("{repo}: {reason}"));
+                    }
+                }
+            }
+            Ok(Snapshot {
+                items,
+                repositories,
+                gap: (!gaps.is_empty()).then(|| gaps.join(" ")),
+            })
+        }
         "feed" => feed(rt, &r.rule.source, token).await,
         _ => anyhow::bail!("invalid_rule"),
     }

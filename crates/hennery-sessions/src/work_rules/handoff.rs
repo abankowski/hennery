@@ -29,7 +29,7 @@ pub(super) fn project(tx: &Transaction<'_>, store: &Store, hat: &str, id: &str, 
         EXISTS(SELECT 1 FROM native_work_links l JOIN work_attempts a ON a.owner_id=l.owner_id AND a.ticket_id=l.ticket_id
           WHERE l.owner_id=?1 AND l.hat_id=?2 AND l.url=?3 AND (a.phase IN ('reserved','starting','running','stopping') OR
             (a.effect_pending=1 AND a.generation=(SELECT max(x.generation) FROM work_attempts x WHERE x.owner_id=a.owner_id AND x.ticket_id=a.ticket_id)))),
-        EXISTS(SELECT 1 FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=?1 AND o.hat_id=?2 AND o.url=?3 AND (r.issue IS NOT NULL OR r.last_checked_at IS NULL OR r.next_check<=unixepoch()))",
+        EXISTS(SELECT 1 FROM native_work_object_coverage c WHERE c.owner_id=?1 AND c.hat_id=?2 AND c.url=?3 AND (c.issue IS NOT NULL OR c.last_checked_at IS NULL OR c.next_check<=unixepoch()))",
         params![owner,hat,url],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
     let revisions = {
         let mut stmt=tx.prepare("SELECT o.rule,o.digest,r.version FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=?1 AND o.hat_id=?2 AND o.url=?3 ORDER BY o.rule")?;

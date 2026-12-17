@@ -372,6 +372,7 @@ pub fn render_ts() -> String {
         frames::Indexed,
         frames::SessionBody,
         frames::Project,
+        crate::github::WorkGithubRead,
         frames::DirEntry,
         frames::AgentHome,
         frames::ForgetKind,

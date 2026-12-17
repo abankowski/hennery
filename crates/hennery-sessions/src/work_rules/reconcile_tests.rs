@@ -254,3 +254,61 @@ fn unrelated_source_and_timer_only_waits_keep_their_condition() {
     run(&s, &hat, "r", &[item(8, "d", None)]);
     assert_eq!(s.get_ticket(&hat, &t.id).unwrap().status, "queued");
 }
+
+#[test]
+fn observer_authority_follows_host_default_hat_and_revocation() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE purged_hats(owner_id TEXT,hat_id TEXT); CREATE TABLE hosts(owner_id TEXT,id TEXT,default_hat_id TEXT,revoked_at INT); INSERT INTO hosts VALUES('owner','workstation','work',NULL)").unwrap();
+    assert!(observer_access(&db, "owner", "work", Some("workstation")).is_ok());
+    assert!(observer_access(&db, "other", "work", Some("workstation")).is_err());
+    assert!(observer_access(&db, "owner", "other", Some("workstation")).is_err());
+    db.execute("UPDATE hosts SET revoked_at=1", []).unwrap();
+    assert!(observer_access(&db, "owner", "work", Some("workstation")).is_err());
+}
+
+#[test]
+fn repository_access_failure_only_blocks_affected_ticket_and_retains_its_cursor() {
+    let (store, hat) = setup();
+    add_rule(&store, &hat, "r", "demo");
+    store.conn().execute("UPDATE native_work_rules SET config=json_set(config,'$.provider','github','$.source','test/example','$.repositories',json('[\"test/example\",\"test/other\"]')) WHERE owner_id=?1 AND hat_id=?2",params![store.owner_id(),hat]).unwrap();
+    let good = item(1, "a", None);
+    let mut bad = item(2, "b", None);
+    bad.url = "https://github.com/test/other/pull/2".into();
+    run(&store, &hat, "r", &[good.clone(), bad]);
+    let progress = Coverage::from([
+        (
+            "test/example".into(),
+            RepositoryCoverage {
+                through: Some(200),
+                issue: None,
+            },
+        ),
+        (
+            "test/other".into(),
+            RepositoryCoverage {
+                through: Some(100),
+                issue: Some("Read access denied".into()),
+            },
+        ),
+    ]);
+    reconcile::apply_coverage(
+        &store,
+        &rule(&store, &hat, "r"),
+        &[good],
+        Some("test/other: Read access denied"),
+        progress,
+    )
+    .unwrap();
+    let readback = rule(&store, &hat, "r");
+    assert_eq!(readback.repository_coverage["test/other"].through, Some(100));
+    assert_eq!(readback.repository_coverage["test/example"].through, Some(200));
+    let tickets = store.ticket_page(&hat, "", 10).unwrap().tickets;
+    assert_eq!(tickets.len(), 2);
+    for t in tickets {
+        let details = detail(&store, &hat, &t.id);
+        let source = &details["sources"][0];
+        let failed = source["url"].as_str().unwrap().contains("/other/");
+        assert_eq!(source["observation_uncertain"], failed);
+        assert_eq!(source["issue"].is_null(), !failed);
+    }
+}

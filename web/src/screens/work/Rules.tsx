@@ -180,7 +180,7 @@ export function ProjectRules({
               <span>{rule.enabled ? 'On' : 'Off'}</span>
             </div>
             <p>
-              {rule.source}
+              {rule.repositories?.length ? rule.repositories.join(', ') : rule.source}
               {rule.author && ' · ' + rule.author}
             </p>
             {rule.issue && (
@@ -243,6 +243,13 @@ function RuleEditor({
   const [name, setName] = useState(initial?.name ?? '')
   const [source, setSource] = useState(initial?.source ?? '')
   const [provider, setProvider] = useState<WorkRule['provider']>(initial?.provider ?? 'github')
+  const hosts = useSessionScope()?.hosts?.filter((h) => !h.revoked_at && h.default_hat_id === hat) ?? []
+  const initialRepos = initial?.repositories?.length ? initial.repositories : initial?.source ? [initial.source] : []
+  const [repos, setRepos] = useState(initialRepos.join('\n'))
+  const repositories = [...new Set(repos.toLowerCase().split(/[\s,]+/).filter(Boolean))]
+  const [access, setAccess] = useState(initial && !initial.observer_host_id ? 'token' : 'host')
+  const [host, setHost] = useState(initial?.observer_host_id ?? '')
+  const hostAccess = provider === 'github' && access === 'host'
   const [author, setAuthor] = useState(initial?.author ?? '')
   const [finish, setFinish] = useState(initial?.finish ?? '')
   const [authority, setAuthority] = useState(initial?.authority ?? '')
@@ -256,13 +263,14 @@ function RuleEditor({
       project,
       name: name.trim(),
       provider,
-      source: source.trim(),
+      source: provider === 'github' ? repositories[0] ?? '' : source.trim(),
+      ...(provider === 'github' ? { repositories, observer_host_id: hostAccess ? host : null } : {}),
       author: author.trim(),
       finish: finish.trim(),
       authority: authority.trim(),
       include_existing: existing,
       enabled,
-      ...(clear ? { token: '' } : token ? { token } : {}),
+      ...(!hostAccess && (clear ? { token: '' } : token ? { token } : {})),
     }
   }
   const [preview, setPreview] = useState<{
@@ -270,6 +278,7 @@ function RuleEditor({
     matches: number
     existing: number
     examples: string[]
+    accessible_repositories?: number
     issue: string | null
   } | null>(null)
   const signature = JSON.stringify(fields())
@@ -277,6 +286,7 @@ function RuleEditor({
   const needsPreview = enabled && (!initial?.enabled || includeChanges())
   function includeChanges() {
     return (
+      (provider === 'github' && (repositories.join(',') !== initialRepos.join(',') || (hostAccess ? host : null) !== (initial?.observer_host_id ?? null))) ||
       existing !== initial?.include_existing ||
       author !== initial?.author ||
       finish !== initial?.finish ||
@@ -288,7 +298,7 @@ function RuleEditor({
   async function save(e: FormEvent) {
     e.preventDefault()
     if (needsPreview && !freshPreview) {
-      const result = await action.send<{ matches: number; existing: number; examples: string[]; issue: string | null }>(
+      const result = await action.send<{ matches: number; existing: number; examples: string[]; accessible_repositories?: number; issue: string | null }>(
         'POST',
         workApi(hat) + '/work-rules/preview',
         { id, ...fields() },
@@ -308,22 +318,46 @@ function RuleEditor({
         label="Source type"
         disabled={Boolean(initial)}
         value={provider}
-        onChange={(e) => setProvider(e.target.value as WorkRule['provider'])}
+        onChange={(e) => {
+          setProvider(e.target.value as WorkRule['provider'])
+          setToken('')
+          setClear(false)
+        }}
       >
         <option value="github">GitHub pull requests</option>
         <option value="feed">HTTPS feed</option>
       </Select>
-      <Input
-        label={provider === 'github' ? 'Repository (owner/repo)' : 'Feed URL'}
+      {provider === 'github' ? (
+        <>
+          <Textarea label="Repositories (owner/repo, one per line)" required value={repos} onChange={(e) => setRepos(e.target.value)} />
+          <Select label="GitHub access" value={access} onChange={(e) => {
+            setAccess(e.target.value)
+            setToken('')
+            setClear(false)
+          }}>
+            <option value="host">GitHub CLI on a host</option>
+            <option value="token">Collector read token</option>
+          </Select>
+          {hostAccess && (
+            <Select label="Observer host" hint={hosts.length ? undefined : 'Choose a paired host whose default hat is this hat.'} required value={host} onChange={(e) => setHost(e.target.value)}>
+              <option value="">Choose host</option>
+              {hosts.map((h) => (
+                <option key={h.host_id} value={h.host_id}>{h.name}{h.connected ? '' : ' · offline'}</option>
+              ))}
+            </Select>
+          )}
+        </>
+      ) : <Input
+        label="Feed URL"
         disabled={Boolean(initial)}
         required
         value={source}
         onChange={(e) => setSource(e.target.value)}
-      />
+      />}
       <Input label="Author filter (optional)" value={author} onChange={(e) => setAuthor(e.target.value)} />
       <Textarea label="Expected finish" required value={finish} onChange={(e) => setFinish(e.target.value)} />
       <Textarea label="Permitted actions" required value={authority} onChange={(e) => setAuthority(e.target.value)} />
-      <Input
+      {!hostAccess && <Input
         required={provider === 'github' && !initial?.has_token}
         label={
           initial?.has_token
@@ -337,8 +371,8 @@ function RuleEditor({
         value={token}
         disabled={clear}
         onChange={(e) => setToken(e.target.value)}
-      />
-      {initial?.has_token && (
+      />}
+      {!hostAccess && initial?.has_token && (
         <label className="work-check">
           <input type="checkbox" checked={clear} onChange={(e) => setClear(e.target.checked)} />
           Remove stored token
@@ -358,6 +392,9 @@ function RuleEditor({
           <p>
             {freshPreview.matches} matching objects · {freshPreview.existing} already tracked
           </p>
+          {provider === 'github' && freshPreview.accessible_repositories !== undefined && (
+            <p>{freshPreview.accessible_repositories} of {repositories.length} repositories checked</p>
+          )}
           {freshPreview.examples.length > 0 && (
             <ul>
               {freshPreview.examples.map((s) => (
@@ -378,7 +415,7 @@ function RuleEditor({
         <Button
           type="submit"
           variant="primary"
-          disabled={!project.trim() || action.busy || Boolean(needsPreview && freshPreview?.issue)}
+          disabled={!project.trim() || action.busy || Boolean(needsPreview && freshPreview?.issue && !(provider === 'github' && freshPreview.accessible_repositories))}
         >
           {needsPreview ? (freshPreview ? 'Confirm and enable' : 'Preview first review') : 'Save rule'}
         </Button>

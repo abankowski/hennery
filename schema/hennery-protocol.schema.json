@@ -489,7 +489,8 @@
       "oneOf": [
         {
           "enum": [
-            "workspaces"
+            "workspaces",
+            "work_github_read"
           ],
           "type": "string"
         },
@@ -1602,6 +1603,29 @@
             "type",
             "request_id",
             "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Request a fixed GitHub read with host-local authentication.",
+          "properties": {
+            "read": {
+              "$ref": "#/$defs/WorkGithubRead"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "work_github_read",
+              "type": "string"
+            },
+            "variables": true
+          },
+          "required": [
+            "type",
+            "request_id",
+            "read",
+            "variables"
           ],
           "type": "object"
         },
@@ -3376,6 +3400,25 @@
             "outcome",
             "removed",
             "remaining"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Read-only GitHub observation from this paired host.",
+          "properties": {
+            "request_id": {
+              "type": "string"
+            },
+            "result": true,
+            "type": {
+              "const": "work_github_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result"
           ],
           "type": "object"
         },
@@ -8825,6 +8868,109 @@
         "public_key"
       ],
       "type": "object"
+    },
+    "WorkGithubRead": {
+      "oneOf": [
+        {
+          "properties": {
+            "kind": {
+              "const": "open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "pull",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "threads",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "tracked",
+              "type": "string"
+            },
+            "numbers": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "numbers"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "issue",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

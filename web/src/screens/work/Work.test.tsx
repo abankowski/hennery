@@ -255,3 +255,66 @@ it('preserves attempt history and verifies a deleted session stopped using its g
     })
   )
 })
+it('previews multiple repositories with the selected hat host and no token', async () => {
+  const preview = base + '/work-rules/preview'
+  const server = open('view=rules', {
+    'GET /api/hosts': json(200, [host(), host({ host_id: 'observer', default_hat_id: 'hat-b', name: 'Observer' })]),
+    ['POST ' + preview]: json(200, { matches: 1, existing: 0, issue: 'org/two is unavailable', accessible_repositories: 1, examples: [] }),
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'New rule' }))
+  expect(screen.queryByLabelText('GitHub read token')).not.toBeInTheDocument()
+  await userEvent.selectOptions(screen.getByLabelText('Observer host'), 'observer')
+  expect(screen.getByLabelText('Observer host')).not.toHaveTextContent('laptop')
+  await userEvent.type(screen.getByLabelText('Rule name'), 'Review')
+  const repos = screen.getByLabelText('Repositories (owner/repo, one per line)')
+  await userEvent.type(repos, 'Org/One{Enter}org/two,org/one')
+  await userEvent.type(screen.getByLabelText('Expected finish'), 'Merged')
+  await userEvent.type(screen.getByLabelText('Permitted actions'), 'Review')
+  await userEvent.click(screen.getByLabelText('Enable discovery'))
+  await userEvent.click(screen.getByRole('button', { name: 'Preview first review' }))
+  await screen.findByRole('button', { name: 'Confirm and enable' })
+  expect(screen.getByText('1 of 2 repositories checked')).toBeVisible()
+  expect(screen.getByText('org/two is unavailable')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Confirm and enable' })).toBeEnabled()
+  const body = server.sent.find((r) => r.path === preview)?.body
+  expect(body).toMatchObject({ repositories: ['org/one', 'org/two'], observer_host_id: 'observer' })
+  expect(body).not.toHaveProperty('token')
+  await userEvent.type(repos, ',org/three')
+  expect(screen.getByRole('button', { name: 'Preview first review' })).toBeVisible()
+})
+it('saves a plain request with its full text and opens the ticket', async () => {
+  const server = open('', { ['POST ' + base + '/tickets']: json(201, ticket) })
+  await userEvent.type(await screen.findByLabelText('Quick request'), 'Check #42{Enter}Fix the failing check')
+  await userEvent.click(screen.getByRole('button', { name: 'Add to Work' }))
+  await waitFor(() => expect(location.search).toContain(ticket.id))
+  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body).toMatchObject({
+    project: 'default', title: 'Check #42', provisional_title: true, authority: expect.stringContaining('merge only after current required approvals, checks and resolved conversations'), original_request: 'Check #42\nFix the failing check', request_key: expect.any(String),
+  })
+})
+it('shows and saves the observed project authority for a quick request', async () => {
+  const authority = 'Stop when the PR is ready for review.'
+  const server = open('', {
+    ['GET ' + base + '/work/runner?project=default']: json(200, { revision: 3, quick_request_authority: authority }),
+    ['POST ' + base + '/tickets']: json(201, ticket),
+  })
+  expect(await screen.findByText(authority)).toBeVisible()
+  await userEvent.type(screen.getByLabelText('Quick request'), '#41')
+  await userEvent.click(screen.getByRole('button', { name: 'Add to Work' }))
+  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body)
+    .toMatchObject({ authority, expected_runner_revision: 3 })
+})
+it('displays the prior answer before resuming the observed question with it', async () => {
+  const path = base + '/work/tickets/ticket-1'
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, { ...ticket, status: 'blocked', next_action: 'Which operation?' }),
+    ['GET ' + path + '/execution']: json(200, {
+      enabled: true, attempts: [], previous_answer: { version: 2, answer: 'Review only' },
+    }),
+    ['POST ' + path + '/answer']: json(200, { ...ticket, status: 'queued', version: 4 }),
+  })
+  expect(await screen.findByText('Review only')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Resume with previous answer' }))
+  const body = server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/answer'))?.body
+  expect(body).toMatchObject({ expected_version: ticket.version, previous_answer_version: 2, request_key: expect.any(String) })
+  expect(body).not.toHaveProperty('answer')
+})

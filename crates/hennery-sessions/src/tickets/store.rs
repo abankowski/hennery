@@ -247,6 +247,17 @@ impl Store {
         if let Some(t) = self.ticket_receipt(tx, hat, actor, &input.request_key, &hash)? {
             return Ok(t);
         }
+        if let Some(expected) = input.expected_runner_revision {
+            let runner: Option<(i64, Option<String>)> = tx.query_row(
+                "SELECT revision,quick_request_authority FROM work_runners WHERE owner_id=?1 AND hat_id=?2 AND project=?3",
+                params![self.owner_id(), hat, input.project], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?;
+            let (revision, authority) = runner.unwrap_or_default();
+            ensure!(
+                revision == expected && authority.filter(|s| !s.is_empty()).is_none_or(|a| a == input.authority),
+                CONFLICT
+            );
+        }
         let source = input.source.as_ref().map(source).transpose()?;
         if let Some(s) = &source {
             let existing=tx.query_row("SELECT body,reviewed_version FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND id=coalesce(
@@ -268,6 +279,7 @@ impl Store {
             reviewed_version: 0,
             dependency_blockers: vec![],
             title: input.title.trim().into(),
+            provisional_title: input.provisional_title,
             description: input.description.clone(),
             authority: input.authority.clone(),
             require_operator_access: input.require_operator_access,
@@ -384,9 +396,13 @@ impl Store {
             || changed_criteria
             || before.authority != t.authority
             || before.require_operator_access != t.require_operator_access;
+        let enriching_title = before.provisional_title && actor.starts_with("session:");
+        if input.title.is_some() {
+            t.provisional_title = false;
+        }
         let requires_confirmation = before.require_operator_access != t.require_operator_access
             || before.authority != t.authority
-            || before.title != t.title
+            || (before.title != t.title && !enriching_title)
             || (!before.description.is_empty() && before.description != t.description)
             || (!before.criteria.is_empty() && changed_criteria);
         if requires_confirmation {
@@ -405,6 +421,16 @@ impl Store {
         }
         if actor == "operator" && t.status != before.status && t.status == "working" {
             bail!("ticket_assignment_required");
+        }
+        // A scheduled recheck or source wake is a normal continuation. Keep
+        // location fencing active and reserve the retry budget for failures.
+        if before.status == "waiting" && t.status == "queued" {
+            tx.execute(
+                "UPDATE work_attempts SET budget=min(budget,1), next_check=NULL
+                 WHERE owner_id=?1 AND ticket_id=?2 AND next_check IS NOT NULL AND effect_pending=0
+                 AND generation=(SELECT max(generation) FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2)",
+                params![self.owner_id(), id],
+            )?;
         }
         let changing_state = t.status != before.status;
         if changing_state && matches!(actor, "operator" | "source-observer") {
@@ -679,10 +705,14 @@ impl Store {
     }
 
     pub fn ticket_categories(&self, hat: &str, project: &str) -> Result<Categories> {
-        ensure!(bounded(project, 1024), INVALID);
         let mut c = self.conn();
         let tx = c.transaction()?;
-        active_hat(&tx, self.owner_id(), hat)?;
+        self.ticket_categories_in(&tx, hat, project)
+    }
+
+    pub(crate) fn ticket_categories_in(&self, tx: &Transaction<'_>, hat: &str, project: &str) -> Result<Categories> {
+        ensure!(bounded(project, 1024), INVALID);
+        active_hat(tx, self.owner_id(), hat)?;
         let mut result = Categories::default();
         {
             let mut query=tx.prepare("SELECT kind,name FROM work_ticket_categories WHERE owner_id=?1 AND hat_id=?2 AND project=?3 ORDER BY name")?;
@@ -698,14 +728,37 @@ impl Store {
                 }
             }
         }
-        tx.commit()?;
         Ok(result)
     }
 
     pub fn change_ticket_category(&self, hat: &str, i: &CategoryChange) -> Result<()> {
         let mut c = self.conn();
         let tx = c.transaction()?;
-        active_hat(&tx, self.owner_id(), hat)?;
+        self.change_ticket_category_in(&tx, hat, i)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn categories_config_in(
+        &self,
+        tx: &Transaction<'_>,
+        hat: &str,
+        project: &str,
+        expected: &Value,
+        change: &Value,
+    ) -> Result<Value> {
+        let input: CategoryChange = serde_json::from_value(change.clone())?;
+        ensure!(input.project == project, INVALID);
+        ensure!(
+            serde_json::to_value(self.ticket_categories_in(tx, hat, project)?)? == *expected,
+            CONFLICT
+        );
+        self.change_ticket_category_in(tx, hat, &input)?;
+        Ok(serde_json::to_value(self.ticket_categories_in(tx, hat, project)?)?)
+    }
+
+    fn change_ticket_category_in(&self, tx: &Transaction<'_>, hat: &str, i: &CategoryChange) -> Result<()> {
+        active_hat(tx, self.owner_id(), hat)?;
         actor_key("operator", &i.request_key)?;
         let max = match i.kind.as_str() {
             "label" => 100,
@@ -757,7 +810,7 @@ impl Store {
                 t.version += 1;
                 t.updated_at = timestamp();
                 self.persist_edit(
-                    &tx,
+                    tx,
                     &t,
                     "operator",
                     "Updated project category",
@@ -769,7 +822,6 @@ impl Store {
             "INSERT INTO work_category_receipts(owner_id,hat_id,request_key,digest) VALUES(?1,?2,?3,?4)",
             params![self.owner_id(), hat, i.request_key, hash],
         )?;
-        tx.commit()?;
         Ok(())
     }
 }

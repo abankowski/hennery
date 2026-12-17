@@ -415,6 +415,7 @@ async fn handshake(
                 Capability::Images,
                 Capability::Files,
                 Capability::Projects,
+                Capability::WorkGithubRead,
                 Capability::ResolvePath,
                 Capability::Workspaces,
                 Capability::OperatorWorkspaces,
@@ -1199,6 +1200,11 @@ fn handle(
         ),
         CollectorFrame::Ack { session_id, ack_seq } => uplink.ack(&session_id, ack_seq)?,
         // Probes (ACP core §3.3, §7), answered from blocking threads.
+        CollectorFrame::WorkGithubRead {
+            request_id,
+            read,
+            variables,
+        } => probes.work_github(uplink, request_id, read, variables),
         CollectorFrame::ListProjects { request_id } => {
             probes.list(uplink, request_id, cfg.workspace_roots.clone(), cfg.home.clone())
         }

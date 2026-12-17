@@ -1194,12 +1194,19 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
             .unwrap()
             .servers
     };
-    let other = attach("unrelated", "/unrelated");
-    assert!(
-        !other
-            .iter()
-            .any(|d| matches!(d,McpServer::Http{name,..} if name=="hennery_work"))
-    );
+    let bootstrap = |id| {
+        attach(id, "/unrelated")
+            .into_iter()
+            .find_map(|s| match s {
+                McpServer::Http { name, headers, .. } if name == "hennery_work" => {
+                    Some(headers[0].value.strip_prefix("Bearer ").unwrap().to_owned())
+                }
+                _ => None,
+            })
+            .expect("ordinary sessions can configure a hat outside runner directories")
+    };
+    let bootstrap_token = bootstrap("unrelated");
+    let neighbor = bootstrap("neighbor");
     let servers = attach("intake", "/project");
     let (url, token) = servers
         .into_iter()
@@ -1226,7 +1233,93 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
         }
     };
     let discover = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
-    assert_ne!(rpc(h.token.clone(), discover.clone()).await.status(), StatusCode::OK);
+    for ordinary in [h.token.clone(), bootstrap_token.clone()] {
+        let response = rpc(ordinary, discover.clone()).await.json::<Value>().await.unwrap();
+        let mut names: Vec<_> = response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["work_capture", "work_config_propose", "work_config_read"]);
+    }
+    h.state
+        .store
+        .ingest(
+            "unrelated",
+            1,
+            &hennery_proto::frames::SessionBody::session_started("r", "unrelated"),
+        )
+        .unwrap();
+    let read =
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"work_config_read","arguments":{}}});
+    let settings = rpc(bootstrap_token.clone(), read).await.json::<Value>().await.unwrap();
+    assert_eq!(settings["result"]["isError"], false, "{settings}");
+    assert_eq!(settings["result"]["structuredContent"]["hat_id"], h.hat);
+    assert_eq!(settings["result"]["structuredContent"]["runner"], Value::Null);
+    assert!(
+        h.state
+            .store
+            .open_turn(
+                "unrelated",
+                "setup-turn",
+                &[json!({"type":"text","text":"Enable a runner here and capture my launch checklist."})]
+            )
+            .unwrap()
+    );
+    let capture_checklist = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_capture","arguments":{"request_key":"setup-checklist","title":"Launch checklist"}}});
+    let propose = json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"work_config_propose","arguments":{"request_key":"enable-runner","project":"launch","kind":"runner","config":{"host_id":"host","agent":"claude","cwd":"/unrelated","enabled":true,"concurrency":1,"revision":0}}}});
+    let proposed = rpc(bootstrap_token.clone(), propose)
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(proposed["result"]["isError"], false, "{proposed}");
+    assert_ne!(
+        rpc(bootstrap_token.clone(), capture_checklist.clone()).await.status(),
+        StatusCode::OK
+    );
+    let id = proposed["result"]["structuredContent"]["id"].as_str().unwrap();
+    let password = h
+        .state
+        .operator
+        .verify_password("correct horse battery")
+        .unwrap()
+        .unwrap();
+    let fresh = h
+        .state
+        .operator
+        .open_session("test", &password, unix_now())
+        .unwrap()
+        .unwrap();
+    let accept = h.url.replace(
+        "/mcp/builtin/hennery",
+        &format!("/api/sessions/unrelated/work-config-proposals/{id}/accept"),
+    );
+    let accepted = Client::new()
+        .post(accept)
+        .header("cookie", format!("__Host-hennery_session={fresh}"))
+        .header("origin", ORIGIN)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK, "{}", accepted.text().await.unwrap());
+    let captured = rpc(bootstrap_token.clone(), capture_checklist.clone())
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(captured["result"]["isError"], false, "{captured}");
+    assert_eq!(captured["result"]["structuredContent"]["project"], "launch");
+    assert_ne!(rpc(neighbor, capture_checklist.clone()).await.status(), StatusCode::OK);
+    conn.execute(
+        "UPDATE work_runners SET enabled=0 WHERE owner_id=?1 AND hat_id=?2 AND project='launch'",
+        [h.state.store.owner_id(), &h.hat],
+    )
+    .unwrap();
+    assert_ne!(rpc(bootstrap_token, capture_checklist).await.status(), StatusCode::OK);
     let list = rpc(token.clone(), discover).await.json::<Value>().await.unwrap();
     assert!(
         list["result"]["tools"]
@@ -1366,6 +1459,24 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
         .update_ticket(&h.hat, source_id, "controller", &to_working)
         .unwrap();
     conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget) VALUES(?1,?2,1,'finisher','host','claude','/project','running',1)",[h.state.store.owner_id(),source_id]).unwrap();
+    let checkpoint = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"work_report","arguments":{
+        "request_key":"checkout-checkpoint","outcome":"checkpoint","note":"Saved isolated checkout and branch.",
+        "expected_version":working.version,"description":"Replacement scope","criteria":[{"text":"Replace criteria"}]
+    }}});
+    let recorded = rpc(finisher.clone(), checkpoint.clone())
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(recorded["result"]["isError"], false, "{recorded}");
+    let result = &recorded["result"]["structuredContent"];
+    assert_eq!(result["preserved_scope_fields"], json!(["description", "criteria"]));
+    assert_eq!(result["description"], working.description);
+    assert_eq!(result["criteria"], json!(working.criteria));
+    let replayed = rpc(finisher.clone(), checkpoint).await.json::<Value>().await.unwrap();
+    assert_eq!(&replayed["result"]["structuredContent"], result);
+    let working = h.state.store.get_ticket(&h.hat, source_id).unwrap();
+    assert_eq!(working.next_action, "Saved isolated checkout and branch.");
     let criteria=working.criteria.iter().map(|criterion|json!({"text":criterion.text,"evidence":"Verified the final report against both referenced documents."})).collect::<Vec<_>>();
     let done = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_report","arguments":{"request_key":"verified-result","outcome":"done","note":"Delivered the verified result","result":"Report summary: both references agree.","criteria":criteria,"expected_version":working.version}}});
     let closed = rpc(finisher.clone(), done.clone()).await.json::<Value>().await.unwrap();

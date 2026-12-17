@@ -55,6 +55,7 @@ import { useClient } from '../app-client'
 import { Composer, type ComposerHandle } from '../components/Composer'
 import { ANSWER_LABEL, answerAsMessage } from '../components/composerWords'
 import SessionFooter from '../components/SessionFooter'
+import WorkConfigProposals from '../components/WorkConfigProposals'
 import SessionHeader, { type HeaderInfo } from '../components/SessionHeader'
 import UnseenObserver from '../components/UnseenObserver'
 import FamilyPanel from '../components/FamilyPanel'
@@ -100,6 +101,7 @@ export const TAIL = 200
 
 interface Props {
   id: string
+  work?: boolean
   /** The list store's summary of the session, when it has one. */
   summary?: SessionSummary
   /** The list's first page is on its way: wait for it before fetching the
@@ -253,7 +255,7 @@ export default function SessionView(props: Props) {
   return <SelectedSession key={props.id} {...props} />
 }
 
-function SelectedSession({ id, summary, awaitSummary = false, tail = TAIL, timing, onRemoved }: Props) {
+function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL, timing, onRemoved }: Props) {
   const client = useClient()
   const scope = useSessionScope()
   const wide = useMediaQuery('(min-width: 1024px)')
@@ -589,6 +591,7 @@ function SelectedSession({ id, summary, awaitSummary = false, tail = TAIL, timin
           {startNotice}
         </p>
       )}
+      {work && info?.hat_id && <WorkConfigProposals key={info.hat_id} sessionId={id} hatId={info.hat_id} hatName={actualHat?.name ?? info.hat_id} />}
       {info?.lifecycle === 'parked' && sessionFooter}
       <Composer
         usageMeter={<UsageMeter context={usage.data?.context} away={hostAway || !!info?.presumed_parked || connectedOf(hostItems, info?.host_id) === false} onClick={openUsage} />}

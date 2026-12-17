@@ -3,7 +3,9 @@
 mod handoff;
 mod provider;
 mod reconcile;
-use reconcile::{apply, record_observation};
+#[cfg(test)]
+use reconcile::apply;
+use reconcile::record_observation;
 #[cfg(test)]
 mod reconcile_tests;
 
@@ -40,7 +42,12 @@ struct Rule {
     project: String,
     name: String,
     provider: String,
+    #[serde(default)]
     source: String,
+    #[serde(default)]
+    repositories: Vec<String>,
+    #[serde(default)]
+    observer_host_id: Option<String>,
     #[serde(default)]
     author: String,
     finish: String,
@@ -68,7 +75,15 @@ pub(crate) struct Intake {
     #[serde(default)]
     pub(crate) related_urls: Vec<String>,
 }
+#[derive(Clone, Deserialize, Serialize)]
+struct RepositoryCoverage {
+    through: Option<i64>,
+    issue: Option<String>,
+}
+type Coverage = std::collections::BTreeMap<String, RepositoryCoverage>;
+
 struct Saved {
+    repository_coverage: Coverage,
     id: String,
     hat: String,
     version: i64,
@@ -96,6 +111,7 @@ impl Saved {
             ("next_check_at", json!(self.next_check)),
             ("last_attempted_at", json!(self.last_attempted)),
             ("coverage_through", json!(self.coverage_through)),
+            ("repository_coverage", json!(self.repository_coverage)),
             (
                 "coverage_gap_since",
                 json!(
@@ -127,12 +143,17 @@ impl Saved {
 fn credential_id(hat: &str, id: &str) -> String {
     format!("{hat}/{id}")
 }
-const SELECT: &str = "SELECT id,hat_id,version,config,starts_at,credential,key_version,last_checked_at,issue,scan_epoch,next_check,coverage_through,last_attempted_at FROM native_work_rules r WHERE owner_id=?1 AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id=r.owner_id AND p.hat_id=r.hat_id)";
+const SELECT: &str = "SELECT id,hat_id,version,config,starts_at,credential,key_version,last_checked_at,issue,scan_epoch,next_check,coverage_through,last_attempted_at,repository_coverage FROM native_work_rules r WHERE owner_id=?1 AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id=r.owner_id AND p.hat_id=r.hat_id)";
 fn saved(row: &rusqlite::Row<'_>) -> rusqlite::Result<Saved> {
     let s: String = row.get(3)?;
-    let rule = serde_json::from_str(&s)
+    let mut rule: Rule = serde_json::from_str(&s)
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e)))?;
+    rule.normalize()
+        .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, e.into()))?;
+    let coverage: String = row.get(13)?;
     Ok(Saved {
+        repository_coverage: serde_json::from_str(&coverage)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, e.into()))?,
         id: row.get(0)?,
         hat: row.get(1)?,
         version: row.get(2)?,
@@ -166,6 +187,46 @@ fn https(raw: &str) -> Result<Url> {
     );
     Ok(u)
 }
+impl Rule {
+    fn normalize(&mut self) -> Result<()> {
+        if self.provider != "github" {
+            ensure!(
+                self.repositories.is_empty() && self.observer_host_id.is_none(),
+                "invalid_rule"
+            );
+            return Ok(());
+        }
+        if self.repositories.is_empty() {
+            self.repositories.push(self.source.clone());
+        }
+        ensure!(self.repositories.len() <= 32, "invalid_rule");
+        let mut seen = std::collections::BTreeSet::new();
+        for repository in &mut self.repositories {
+            *repository = repository.trim().to_ascii_lowercase();
+            ensure!(provider::repo(repository), "invalid_rule");
+        }
+        self.repositories.retain(|name| seen.insert(name.clone()));
+        self.source.clone_from(&self.repositories[0]);
+        Ok(())
+    }
+
+    fn same_origin(&self, other: &Self) -> bool {
+        self.provider == other.provider
+            && self.project == other.project
+            && (self.provider == "github" || self.source == other.source)
+    }
+}
+
+fn observer_access(conn: &rusqlite::Connection, owner: &str, hat: &str, host: Option<&str>) -> Result<()> {
+    if let Some(host) = host {
+        ensure!(conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hosts WHERE owner_id=?1 AND default_hat_id=?2 AND id=?3 AND revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2))",
+            params![owner, hat, host], |row| row.get::<_, bool>(0)
+        )?, "observer_host_unavailable");
+    }
+    Ok(())
+}
+
 fn check_rule(c: &Change, id: &str) -> Result<()> {
     let r = &c.rule;
     ensure!(
@@ -185,6 +246,10 @@ fn check_rule(c: &Change, id: &str) -> Result<()> {
         }
         _ => anyhow::bail!("invalid_rule"),
     }
+    ensure!(
+        r.observer_host_id.is_none() || c.token.as_deref().is_none_or(str::is_empty),
+        "invalid_rule"
+    );
     if let Some(t) = &c.token {
         ensure!(
             t.len() <= 4096 && t.bytes().all(|b| b.is_ascii_graphic()),
@@ -236,6 +301,16 @@ fn response(r: Result<Value>) -> Response {
             | "ticket_request_conflict"
             | "version_conflict"
             | "source_conflict" => error(StatusCode::CONFLICT, "conflict", "Reload the rule or linked ticket"),
+            "observer_host_unavailable" => error(
+                StatusCode::CONFLICT,
+                "observer_host_unavailable",
+                "Choose an active host whose default hat matches this project.",
+            ),
+            "tracked_repository" => error(
+                StatusCode::CONFLICT,
+                "tracked_repository",
+                "A removed repository still has tracked tickets. Keep it until those tickets finish.",
+            ),
             "observer_unavailable" => error(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "observer_unavailable",
@@ -256,6 +331,24 @@ fn rules(state: &AppState, hat: &str) -> Result<Vec<Saved>> {
     Ok(q.query_map(params![state.store.owner_id(), hat], saved)?
         .collect::<rusqlite::Result<_>>()?)
 }
+pub(crate) fn project_repositories_in(
+    tx: &Transaction<'_>,
+    store: &crate::store::Store,
+    hat: &str,
+    project: &str,
+) -> Result<Vec<String>> {
+    let mut stmt = tx.prepare(&format!("{SELECT} AND hat_id=?2 AND json_extract(config,'$.project')=?3 AND json_extract(config,'$.provider')='github' ORDER BY id"))?;
+    let mut repos = std::collections::BTreeSet::new();
+    for row in stmt.query_map(params![store.owner_id(), hat, project], saved)? {
+        for repository in row?.rule.repositories {
+            repos.insert(repository);
+            if repos.len() == 128 {
+                return Ok(repos.into_iter().collect());
+            }
+        }
+    }
+    Ok(repos.into_iter().collect())
+}
 async fn list(State(s): State<AppState>, Path(hat): Path<String>) -> Response {
     response(rules(&s, &hat).map(|r| json!({"rules":r.iter().map(Saved::view).collect::<Vec<_>>()})))
 }
@@ -266,17 +359,30 @@ async fn change(
 ) -> Response {
     response(save_rule(&s, &hat, &id, c))
 }
-fn save_rule(s: &AppState, hat: &str, id: &str, c: Change) -> Result<Value> {
+fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> {
+    c.rule.normalize()?;
     check_rule(&c, id)?;
     let rt = s
         .work_observer
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("observer_unavailable"))?;
-    let owner = s.store.owner_id();
-    let now = unix_now();
     let mut conn = s.store.conn();
     let tx = conn.transaction()?;
+    let result = save_rule_in(s.store.owner_id(), &tx, Some(rt), hat, id, c)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn save_rule_in(
+    owner: &str,
+    tx: &Transaction<'_>,
+    rt: Option<&Runtime>,
+    hat: &str,
+    id: &str,
+    c: Change,
+) -> Result<Value> {
+    let now = unix_now();
     ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM hats WHERE owner_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2))",params![owner,hat],|r|r.get::<_,bool>(0))?,"not_found");
+    observer_access(tx, owner, hat, c.rule.observer_host_id.as_deref())?;
     let old = tx
         .query_row(
             &format!("{SELECT} AND hat_id=?2 AND id=?3"),
@@ -289,31 +395,45 @@ fn save_rule(s: &AppState, hat: &str, id: &str, c: Change) -> Result<Value> {
         "version_conflict"
     );
     // A changed origin never inherits a bearer previously entrusted to another service.
-    let same = old.as_ref().is_some_and(|x| {
-        x.rule.provider == c.rule.provider && x.rule.source == c.rule.source && x.rule.project == c.rule.project
-    });
+    let same = old.as_ref().is_some_and(|x| x.rule.same_origin(&c.rule));
     if !same && old.is_some() {
         anyhow::bail!("source_conflict");
     }
-    let key_changed = c.token.is_some();
+    if let Some(old) = &old {
+        for removed in old
+            .rule
+            .repositories
+            .iter()
+            .filter(|repo| !c.rule.repositories.contains(repo))
+        {
+            let prefix = format!("https://github.com/{removed}/");
+            ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM native_work_observations o JOIN native_work_links l ON l.owner_id=o.owner_id AND l.hat_id=o.hat_id AND l.url=o.url JOIN work_tickets t ON t.owner_id=l.owner_id AND t.hat_id=l.hat_id AND t.id=l.ticket_id WHERE o.owner_id=?1 AND o.hat_id=?2 AND o.rule=?3 AND substr(o.url,1,length(?4))=?4 AND t.status NOT IN ('done','cancelled'))", params![owner,hat,id,prefix], |row| row.get::<_,bool>(0))?, "tracked_repository");
+        }
+    }
+    let key_changed = c.token.is_some() || c.rule.observer_host_id.is_some();
     let credential = match c.token {
         Some(t) if !t.is_empty() => Some(crypto::seal(
-            &rt.key,
+            &rt.context("observer_unavailable")?.key,
             &credential_id(hat, id),
             "native_work_rules.token",
             t.as_bytes(),
         )),
         Some(_) => None,
+        None if c.rule.observer_host_id.is_some() => None,
         None => old.as_ref().and_then(|row| row.credential.clone()),
     };
+    ensure!(
+        c.rule.provider != "github" || !c.rule.enabled || c.rule.observer_host_id.is_some() || credential.is_some(),
+        "invalid_rule"
+    );
     let version = c.expected_version + 1;
     let key = if key_changed {
-        credential.as_ref().map(|_| rt.key.version())
+        rt.filter(|_| credential.is_some()).map(|r| r.key.version())
     } else {
         old.as_ref().and_then(|r| r.key_version)
     };
     tx.execute("INSERT INTO native_work_rules(owner_id,hat_id,id,version,config,starts_at,credential,key_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-      ON CONFLICT(owner_id,hat_id,id) DO UPDATE SET version=excluded.version,config=excluded.config,credential=excluded.credential,key_version=excluded.key_version,starts_at=CASE WHEN json_extract(native_work_rules.config,'$.enabled')=0 AND json_extract(excluded.config,'$.enabled')=1 THEN excluded.starts_at ELSE native_work_rules.starts_at END,last_checked_at=NULL,last_attempted_at=NULL,coverage_through=NULL,issue=NULL,next_check=0 WHERE owner_id=?1 AND hat_id=?2",
+      ON CONFLICT(owner_id,hat_id,id) DO UPDATE SET version=excluded.version,config=excluded.config,credential=excluded.credential,key_version=excluded.key_version,starts_at=CASE WHEN json_extract(native_work_rules.config,'$.enabled')=0 AND json_extract(excluded.config,'$.enabled')=1 THEN excluded.starts_at ELSE native_work_rules.starts_at END,repository_coverage=json_object(),last_checked_at=NULL,last_attempted_at=NULL,coverage_through=NULL,issue=NULL,next_check=0 WHERE owner_id=?1 AND hat_id=?2",
       params![owner,hat,id,version,serde_json::to_string(&c.rule)?,now,credential,key])?;
     let result = tx
         .query_row(
@@ -322,7 +442,6 @@ fn save_rule(s: &AppState, hat: &str, id: &str, c: Change) -> Result<Value> {
             saved,
         )?
         .view();
-    tx.commit()?;
     Ok(result)
 }
 
@@ -436,12 +555,18 @@ async fn observe(s: &AppState, r: Saved) -> (String, String) {
             provider::scan(rt, &r, token.as_deref().map(Vec::as_slice), s),
         )
         .await??;
-        apply(&s.store, &r, &snapshot.items, snapshot.gap.as_deref())
+        reconcile::apply_coverage(
+            &s.store,
+            &r,
+            &snapshot.items,
+            snapshot.gap.as_deref(),
+            snapshot.repositories,
+        )
     }
     .await;
     if let Err(e) = result {
         let reason = provider::failure(&e);
-        if let Err(err)=s.store.conn().execute("UPDATE native_work_rules SET last_attempted_at=?5,next_check=?5+120,issue=?6 WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND scan_epoch=?7",params![s.store.owner_id(),r.hat,r.id,r.version,unix_now(),reason,r.scan_epoch]){tracing::warn!(%err,"could not record Work observation gap");}
+        if let Err(err)=s.store.conn().execute("UPDATE native_work_rules SET repository_coverage=json_object(),last_attempted_at=?5,next_check=?5+120,issue=?6 WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND scan_epoch=?7",params![s.store.owner_id(),r.hat,r.id,r.version,unix_now(),reason,r.scan_epoch]){tracing::warn!(%err,"could not record Work observation gap");}
     }
     (r.hat, r.id)
 }
@@ -519,11 +644,11 @@ pub(crate) async fn import(
     }) {
         let found = if let Some((repo, number, kind)) = &gh
             && r.rule.provider == "github"
-            && r.rule.source.eq_ignore_ascii_case(repo)
+            && r.rule.repositories.contains(repo)
         {
             let tok = r.token(rt)?;
             Some(
-                provider::github_object(rt, repo, *number, kind, tok.as_deref().map(Vec::as_slice))
+                provider::github_object(rt, s, Some(r), repo, *number, kind, tok.as_deref().map(Vec::as_slice))
                     .await
                     .map_err(|_| anyhow::anyhow!("source_unavailable"))?,
             )
@@ -570,6 +695,8 @@ pub(crate) async fn import(
         name: String::new(),
         provider: if gh.is_some() { "github" } else { "link" }.into(),
         source: String::new(),
+        repositories: vec![],
+        observer_host_id: None,
         author: String::new(),
         finish: "Confirm the requested result with the operator or current source evidence".into(),
         authority: "Observe and prepare work; external writes require explicit authority".into(),
@@ -579,7 +706,7 @@ pub(crate) async fn import(
     let mut item = match (item, gh) {
         (Some(item), _) => item,
         (None, Some((repo, number, kind))) => {
-            provider::github_object(rt, &repo, number, &kind, None)
+            provider::github_object(rt, s, None, &repo, number, &kind, None)
                 .await.map_err(|_| anyhow::anyhow!("source_unavailable"))?
         }
         (None, None) => Item {
@@ -605,6 +732,7 @@ pub(crate) async fn import(
         return Ok(t);
     }
     if let Some(r) = source_rule {
+        observer_access(&tx, s.store.owner_id(), hat, r.rule.observer_host_id.as_deref())?;
         ensure!(
             tx.query_row(
                 &format!("{SELECT} AND hat_id=?2 AND id=?3"),
@@ -635,6 +763,7 @@ pub(crate) async fn import(
         params![s.store.owner_id(), hat, req.request_key, signature, t.id],
     )?;
     if let Some(r) = source_rule {
+        observer_access(&tx, s.store.owner_id(), hat, r.rule.observer_host_id.as_deref())?;
         // A manual association must not move this rule's existing observation
         // to a secondary ticket. All attached cards read the same object facts.
         let prior: Option<String> = tx
@@ -741,9 +870,9 @@ pub(crate) fn ticket_links_in(tx: &Transaction<'_>, store: &crate::store::Store,
         (SELECT group_concat(DISTINCT detail) FROM (
             SELECT detail FROM native_work_observations o WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url
             UNION SELECT detail FROM native_work_intake_observations i WHERE i.owner_id=l.owner_id AND i.hat_id=l.hat_id AND i.url=l.url))
-        ,(SELECT group_concat(DISTINCT r.issue) FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url)
-        ,(SELECT min(r.last_checked_at) FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url)
-        ,(SELECT min(coalesce(r.coverage_through,r.starts_at)) FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url AND r.issue IS NOT NULL)
+        ,(SELECT group_concat(DISTINCT c.issue) FROM native_work_object_coverage c WHERE c.owner_id=l.owner_id AND c.hat_id=l.hat_id AND c.url=l.url)
+        ,(SELECT min(c.last_checked_at) FROM native_work_object_coverage c WHERE c.owner_id=l.owner_id AND c.hat_id=l.hat_id AND c.url=l.url)
+        ,(SELECT min(c.through) FROM native_work_object_coverage c WHERE c.owner_id=l.owner_id AND c.hat_id=l.hat_id AND c.url=l.url AND c.issue IS NOT NULL)
         FROM native_work_links l WHERE l.owner_id=?1 AND l.hat_id=?2 AND l.ticket_id=?3 ORDER BY l.url")?;
     let mut items=q.query_map(params![store.owner_id(),hat,id],|r|Ok(json!({"url":r.get::<_,String>(0)?,"external_owner":r.get::<_,Option<String>>(1)?,"observation":r.get::<_,Option<String>>(2)?.unwrap_or_default(),"issue":r.get::<_,Option<String>>(3)?,"last_checked_at":r.get::<_,Option<i64>>(4)?,"coverage_gap_since":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for source in &mut items {
@@ -773,15 +902,20 @@ struct Preview {
 async fn preview(State(s): State<AppState>, Path(hat): Path<String>, ApiJson(p): ApiJson<Preview>) -> Response {
     response(preview_rule(&s, &hat, p).await)
 }
-async fn preview_rule(s: &AppState, hat: &str, p: Preview) -> Result<Value> {
+async fn preview_rule(s: &AppState, hat: &str, mut p: Preview) -> Result<Value> {
+    p.change.rule.normalize()?;
+    observer_access(
+        &s.store.conn(),
+        s.store.owner_id(),
+        hat,
+        p.change.rule.observer_host_id.as_deref(),
+    )?;
     let id = p.id.unwrap_or_else(|| uuid::Uuid::now_v7().to_string());
     check_rule(&p.change, &id)?;
     let rt = s.work_observer.as_ref().context("observer_unavailable")?;
     let previous = rules(s, hat)?.into_iter().find(|r| r.id == id);
     ensure!(
-        previous.as_ref().is_none_or(|r| r.rule.source == p.change.rule.source
-            && r.rule.provider == p.change.rule.provider
-            && r.rule.project == p.change.rule.project),
+        previous.as_ref().is_none_or(|r| r.rule.same_origin(&p.change.rule)),
         "source_conflict"
     );
     ensure!(
@@ -789,6 +923,7 @@ async fn preview_rule(s: &AppState, hat: &str, p: Preview) -> Result<Value> {
         "version_conflict"
     );
     let r = Saved {
+        repository_coverage: Coverage::new(),
         id,
         hat: hat.into(),
         version: 0,
@@ -806,7 +941,12 @@ async fn preview_rule(s: &AppState, hat: &str, p: Preview) -> Result<Value> {
         last_attempted: None,
         issue: None,
     };
-    let previous_token = previous.as_ref().map(|x| x.token(rt)).transpose()?.flatten();
+    let previous_token = previous
+        .as_ref()
+        .filter(|_| r.rule.observer_host_id.is_none())
+        .map(|x| x.token(rt))
+        .transpose()?
+        .flatten();
     let token = p
         .change
         .token
@@ -833,8 +973,9 @@ async fn preview_rule(s: &AppState, hat: &str, p: Preview) -> Result<Value> {
             existing += 1;
         }
     }
+    observer_access(&tx, s.store.owner_id(), hat, r.rule.observer_host_id.as_deref())?;
     Ok(
-        json!({"matches":candidates.len(),"existing":existing,"examples":candidates.iter().take(5).map(|i|&i.title).collect::<Vec<_>>(),"issue":snapshot.gap}),
+        json!({"accessible_repositories":snapshot.repositories.values().filter(|c|c.issue.is_none()).count(),"matches":candidates.len(),"existing":existing,"examples":candidates.iter().take(5).map(|i|&i.title).collect::<Vec<_>>(),"issue":snapshot.gap}),
     )
 }
 
@@ -854,10 +995,88 @@ pub fn key_probe(store: &crate::store::Store) -> Result<Option<KeyProbe>> {
     Ok(store.conn().query_row("SELECT hat_id,id,key_version,credential FROM native_work_rules WHERE owner_id=?1 AND credential IS NOT NULL ORDER BY version DESC LIMIT 1",[store.owner_id()],|r|Ok(KeyProbe{row:credential_id(&r.get::<_,String>(0)?,&r.get::<_,String>(1)?),version:r.get(2)?,blob:r.get(3)?})).optional()?)
 }
 
+pub(crate) fn project_rule_configs_in(
+    tx: &Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    project: &str,
+) -> Result<Vec<Value>> {
+    let mut q = tx.prepare(&format!(
+        "{SELECT} AND hat_id=?2 AND json_extract(config,'$.project')=?3 ORDER BY id"
+    ))?;
+    q.query_map(params![owner, hat, project], saved)?
+        .map(|row| {
+            let row = row?;
+            let mut v = json!(row.rule);
+            if row.rule.provider == "feed" {
+                v.as_object_mut().unwrap().remove("source");
+            }
+            v["id"] = json!(row.id);
+            v["expected_version"] = json!(row.version);
+            v["has_token"] = json!(row.credential.is_some());
+            Ok(v)
+        })
+        .collect()
+}
+
+pub(crate) fn apply_config_rule_in(
+    tx: &Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    id: &str,
+    project: &str,
+    config: &Value,
+) -> Result<()> {
+    ensure!(
+        config.as_object().is_some_and(|o| o.keys().all(|k| matches!(
+            k.as_str(),
+            "project"
+                | "expected_version"
+                | "name"
+                | "provider"
+                | "source"
+                | "repositories"
+                | "observer_host_id"
+                | "author"
+                | "finish"
+                | "authority"
+                | "include_existing"
+                | "enabled"
+        ))),
+        "invalid"
+    );
+    let mut c: Change = serde_json::from_value(config.clone())?;
+    ensure!(c.rule.project == project, "invalid");
+    if c.rule.provider == "feed" {
+        if c.rule.source.is_empty() && c.expected_version > 0 {
+            c.rule.source=tx.query_row("SELECT json_extract(config,'$.source') FROM native_work_rules WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND json_extract(config,'$.project')=?5 AND json_extract(config,'$.provider')='feed'",params![owner,hat,id,c.expected_version,project],|row|row.get(0)).optional()?.context("conflict")?;
+        } else {
+            let url = https(&c.rule.source)?;
+            ensure!(url.query().is_none() && url.fragment().is_none(), "invalid");
+        }
+    }
+    c.rule.normalize()?;
+    check_rule(&c, id)?;
+    save_rule_in(owner, tx, None, hat, id, c)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use hennery_gateway::key::MasterKey;
+    #[test]
+    fn legacy_sources_and_repository_lists_share_canonical_identity() {
+        let mut rule: Rule = serde_json::from_value(json!({"name":"PRs","project":"p","provider":"github","source":"TEAM/One","finish":"Merge","authority":"Read","enabled":true,"include_existing":false})).unwrap();
+        rule.normalize().unwrap();
+        assert_eq!(rule.repositories, ["team/one"]);
+        rule.repositories.extend(["TEam/ONE".into(), "TEAM/Two".into()]);
+        rule.normalize().unwrap();
+        assert_eq!(rule.repositories, ["team/one", "team/two"]);
+        rule.repositories.push("../secrets".into());
+        assert!(rule.normalize().is_err());
+    }
+
     #[test]
     fn startup_verifies_a_work_credential_even_if_the_gateway_has_no_connections() {
         let s = crate::store::Store::open_in_memory().unwrap();
