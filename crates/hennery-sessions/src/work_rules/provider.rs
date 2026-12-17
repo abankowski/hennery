@@ -447,28 +447,26 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
                 token,
             };
             let repo_timeout = std::time::Duration::from_secs(220 / r.rule.repositories.len().div_ceil(4) as u64);
-            let scans = stream::iter(r.rule.repositories.iter().map(|repository| {
-                let client = &client;
-                async move {
-                    let result = tokio::time::timeout(repo_timeout, github(client, r, repository)).await;
-                    (repository, result)
-                }
-            }))
-            .buffered(4);
-            futures::pin_mut!(scans);
             let mut items = Vec::new();
             let mut gaps = Vec::new();
-            while let Some((repo, result)) = scans.next().await {
-                let gap = match result {
-                    Ok(Ok(snapshot)) => {
-                        items.extend(snapshot.items);
-                        snapshot.gap
+            for batch in r.rule.repositories.chunks(4) {
+                let mut scans = stream::FuturesOrdered::new();
+                for repository in batch {
+                    scans.push_back(tokio::time::timeout(repo_timeout, github(&client, r, repository)));
+                }
+                for repo in batch {
+                    let result = scans.next().await.expect("one scan for each repository");
+                    let gap = match result {
+                        Ok(Ok(snapshot)) => {
+                            items.extend(snapshot.items);
+                            snapshot.gap
+                        }
+                        Ok(Err(err)) => Some(failure(&err).into()),
+                        Err(_) => Some("Observation timed out.".into()),
+                    };
+                    if let Some(reason) = gap {
+                        gaps.push(format!("{repo}: {reason}"));
                     }
-                    Ok(Err(err)) => Some(failure(&err).into()),
-                    Err(_) => Some("Observation timed out.".into()),
-                };
-                if let Some(reason) = gap {
-                    gaps.push(format!("{repo}: {reason}"));
                 }
             }
             Ok(Snapshot {
