@@ -338,3 +338,37 @@ it('displays the prior answer before resuming the observed question with it', as
   expect(body).toMatchObject({ expected_version: ticket.version, previous_answer_version: 2, request_key: expect.any(String) })
   expect(body).not.toHaveProperty('answer')
 })
+
+it('renders agent Markdown safely while preserving raw evidence when edited', async () => {
+  const evidence = 'Checked **two builds**.\n\n- [Build log](https://example.com/build)\n- Path: `src/work_item.rs`\n\n<script>alert(1)</script>'
+  const blocked = { ...ticket, status: 'blocked', next_action: 'Which **build** should continue?\n\n1. Stable\n2. Preview', criteria: [{ text: 'Build verified', evidence }] }
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, blocked),
+    ['PATCH ' + base + '/tickets/ticket-1']: json(200, { ...blocked, version: 4 }),
+  })
+  expect(await screen.findByText('build', { selector: 'strong' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'Build log' })).toHaveAttribute('href', 'https://example.com/build')
+  expect(document.querySelector('.work-markdown script')).toBeNull()
+  expect(screen.getByText('<script>alert(1)</script>')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Edit evidence' }))
+  expect(screen.getByLabelText('Evidence')).toHaveValue(evidence)
+  await userEvent.click(screen.getByRole('button', { name: 'Save evidence' }))
+  expect(server.sent.find(r => r.method === 'PATCH')?.body).toMatchObject({ criteria: [{ text: 'Build verified', evidence }] })
+})
+
+it('formats recorded and older results, completion evidence and attempt checkpoints', async () => {
+  const done = { ...ticket, status: 'done', result: '**Current result**' }
+  const record = (version: number, result: string) => ({ version, result, at: 1, actor: 'worker', kind: 'text', availability: 'available', href: null, check: null, criteria: [{ text: 'Verified', evidence: '[Evidence log](https://example.com/log)' }] })
+  open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, done),
+    ['GET ' + base + '/tickets/ticket-1/results']: json(200, { results: [record(3, '**Current result**'), record(2, 'Legacy line one\nLegacy line two <status>')], next_before: null }),
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, { enabled: true, attempts: [{ generation: 1, checkpoint: 'Checked **build logs**', phase: 'done', started_at: 1, session_id: null }] }),
+  })
+  expect(await screen.findByText('Current result', { selector: 'strong' })).toBeVisible()
+  await userEvent.click(screen.getByText('Earlier records · 1'))
+  expect(screen.getByText(/^Legacy line one.*Legacy line two <status>$/)).toBeVisible()
+  await userEvent.click(screen.getAllByText('Completion evidence')[0])
+  expect(screen.getAllByRole('link', { name: 'Evidence log' })[0]).toHaveAttribute('href', 'https://example.com/log')
+  await userEvent.click(screen.getByText('Execution and attempts · 1'))
+  expect(screen.getAllByText('build logs', { selector: 'strong' })).toHaveLength(2)
+})

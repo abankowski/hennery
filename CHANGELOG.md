@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.16.2
+
+- Render Work agent questions, results, evidence and checkpoints with safe Markdown, readable spacing and mobile wrapping.
+- Guide Work agents to use concise paragraphs, lists, links and code without a fixed template.
+
 ## 0.16.1
 
 - Show progress while previewing edited Work rules and reduce GitHub request load during pull request discovery.

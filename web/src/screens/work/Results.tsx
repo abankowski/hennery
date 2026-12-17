@@ -1,3 +1,4 @@
+import WorkMarkdown from './WorkMarkdown'
 import { useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
 import { externalUrl, ticketsApi, when, type Criterion, type Ticket } from '../../api/work'
@@ -54,7 +55,7 @@ function ResultRecord({ entry }: { entry: Delivery }) {
       <p>
         <strong>{availability[entry.availability]}</strong> · Recorded {when(entry.at)}
       </p>
-      <p className="work-prose">{entry.result}</p>
+      <WorkMarkdown>{entry.result}</WorkMarkdown>
       {href && (
         <a href={href} rel="noreferrer">
           {entry.kind === 'artifact' ? 'Download revision' : 'Open external result'}
@@ -86,7 +87,7 @@ function ResultRecord({ entry }: { entry: Delivery }) {
         <details key={o.url}>
           <summary>Provider observation · {when(o.at)}</summary>
           <p>{o.url}</p>
-          <p className="work-prose">{o.detail}</p>
+          <WorkMarkdown>{o.detail}</WorkMarkdown>
           <p className="work-meta">The collector read this object. External browser access is unverified.</p>
           <p className="work-meta">{o.revision}</p>
         </details>
@@ -105,7 +106,7 @@ function ResultRecord({ entry }: { entry: Delivery }) {
           {entry.criteria.map((c, i) => (
             <li key={i}>
               <strong>{c.text}</strong>
-              <p>{c.evidence}</p>
+              {c.evidence && <WorkMarkdown>{c.evidence}</WorkMarkdown>}
             </li>
           ))}
         </ul>
@@ -174,7 +175,7 @@ export function ResultPanel({
         <ResultRecord entry={latest} />
       ) : page.data ? (
         <>
-          <p className="work-prose">{ticket.result}</p>
+          <WorkMarkdown>{ticket.result}</WorkMarkdown>
           <p className="work-meta">Availability unverified.</p>
         </>
       ) : (

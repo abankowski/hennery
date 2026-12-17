@@ -1,3 +1,4 @@
+import WorkMarkdown from './WorkMarkdown'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
 import {
@@ -307,7 +308,7 @@ function Criteria({
           {entries.map((c, i) => (
             <li key={i}>
               <strong>{c.text}</strong>
-              {c.evidence && <p className="work-prose">{c.evidence}</p>}
+              {c.evidence && <WorkMarkdown>{c.evidence}</WorkMarkdown>}
               {editing?.index === i ? (
                 <form
                   onSubmit={async (e) => {
@@ -510,7 +511,7 @@ export function TicketDetail({
       {t.status === 'blocked' && execution.data?.runtime_question && (
         <section className="work-panel work-question">
           <h3>Your decision</h3>
-          <p>{question}</p>
+          <WorkMarkdown>{question}</WorkMarkdown>
           <Link to={'/sessions/' + encodeURIComponent(execution.data.runtime_question.session_id)}>
             Answer in session
           </Link>
@@ -536,7 +537,7 @@ export function TicketDetail({
           }}
         >
           <h3>Your decision</h3>
-          <p className="work-prose">{question}</p>
+          <WorkMarkdown>{question}</WorkMarkdown>
           {uncertain && (
             <Select
               label="Verified external outcome"
@@ -608,7 +609,7 @@ export function TicketDetail({
       {t.next_action && !question && (
         <section className="work-next">
           <h3>Next move</h3>
-          <p className="work-prose">{t.next_action}</p>
+          <WorkMarkdown>{t.next_action}</WorkMarkdown>
           {current?.next_check && <p>Next check {when(current.next_check)}</p>}
         </section>
       )}
@@ -621,7 +622,7 @@ export function TicketDetail({
       {current?.checkpoint && (
         <details className="work-panel">
           <summary>Last checkpoint</summary>
-          <p className="work-prose">{current.checkpoint}</p>
+          <WorkMarkdown>{current.checkpoint}</WorkMarkdown>
         </details>
       )}
       {execution.data?.enabled === false && ['queued', 'working', 'waiting'].includes(t.status) && (
@@ -975,7 +976,7 @@ export function TicketDetail({
               <p>
                 {when(a.started_at)} · <AttemptSession sessionId={a.session_id} />
               </p>
-              {a.checkpoint && <p className="work-prose">{a.checkpoint}</p>}
+              {a.checkpoint && <WorkMarkdown>{a.checkpoint}</WorkMarkdown>}
             </li>
           ))}
         </ol>
