@@ -304,6 +304,9 @@ pub(super) fn decide_in_batch(
                 "source_hat"
             );
             apply(tx, store, &hat, id, &project, &kind, target.as_deref(), &config)?;
+            if kind == "runner" && config["enabled"] == true {
+                super::tools::grant_proposer_capture_in(tx, owner, &hat, session, &project)?;
+            }
         }
         ensure!(tx.execute("UPDATE work_config_proposals SET status=?4 WHERE owner_id=?1 AND session_id=?2 AND id=?3 AND status='pending'",params![owner,session,id,status])?==1,"conflict");
     }
