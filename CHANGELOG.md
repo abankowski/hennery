@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.15.0
+
+- Track work across sessions with project tickets, acceptance criteria, subtasks, labels, milestones and a board for each hat.
+- Resume parked work, surface operator questions and react to pull request or HTTPS feed updates through project rules.
+
 - Expose negotiated `acp_protocol` and `acp_fallback` in external MCP session list/get metadata.
 
 ## 0.14.1
