@@ -453,10 +453,7 @@ async fn handle(
         "ping" if no_params => json!({}),
         "tools/list" if no_params => {
             if work {
-                let mut tools = Vec::new();
-                if has_runner {
-                    tools.extend(crate::work_runner::discovery());
-                }
+                let mut tools = crate::work_runner::discovery(has_runner);
                 if has_config {
                     tools.extend(crate::work_runner::config::discovery());
                 }

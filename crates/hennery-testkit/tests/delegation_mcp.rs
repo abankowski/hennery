@@ -1194,16 +1194,19 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
             .unwrap()
             .servers
     };
-    let other = attach("unrelated", "/unrelated");
-    let bootstrap_token = other
-        .into_iter()
-        .find_map(|s| match s {
-            McpServer::Http { name, headers, .. } if name == "hennery_work" => {
-                Some(headers[0].value.strip_prefix("Bearer ").unwrap().to_owned())
-            }
-            _ => None,
-        })
-        .expect("ordinary sessions can configure a hat outside runner directories");
+    let bootstrap = |id| {
+        attach(id, "/unrelated")
+            .into_iter()
+            .find_map(|s| match s {
+                McpServer::Http { name, headers, .. } if name == "hennery_work" => {
+                    Some(headers[0].value.strip_prefix("Bearer ").unwrap().to_owned())
+                }
+                _ => None,
+            })
+            .expect("ordinary sessions can configure a hat outside runner directories")
+    };
+    let bootstrap_token = bootstrap("unrelated");
+    let neighbor = bootstrap("neighbor");
     let servers = attach("intake", "/project");
     let (url, token) = servers
         .into_iter()
@@ -1239,7 +1242,7 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
         names.sort_unstable();
-        assert_eq!(names, ["work_config_propose", "work_config_read"]);
+        assert_eq!(names, ["work_capture", "work_config_propose", "work_config_read"]);
     }
     h.state
         .store
@@ -1255,8 +1258,68 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
     assert_eq!(settings["result"]["isError"], false, "{settings}");
     assert_eq!(settings["result"]["structuredContent"]["hat_id"], h.hat);
     assert_eq!(settings["result"]["structuredContent"]["runner"], Value::Null);
-    let unavailable = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_capture","arguments":{"request_key":"unavailable","title":"Out of scope"}}});
-    assert_ne!(rpc(bootstrap_token, unavailable).await.status(), StatusCode::OK);
+    assert!(
+        h.state
+            .store
+            .open_turn(
+                "unrelated",
+                "setup-turn",
+                &[json!({"type":"text","text":"Enable a runner here and capture my launch checklist."})]
+            )
+            .unwrap()
+    );
+    let capture_checklist = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_capture","arguments":{"request_key":"setup-checklist","title":"Launch checklist"}}});
+    let propose = json!({"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"work_config_propose","arguments":{"request_key":"enable-runner","project":"launch","kind":"runner","config":{"host_id":"host","agent":"claude","cwd":"/unrelated","enabled":true,"concurrency":1,"revision":0}}}});
+    let proposed = rpc(bootstrap_token.clone(), propose)
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(proposed["result"]["isError"], false, "{proposed}");
+    assert_ne!(
+        rpc(bootstrap_token.clone(), capture_checklist.clone()).await.status(),
+        StatusCode::OK
+    );
+    let id = proposed["result"]["structuredContent"]["id"].as_str().unwrap();
+    let password = h
+        .state
+        .operator
+        .verify_password("correct horse battery")
+        .unwrap()
+        .unwrap();
+    let fresh = h
+        .state
+        .operator
+        .open_session("test", &password, unix_now())
+        .unwrap()
+        .unwrap();
+    let accept = h.url.replace(
+        "/mcp/builtin/hennery",
+        &format!("/api/sessions/unrelated/work-config-proposals/{id}/accept"),
+    );
+    let accepted = Client::new()
+        .post(accept)
+        .header("cookie", format!("__Host-hennery_session={fresh}"))
+        .header("origin", ORIGIN)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(accepted.status(), StatusCode::OK, "{}", accepted.text().await.unwrap());
+    let captured = rpc(bootstrap_token.clone(), capture_checklist.clone())
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(captured["result"]["isError"], false, "{captured}");
+    assert_eq!(captured["result"]["structuredContent"]["project"], "launch");
+    assert_ne!(rpc(neighbor, capture_checklist.clone()).await.status(), StatusCode::OK);
+    conn.execute(
+        "UPDATE work_runners SET enabled=0 WHERE owner_id=?1 AND hat_id=?2 AND project='launch'",
+        [h.state.store.owner_id(), &h.hat],
+    )
+    .unwrap();
+    assert_ne!(rpc(bootstrap_token, capture_checklist).await.status(), StatusCode::OK);
     let list = rpc(token.clone(), discover).await.json::<Value>().await.unwrap();
     assert!(
         list["result"]["tools"]

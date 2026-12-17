@@ -33,16 +33,50 @@ pub(crate) fn context(store: &Store, identity: &SessionIdentity, write: bool) ->
     Ok(access(&tx, store, identity, write)?.0)
 }
 
+/// Activate the accepted runner for its proposing chat, whose MCP client has
+/// already discovered capture. A fresh request still checks the live runner.
+pub(super) fn grant_proposer_capture_in(
+    tx: &Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    session: &str,
+    project: &str,
+) -> Result<()> {
+    tx.execute(
+        "INSERT INTO work_session_grants(owner_id,hat_id,project,session_id)
+         SELECT r.owner_id,r.hat_id,r.project,s.id FROM work_runners r
+         JOIN sessions s ON s.owner_id=r.owner_id AND s.hat_id=r.hat_id
+             AND s.host_id=r.host_id AND s.agent=r.agent AND s.cwd=r.cwd
+         JOIN work_config_session_grants g ON g.owner_id=s.owner_id AND g.session_id=s.id
+         WHERE r.owner_id=?1 AND r.hat_id=?2 AND s.id=?3 AND r.project=?4 AND r.enabled=1
+           AND s.delegated_child=0 AND s.lifecycle='active' AND s.close_requested=0 AND s.presumed_parked=0
+           AND NOT EXISTS(SELECT 1 FROM work_attempts a WHERE a.owner_id=s.owner_id AND a.session_id=s.id)
+         ON CONFLICT(session_id) DO UPDATE SET hat_id=excluded.hat_id,project=excluded.project
+         WHERE work_session_grants.owner_id=excluded.owner_id",
+        params![owner, hat, session, project],
+    )?;
+    Ok(())
+}
+
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
-pub(crate) fn discovery() -> Vec<Value> {
+pub(crate) fn discovery(runner_access: bool) -> Vec<Value> {
     let key = json!({"type":"string","minLength":1,"maxLength":160});
     let string = json!({"type":"string"});
     let ver = json!({"type":"integer","minimum":1});
     let criterion = json!({"type":"object","properties":{"text":string,"evidence":{"type":["string","null"]}},"required":["text"],"additionalProperties":false});
     let criteria = json!({"type":"array","items":criterion});
     let steps = json!({"type":"array","items":{"type":"object","properties":{"text":string,"done":{"type":"boolean"}},"required":["text"],"additionalProperties":false}});
+    let capture = tool(
+        "work_capture",
+        "Requires a matching enabled project runner. Capture an operator's new ticket from a normal project session, or add a child of your own active assignment. A broader proposal waits for the operator. When the operator includes a ticket URL, pass source_url for source identity, criteria and authority. The saved original request comes from their actual turn. Supply a stable request_key.",
+        json!({"request_key":key,"title":string,"description":string,"criteria":criteria,"steps":steps,"proposal":{"type":"boolean"},"source_url":string,"related_urls":{"type":"array","maxItems":16,"items":string}}),
+        &["request_key", "title"],
+    );
+    if !runner_access {
+        return vec![capture];
+    }
     vec![
         tool(
             "work_current",
@@ -50,12 +84,7 @@ pub(crate) fn discovery() -> Vec<Value> {
             json!({}),
             &[],
         ),
-        tool(
-            "work_capture",
-            "Capture an operator's new ticket from a normal project session, or add a child of your own active assignment. A broader proposal waits for the operator. When the operator includes a ticket URL, pass source_url for source identity, criteria and authority. The saved original request comes from their actual turn. Supply a stable request_key.",
-            json!({"request_key":key,"title":string,"description":string,"criteria":criteria,"steps":steps,"proposal":{"type":"boolean"},"source_url":string,"related_urls":{"type":"array","maxItems":16,"items":string}}),
-            &["request_key", "title"],
-        ),
+        capture,
         tool(
             "work_link_source",
             "Register an existing external object as belonging to this assignment; this does not change remote authority.",
