@@ -278,6 +278,7 @@ function RuleEditor({
     matches: number
     existing: number
     examples: string[]
+    accessible_repositories?: number
     issue: string | null
   } | null>(null)
   const signature = JSON.stringify(fields())
@@ -297,7 +298,7 @@ function RuleEditor({
   async function save(e: FormEvent) {
     e.preventDefault()
     if (needsPreview && !freshPreview) {
-      const result = await action.send<{ matches: number; existing: number; examples: string[]; issue: string | null }>(
+      const result = await action.send<{ matches: number; existing: number; examples: string[]; accessible_repositories?: number; issue: string | null }>(
         'POST',
         workApi(hat) + '/work-rules/preview',
         { id, ...fields() },
@@ -391,6 +392,9 @@ function RuleEditor({
           <p>
             {freshPreview.matches} matching objects · {freshPreview.existing} already tracked
           </p>
+          {provider === 'github' && freshPreview.accessible_repositories !== undefined && (
+            <p>{freshPreview.accessible_repositories} of {repositories.length} repositories checked</p>
+          )}
           {freshPreview.examples.length > 0 && (
             <ul>
               {freshPreview.examples.map((s) => (
@@ -411,7 +415,7 @@ function RuleEditor({
         <Button
           type="submit"
           variant="primary"
-          disabled={!project.trim() || action.busy || Boolean(needsPreview && freshPreview?.issue)}
+          disabled={!project.trim() || action.busy || Boolean(needsPreview && freshPreview?.issue && !(provider === 'github' && freshPreview.accessible_repositories))}
         >
           {needsPreview ? (freshPreview ? 'Confirm and enable' : 'Preview first review') : 'Save rule'}
         </Button>
