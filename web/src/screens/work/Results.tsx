@@ -1,4 +1,5 @@
 import WorkMarkdown from './WorkMarkdown'
+import { SourceLink, SourceObservation } from './WorkSource'
 import { useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
 import { externalUrl, ticketsApi, when, type Criterion, type Ticket } from '../../api/work'
@@ -86,8 +87,8 @@ function ResultRecord({ entry }: { entry: Delivery }) {
       {entry.observations?.map((o) => (
         <details key={o.url}>
           <summary>Provider observation · {when(o.at)}</summary>
-          <p>{o.url}</p>
-          <WorkMarkdown>{o.detail}</WorkMarkdown>
+          <p><SourceLink url={o.url} /></p>
+          <SourceObservation url={o.url} text={o.detail} />
           <p className="work-meta">The collector read this object. External browser access is unverified.</p>
           <p className="work-meta">{o.revision}</p>
         </details>
@@ -95,17 +96,17 @@ function ResultRecord({ entry }: { entry: Delivery }) {
       {entry.kind === 'artifact' && <p className="work-meta">Retained with the publishing session.</p>}
       {entry.kind === 'text' && <p className="work-meta">Stored on this ticket.</p>}
       {entry.check && (
-        <p>
-          {entry.check.note}
-          {entry.check.expires_at ? ' · Expires ' + when(entry.check.expires_at) : ''}
-        </p>
+        <>
+          <WorkMarkdown>{entry.check.note}</WorkMarkdown>
+          {entry.check.expires_at != null && <p className="work-meta">Expires {when(entry.check.expires_at)}</p>}
+        </>
       )}
       <details>
         <summary>Completion evidence</summary>
         <ul className="work-plain">
           {entry.criteria.map((c, i) => (
             <li key={i}>
-              <strong>{c.text}</strong>
+              <WorkMarkdown>{c.text}</WorkMarkdown>
               {c.evidence && <WorkMarkdown>{c.evidence}</WorkMarkdown>}
             </li>
           ))}

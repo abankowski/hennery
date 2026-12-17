@@ -40,6 +40,29 @@ export function htmlAsText() {
   return visit
 }
 
+// PR descriptions can include generator markers. Omit only comment nodes;
+// fenced code and inline code examples keep their literal contents.
+function workMarkup() {
+  const visit = (node: MdNode) => {
+    if (node.type === 'blockquote') {
+      const first = node.children?.[0]
+      const text = first?.children?.[0]
+      const alert = text?.type === 'text' && /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\](?=\n|$)/.exec(text.value ?? '')
+      if (first?.type === 'paragraph' && first.children && text && alert) {
+        const name = alert[1][0] + alert[1].slice(1).toLowerCase()
+        text.value = text.value?.slice(alert[0].length)
+        first.children.unshift({ type: 'strong', children: [{ type: 'text', value: name }] })
+      }
+    }
+    if (node.type === 'html' && /^<!--(?:(?!-->)[\s\S])*-->$/.test(node.value?.trim() ?? '')) {
+      node.type = 'text'
+      node.value = ''
+    }
+    node.children?.forEach(visit)
+  }
+  return visit
+}
+
 // rehype-highlight registers its languages each time it is set up, and
 // react-markdown sets its plugins up for every message it renders. Set up
 // once, its transformer is shared by every message instead.
@@ -83,10 +106,16 @@ const components: Components = {
   table: ({ node: _node, ...props }: ComponentProps<'table'> & { node?: unknown }) => <div className="md-table-scroll"><table {...props} /></div>,
 }
 
-export default function Markdown({ children }: { children: string }) {
+export default function Markdown({ children, inline = false, work = false }: {
+  children: string
+  inline?: boolean
+  work?: boolean
+}) {
   return (
     <ReactMarkdown
-      remarkPlugins={[remarkGfm, remarkBreaks, htmlAsText]}
+      remarkPlugins={work ? [remarkGfm, workMarkup, remarkBreaks, htmlAsText] : [remarkGfm, remarkBreaks, htmlAsText]}
+      allowedElements={inline ? ['a', 'strong', 'em', 'del', 'code', 'br', 'img'] : undefined}
+      unwrapDisallowed={inline}
       rehypePlugins={[[rehypeSanitize, schema], sharedHighlight]}
       components={components}
     >

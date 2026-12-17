@@ -372,3 +372,33 @@ it('formats recorded and older results, completion evidence and attempt checkpoi
   await userEvent.click(screen.getByText('Execution and attempts · 1'))
   expect(screen.getAllByText('build logs', { selector: 'strong' })).toHaveLength(2)
 })
+
+it('renders an imported description and linked pull request, including stored observations', async () => {
+  const sha = '0123456789abcdef0123456789abcdef01234567'
+  const pull = 'https://github.com/example/widgets/pull/42'
+  const issue = 'https://example.atlassian.net/browse/UX-42'
+  const description = [
+    '## Summary', '', 'Check [UX-42] and inspect `widget.ts`.', '',
+    '- [x] Validation complete', '', '[UX-42]: ' + issue, '', '<!-- generator marker -->', '', '> [!NOTE]', '> Review the result.',
+  ].join('\n')
+  open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, { ...ticket, description, original_request: 'Read [the brief](' + issue + ')' }),
+    ['GET ' + base + '/tickets/ticket-1/sources']: json(200, { sources: [
+      { url: pull, observation: 'State: OPEN. Merge: UNKNOWN. Review: CHANGES_REQUESTED. Checks: SUCCESS. Head: ' + sha + '. Unresolved review threads: 9.' },
+      { url: 'https://example.org/report', observation: 'See [logs](https://example.org/logs).' },
+    ] }),
+  })
+  expect(await screen.findByRole('heading', { name: 'Summary' })).toBeVisible()
+  expect(screen.getByRole('link', { name: 'UX-42' })).toHaveAttribute('href', issue)
+  expect(screen.getByText('widget.ts').tagName).toBe('CODE')
+  expect(screen.getByRole('checkbox', { checked: true })).toBeDisabled()
+  expect(screen.queryByText(/generator marker/)).toBeNull()
+  expect(screen.getByText('Note').tagName).toBe('STRONG')
+  expect(screen.getByRole('link', { name: 'example/widgets#42' })).toHaveAttribute('href', pull)
+  expect(screen.getByText('Changes requested').tagName).toBe('DD')
+  expect(screen.getByText('Unresolved review threads').nextElementSibling).toHaveTextContent('9')
+  expect(screen.getByRole('link', { name: sha.slice(0, 8) })).toHaveAttribute('href', 'https://github.com/example/widgets/commit/' + sha)
+  expect(screen.getByRole('link', { name: 'logs' })).toHaveAttribute('href', 'https://example.org/logs')
+  await userEvent.click(screen.getByText('Scope and authority'))
+  expect(screen.getByRole('link', { name: 'the brief' })).toHaveAttribute('href', issue)
+})

@@ -5,6 +5,7 @@
 ## 0.16.2
 
 - Render Work agent questions, results, evidence and checkpoints with safe Markdown, readable spacing and mobile wrapping.
+- Format imported descriptions and rule instructions, and show linked pull request review, checks, threads and commit separately.
 - Guide Work agents to use concise paragraphs, lists, links and code without a fixed template.
 
 ## 0.16.1

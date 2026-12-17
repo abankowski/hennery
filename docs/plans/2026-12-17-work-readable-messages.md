@@ -22,3 +22,11 @@ Validation covers safe rendering, original evidence in editor/save requests,
 recorded and older results, attempt checkpoints, and browser layout at 390 and
 1440 pixels before and after evidence editing. The browser test can use an
 isolated collector or HENNERY_WEB_TEST_ORIGIN for the same UI served by Vite.
+
+Apply the same rendering to imported descriptions, request and authority text,
+criteria, checklist labels, previous answers, history and rule instructions.
+PR descriptions can use reference links and GFM checklists. Generator comments
+stay in the editable source and are omitted from the rendered Work view.
+Linked pull requests show the repository and number, with separate review, CI
+and merge facts and a link to the observed commit. Unknown observation formats
+keep their original text. Board summaries can link outside the ticket row link.

@@ -5,6 +5,7 @@ import { useSessionScope } from '../../components/SessionScope'
 import { Button, Input, Select, Textarea } from '../../components/ui'
 import { useResource, type Resource } from '../../hooks/useResource'
 import { useWorkMutation } from './useWorkMutation'
+import WorkMarkdown from './WorkMarkdown'
 
 export function TakeOver({
   rules,
@@ -79,9 +80,9 @@ export function TakeOver({
       {selectedRule && (
         <dl className="work-facts">
           <dt>Finish</dt>
-          <dd>{selectedRule.finish}</dd>
+          <dd><WorkMarkdown>{selectedRule.finish}</WorkMarkdown></dd>
           <dt>Permitted actions</dt>
-          <dd>{selectedRule.authority}</dd>
+          <dd><WorkMarkdown>{selectedRule.authority}</WorkMarkdown></dd>
         </dl>
       )}
       {!ticketId && (
@@ -198,9 +199,9 @@ export function ProjectRules({
             </p>
             <dl className="work-facts">
               <dt>Finish</dt>
-              <dd>{rule.finish}</dd>
+              <dd><WorkMarkdown>{rule.finish}</WorkMarkdown></dd>
               <dt>Authority</dt>
-              <dd>{rule.authority}</dd>
+              <dd><WorkMarkdown>{rule.authority}</WorkMarkdown></dd>
             </dl>
             <Button
               small
