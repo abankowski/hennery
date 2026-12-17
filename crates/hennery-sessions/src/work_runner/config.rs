@@ -73,10 +73,7 @@ pub(crate) fn execute(store: &Store, identity: &SessionIdentity, name: &str, arg
         "work_config_read" => {
             let read: Read = serde_json::from_value(args)?;
             let project = read.project.as_deref().unwrap_or("default");
-            let mut q=tx.prepare("SELECT project FROM work_runners WHERE owner_id=?1 AND hat_id=?2 UNION SELECT project FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 UNION SELECT json_extract(config,'$.project') FROM native_work_rules WHERE owner_id=?1 AND hat_id=?2 ORDER BY 1")?;
-            let projects = q
-                .query_map(params![store.owner_id(), c.hat_id()], |r| r.get::<_, String>(0))?
-                .collect::<rusqlite::Result<Vec<_>>>()?;
+            let projects = super::projects_in(&tx, store.owner_id(), c.hat_id())?;
             let mut q=tx.prepare("SELECT id,name FROM hosts WHERE owner_id=?1 AND default_hat_id=?2 AND revoked_at IS NULL ORDER BY name,id")?;
             let hosts = q
                 .query_map(params![store.owner_id(), c.hat_id()], |r| {

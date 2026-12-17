@@ -40,6 +40,7 @@ function open(view: string, routes: Record<string, Answer | Answer[]> = {}) {
     'GET /api/hosts': json(200, [host()]),
     ['GET ' + base + '/tickets?limit=100']: json(200, { tickets: [ticket], next_cursor: null }),
     ['GET ' + base + '/work-rules']: json(200, { rules: [] }),
+    ['GET ' + base + '/work/projects']: json(200, { projects: [] }),
     ['GET ' + base + '/tickets/ticket-1']: json(200, ticket),
     ['GET ' + base + '/tickets/ticket-1/sources']: json(200, { sources: [] }),
     ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, { enabled: true, attempts: [], question: null }),
@@ -414,4 +415,60 @@ it('renders an imported description and linked pull request, including stored ob
   expect(screen.getByRole('link', { name: 'logs' })).toHaveAttribute('href', 'https://example.org/logs')
   await userEvent.click(screen.getByText('Scope and authority'))
   expect(screen.getByRole('link', { name: 'the brief' })).toHaveAttribute('href', issue)
+})
+
+it('discovers runner-only projects and preserves the selected settings when saving', async () => {
+  const runner = { revision: 5, enabled: true, concurrency: 8, host_id: 'host-1', cwd: '/scratch/project', agent: 'claude' }
+  const server = open('view=rules', {
+    ['GET ' + base + '/work/projects']: json(200, { projects: ['open-mercato'] }),
+    ['GET ' + base + '/work/runner?project=open-mercato']: json(200, runner),
+    ['PUT ' + base + '/work/runner?project=open-mercato']: json(200, { ...runner, revision: 6 }),
+  })
+  const project = await screen.findByRole('combobox', { name: 'Project' })
+  await screen.findByRole('option', { name: 'open-mercato' })
+  await userEvent.selectOptions(project, 'open-mercato')
+  expect(new URLSearchParams(location.search).get('project')).toBe('open-mercato')
+  await userEvent.click(await screen.findByText('Execution settings · enabled'))
+  expect(await screen.findByLabelText('Concurrent attempts')).toHaveValue(8)
+  expect(screen.getByLabelText('Working directory')).toHaveValue('/scratch/project')
+  expect(server.sent.filter(r => r.method !== 'GET')).toHaveLength(0)
+  await userEvent.click(screen.getByRole('button', { name: 'Save execution settings' }))
+  expect(server.sent.find(r => r.method === 'PUT')).toMatchObject({
+    path: base + '/work/runner?project=open-mercato',
+    body: expect.objectContaining({ revision: 5, concurrency: 8, enabled: true, cwd: '/scratch/project' }),
+  })
+})
+
+it('keeps URL project scope and supports explicit entry of a new project', async () => {
+  const server = open('view=rules&project=url-project', {
+    ['GET ' + base + '/work/runner?project=url-project']: json(200, null),
+    ['GET ' + base + '/work/runner?project=new-project']: json(200, null),
+  })
+  expect(await screen.findByRole('combobox', { name: 'Project' })).toHaveValue('url-project')
+  await userEvent.click(screen.getByRole('button', { name: 'Enter a new project' }))
+  await userEvent.type(screen.getByLabelText('New project name'), 'new-project')
+  await userEvent.click(screen.getByRole('button', { name: 'Use project' }))
+  expect(await screen.findByRole('combobox', { name: 'Project' })).toHaveValue('new-project')
+  expect(new URLSearchParams(location.search).get('project')).toBe('new-project')
+  expect(server.sent.filter(r => r.method !== 'GET')).toHaveLength(0)
+})
+
+it('reloads project inventory for the selected hat with a default fallback', async () => {
+  const other = '/api/hats/hat-other'
+  open('view=rules&project=first-only', {
+    'GET /api/hats': json(200, [hat(), hat({ id: 'hat-other', name: 'Other' })]),
+    ['GET ' + base + '/work/projects']: json(200, { projects: ['first-only'] }),
+    ['GET ' + base + '/work/runner?project=first-only']: json(200, null),
+    ['GET ' + other + '/tickets?limit=100']: json(200, { tickets: [], next_cursor: null }),
+    ['GET ' + other + '/work-rules']: json(200, { rules: [] }),
+    ['GET ' + other + '/work/projects']: json(200, { projects: ['other-only'] }),
+    ['GET ' + other + '/work/runner?project=default']: json(200, null),
+    ['GET ' + other + '/ticket-categories?project=default']: json(200, { labels: [], milestones: [] }),
+  })
+  await screen.findByRole('option', { name: 'first-only' })
+  await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Hat' }), 'hat-other')
+  await userEvent.click(await screen.findByRole('link', { name: 'Project rules' }))
+  expect(await screen.findByRole('combobox', { name: 'Project' })).toHaveValue('default')
+  expect(await screen.findByRole('option', { name: 'other-only' })).toBeVisible()
+  expect(screen.queryByRole('option', { name: 'first-only' })).toBeNull()
 })
