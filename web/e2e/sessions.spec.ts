@@ -203,6 +203,13 @@ for (const width of [1280, 390]) {
       await page.evaluate(() => window.scrollTo(0, 100000))
       await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
       expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
+      // The document can stay fixed while the outer page scrolls the entire
+      // session away. Only the transcript should consume wheel/touch scroll.
+      await expect(page.locator('.main')).toHaveCSS('overflow-y', 'hidden')
+      const composerBox = await page.locator('.composer').boundingBox()
+      await page.mouse.move(composerBox!.x + 4, composerBox!.y + 4)
+      await page.mouse.wheel(0, 100000)
+      await expect.poll(() => page.locator('.main').evaluate(el => el.scrollTop)).toBe(0)
       await expect(textarea).toBeInViewport()
     })
 
