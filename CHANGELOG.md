@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.16.3
+
+- Keep the session header and composer in place when scrolling a conversation on mobile.
+
 ## 0.16.2
 
 - List runner-only projects in Work settings and allow operators to select an existing project or create a new one.
