@@ -366,12 +366,23 @@ fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> 
         .work_observer
         .as_ref()
         .ok_or_else(|| anyhow::anyhow!("observer_unavailable"))?;
-    let owner = s.store.owner_id();
-    let now = unix_now();
     let mut conn = s.store.conn();
     let tx = conn.transaction()?;
+    let result = save_rule_in(s.store.owner_id(), &tx, Some(rt), hat, id, c)?;
+    tx.commit()?;
+    Ok(result)
+}
+fn save_rule_in(
+    owner: &str,
+    tx: &Transaction<'_>,
+    rt: Option<&Runtime>,
+    hat: &str,
+    id: &str,
+    c: Change,
+) -> Result<Value> {
+    let now = unix_now();
     ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM hats WHERE owner_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2))",params![owner,hat],|r|r.get::<_,bool>(0))?,"not_found");
-    observer_access(&tx, owner, hat, c.rule.observer_host_id.as_deref())?;
+    observer_access(tx, owner, hat, c.rule.observer_host_id.as_deref())?;
     let old = tx
         .query_row(
             &format!("{SELECT} AND hat_id=?2 AND id=?3"),
@@ -402,7 +413,7 @@ fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> 
     let key_changed = c.token.is_some() || c.rule.observer_host_id.is_some();
     let credential = match c.token {
         Some(t) if !t.is_empty() => Some(crypto::seal(
-            &rt.key,
+            &rt.context("observer_unavailable")?.key,
             &credential_id(hat, id),
             "native_work_rules.token",
             t.as_bytes(),
@@ -417,7 +428,7 @@ fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> 
     );
     let version = c.expected_version + 1;
     let key = if key_changed {
-        credential.as_ref().map(|_| rt.key.version())
+        rt.filter(|_| credential.is_some()).map(|r| r.key.version())
     } else {
         old.as_ref().and_then(|r| r.key_version)
     };
@@ -431,7 +442,6 @@ fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> 
             saved,
         )?
         .view();
-    tx.commit()?;
     Ok(result)
 }
 
@@ -983,6 +993,72 @@ impl KeyProbe {
 }
 pub fn key_probe(store: &crate::store::Store) -> Result<Option<KeyProbe>> {
     Ok(store.conn().query_row("SELECT hat_id,id,key_version,credential FROM native_work_rules WHERE owner_id=?1 AND credential IS NOT NULL ORDER BY version DESC LIMIT 1",[store.owner_id()],|r|Ok(KeyProbe{row:credential_id(&r.get::<_,String>(0)?,&r.get::<_,String>(1)?),version:r.get(2)?,blob:r.get(3)?})).optional()?)
+}
+
+pub(crate) fn project_rule_configs_in(
+    tx: &Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    project: &str,
+) -> Result<Vec<Value>> {
+    let mut q = tx.prepare(&format!(
+        "{SELECT} AND hat_id=?2 AND json_extract(config,'$.project')=?3 ORDER BY id"
+    ))?;
+    q.query_map(params![owner, hat, project], saved)?
+        .map(|row| {
+            let row = row?;
+            let mut v = json!(row.rule);
+            if row.rule.provider == "feed" {
+                v.as_object_mut().unwrap().remove("source");
+            }
+            v["id"] = json!(row.id);
+            v["expected_version"] = json!(row.version);
+            v["has_token"] = json!(row.credential.is_some());
+            Ok(v)
+        })
+        .collect()
+}
+
+pub(crate) fn apply_config_rule_in(
+    tx: &Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    id: &str,
+    project: &str,
+    config: &Value,
+) -> Result<()> {
+    ensure!(
+        config.as_object().is_some_and(|o| o.keys().all(|k| matches!(
+            k.as_str(),
+            "project"
+                | "expected_version"
+                | "name"
+                | "provider"
+                | "source"
+                | "repositories"
+                | "observer_host_id"
+                | "author"
+                | "finish"
+                | "authority"
+                | "include_existing"
+                | "enabled"
+        ))),
+        "invalid"
+    );
+    let mut c: Change = serde_json::from_value(config.clone())?;
+    ensure!(c.rule.project == project, "invalid");
+    if c.rule.provider == "feed" {
+        if c.rule.source.is_empty() && c.expected_version > 0 {
+            c.rule.source=tx.query_row("SELECT json_extract(config,'$.source') FROM native_work_rules WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND json_extract(config,'$.project')=?5 AND json_extract(config,'$.provider')='feed'",params![owner,hat,id,c.expected_version,project],|row|row.get(0)).optional()?.context("conflict")?;
+        } else {
+            let url = https(&c.rule.source)?;
+            ensure!(url.query().is_none() && url.fragment().is_none(), "invalid");
+        }
+    }
+    c.rule.normalize()?;
+    check_rule(&c, id)?;
+    save_rule_in(owner, tx, None, hat, id, c)?;
+    Ok(())
 }
 
 #[cfg(test)]

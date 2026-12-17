@@ -512,6 +512,7 @@ END;",
     include_str!("native_work_rules.sql"),
     include_str!("work_repository_coverage.sql"),
     "ALTER TABLE work_runners ADD COLUMN quick_request_authority TEXT;",
+    include_str!("work_config_proposals.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records

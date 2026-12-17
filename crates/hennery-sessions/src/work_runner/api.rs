@@ -36,20 +36,26 @@ pub fn router(state: AppState) -> Router {
             "/api/hats/{hat}/work/tickets/{id}/confirm-stop",
             post(confirm_stop.layer(middleware::from_fn(auth::require_step_up))),
         )
+        .merge(super::config::routes())
         .layer(DefaultBodyLimit::max(32 * 1024));
     auth::operator_only(routes, state.operator.clone()).with_state(state)
 }
 
-fn respond<T: serde::Serialize>(result: Result<T>) -> Response {
+pub(super) fn respond<T: serde::Serialize>(result: Result<T>) -> Response {
     match result {
         Ok(v) => Json(v).into_response(),
         Err(e) => match e.to_string().as_str() {
             "not_found" | "ticket_not_found" => error(StatusCode::NOT_FOUND, "not_found", "No such ticket or project"),
             "step_up" => auth::step_up_required(),
-            "invalid" | "invalid_ticket" => error(StatusCode::BAD_REQUEST, "invalid", "Invalid work request"),
-            "ticket_conflict" | "conflict" => {
-                error(StatusCode::CONFLICT, "work_conflict", "Work changed; reload and review")
+            "invalid" | "invalid_rule" | "invalid_url" | "invalid_ticket" => {
+                error(StatusCode::BAD_REQUEST, "invalid", "Invalid work request")
             }
+            "version_conflict"
+            | "source_conflict"
+            | "observer_host_unavailable"
+            | "tracked_repository"
+            | "ticket_conflict"
+            | "conflict" => error(StatusCode::CONFLICT, "work_conflict", "Work changed; reload and review"),
             "runner_overlap" => error(
                 StatusCode::CONFLICT,
                 "runner_overlap",
@@ -81,53 +87,76 @@ async fn write_runner(
     Path(hat): Path<String>,
     Query(q): Query<Project>,
     Extension(authenticated): Extension<Authenticated>,
-    ApiJson(mut r): ApiJson<Runner>,
+    ApiJson(r): ApiJson<Runner>,
 ) -> Response {
     respond((|| {
-        ensure!(
-            !q.project.trim().is_empty()
-                && q.project.len() <= 1024
-                && !r.agent.trim().is_empty()
-                && r.agent.len() <= 128
-                && !r.host_id.is_empty()
-                && r.host_id.len() <= 128
-                && hennery_kernel::hats::is_canonical(&r.cwd)
-                && r.cwd.len() <= 4096
-                && (1..=8).contains(&r.concurrency),
-            "invalid"
-        );
-        let o = state.store.owner_id();
-        let now = unix_now();
         let mut c = state.store.conn();
         let tx = c.transaction()?;
-        ensure!(authenticated.owner_id==o && tx.query_row("SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE owner_id=?1 AND id_hash=?2 AND expires_at>?3 AND last_step_up_at>?4)",params![o,authenticated.session_id,now,now-STEP_UP_SECS],|r|r.get::<_,bool>(0))?,"step_up");
-        ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM hats h WHERE owner_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=h.id))",params![o,hat],|r|r.get::<_,bool>(0))?,"not_found");
-        if r.enabled {
-            ensure!(
-                crate::delegation_runtime::same_hat_in(&tx, o, &r.host_id, &hat, &r.cwd)?,
-                "source_hat"
-            );
-            ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM work_runners WHERE owner_id=?1 AND hat_id=?2 AND project<>?3 AND host_id=?4 AND agent=?5 AND cwd=?6 AND enabled=1)",
-                params![o,hat,q.project,r.host_id,r.agent,r.cwd],|r|r.get::<_,bool>(0))?,"runner_overlap");
-        }
-        let previous = runner_in(&tx, o, &hat, &q.project)?;
-        ensure!(previous.as_ref().map_or(0, |p| p.revision) == r.revision, "conflict");
-        if previous.is_some_and(|p| {
-            p.enabled && (!r.enabled || p.host_id != r.host_id || p.agent != r.agent || p.cwd != r.cwd)
-        }) {
-            tx.execute(
-                "DELETE FROM work_session_grants WHERE owner_id=?1 AND hat_id=?2 AND project=?3",
-                params![o, hat, q.project],
-            )?;
-            tx.execute("UPDATE work_attempts SET phase='stopping' WHERE owner_id=?1 AND phase IN ('starting','running') AND ticket_id IN (SELECT id FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND project=?3)",params![o,hat,q.project])?;
-        }
-        tx.execute("INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-            ON CONFLICT(owner_id,hat_id,project) DO UPDATE SET host_id=excluded.host_id,agent=excluded.agent,cwd=excluded.cwd,enabled=excluded.enabled,concurrency=excluded.concurrency,revision=revision+1",
-            params![o,hat,q.project,r.host_id,r.agent,r.cwd,r.enabled,r.concurrency])?;
-        r.revision += 1;
+        require_fresh(&tx, state.store.owner_id(), &authenticated)?;
+        let saved = save_runner_in(&tx, state.store.owner_id(), &hat, &q.project, r)?;
         tx.commit()?;
-        Ok(r)
+        Ok(saved)
     })())
+}
+
+pub(super) fn require_fresh(tx: &rusqlite::Transaction<'_>, o: &str, authenticated: &Authenticated) -> Result<()> {
+    let now = unix_now();
+    ensure!(authenticated.owner_id==o && tx.query_row("SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE owner_id=?1 AND id_hash=?2 AND expires_at>?3 AND last_step_up_at>?4)",params![o,authenticated.session_id,now,now-STEP_UP_SECS],|r|r.get::<_,bool>(0))?,"step_up");
+    Ok(())
+}
+
+pub(super) fn save_runner_in(
+    tx: &rusqlite::Transaction<'_>,
+    o: &str,
+    hat: &str,
+    project: &str,
+    mut r: Runner,
+) -> Result<Runner> {
+    ensure!(
+        !project.trim().is_empty()
+            && project.len() <= 1024
+            && !r.agent.trim().is_empty()
+            && r.agent.len() <= 128
+            && !r.host_id.is_empty()
+            && r.host_id.len() <= 128
+            && hennery_kernel::hats::is_canonical(&r.cwd)
+            && r.cwd.len() <= 4096
+            && (1..=8).contains(&r.concurrency),
+        "invalid"
+    );
+    ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM hats h WHERE owner_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=h.id))",params![o,hat],|r|r.get::<_,bool>(0))?,"not_found");
+    if r.enabled {
+        ensure!(
+            crate::delegation_runtime::same_hat_in(tx, o, &r.host_id, hat, &r.cwd)?,
+            "source_hat"
+        );
+        ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM work_runners WHERE owner_id=?1 AND hat_id=?2 AND project<>?3 AND host_id=?4 AND agent=?5 AND cwd=?6 AND enabled=1)",
+                params![o,hat,project,r.host_id,r.agent,r.cwd],|r|r.get::<_,bool>(0))?,"runner_overlap");
+    }
+    let previous = runner_in(tx, o, hat, project)?;
+    ensure!(previous.as_ref().map_or(0, |p| p.revision) == r.revision, "conflict");
+    if let Some(value) = r.quick_request_authority.as_mut() {
+        *value = value.trim().to_owned();
+        ensure!(value.len() <= 2000 && !value.contains('\0'), "invalid");
+    }
+    if r.quick_request_authority.is_none() {
+        r.quick_request_authority = previous.as_ref().and_then(|p| p.quick_request_authority.clone());
+    }
+    r.quick_request_authority = r.quick_request_authority.filter(|a| !a.is_empty());
+    if previous
+        .is_some_and(|p| p.enabled && (!r.enabled || p.host_id != r.host_id || p.agent != r.agent || p.cwd != r.cwd))
+    {
+        tx.execute(
+            "DELETE FROM work_session_grants WHERE owner_id=?1 AND hat_id=?2 AND project=?3",
+            params![o, hat, project],
+        )?;
+        tx.execute("UPDATE work_attempts SET phase='stopping' WHERE owner_id=?1 AND phase IN ('starting','running') AND ticket_id IN (SELECT id FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND project=?3)",params![o,hat,project])?;
+    }
+    tx.execute("INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency,quick_request_authority) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            ON CONFLICT(owner_id,hat_id,project) DO UPDATE SET host_id=excluded.host_id,agent=excluded.agent,cwd=excluded.cwd,enabled=excluded.enabled,concurrency=excluded.concurrency,quick_request_authority=excluded.quick_request_authority,revision=revision+1",
+            params![o,hat,project,r.host_id,r.agent,r.cwd,r.enabled,r.concurrency,r.quick_request_authority])?;
+    r.revision += 1;
+    Ok(r)
 }
 
 /// Operator-authored answers are immutable history entries. Select a meaningful reply

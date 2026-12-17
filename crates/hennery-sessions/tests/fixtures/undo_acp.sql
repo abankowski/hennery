@@ -1,4 +1,8 @@
 -- Test-only rollback of newer session schema additions before historical fixtures.
+DROP TRIGGER work_config_hat_purge;
+DROP TABLE work_config_proposals;
+DROP TABLE work_config_session_grants;
+DROP VIEW native_work_object_coverage;
 DROP TRIGGER work_ticket_leaves_queue;
 DROP TABLE work_ready_positions;
 DROP VIEW native_work_external_stewards;
