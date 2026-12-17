@@ -4,6 +4,9 @@
 
 ## 0.16.2
 
+- List runner-only projects in Work settings and allow operators to select an existing project or create a new one.
+- Update the managed Claude Agent SDK to 0.3.351.
+
 - Render Work agent questions, results, evidence and checkpoints with safe Markdown, readable spacing and mobile wrapping.
 - Format imported descriptions and rule instructions, and show linked pull request review, checks, threads and commit separately.
 - Guide Work agents to use concise paragraphs, lists, links and code without a fixed template.
