@@ -254,3 +254,14 @@ fn unrelated_source_and_timer_only_waits_keep_their_condition() {
     run(&s, &hat, "r", &[item(8, "d", None)]);
     assert_eq!(s.get_ticket(&hat, &t.id).unwrap().status, "queued");
 }
+
+#[test]
+fn observer_authority_follows_host_default_hat_and_revocation() {
+    let db = rusqlite::Connection::open_in_memory().unwrap();
+    db.execute_batch("CREATE TABLE hosts(owner_id TEXT,id TEXT,default_hat_id TEXT,revoked_at INT); INSERT INTO hosts VALUES('owner','workstation','work',NULL)").unwrap();
+    assert!(observer_access(&db, "owner", "work", Some("workstation")).is_ok());
+    assert!(observer_access(&db, "other", "work", Some("workstation")).is_err());
+    assert!(observer_access(&db, "owner", "other", Some("workstation")).is_err());
+    db.execute("UPDATE hosts SET revoked_at=1", []).unwrap();
+    assert!(observer_access(&db, "owner", "work", Some("workstation")).is_err());
+}

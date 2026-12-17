@@ -113,6 +113,7 @@ pub(super) fn apply(store: &crate::store::Store, r: &Saved, items: &[Item], gap:
     if !current.is_some_and(|c| c.version == r.version && c.scan_epoch == r.scan_epoch) {
         return Ok(());
     }
+    observer_access(&tx, owner, &r.hat, r.rule.observer_host_id.as_deref())?;
     let mut invalid = 0usize;
     for item in items {
         if item.validate().is_err() {
