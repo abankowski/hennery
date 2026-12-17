@@ -46,3 +46,18 @@ it('preserves a stale proposal for inspection and lets the operator dismiss it',
   await waitFor(() => expect(server.sent.some(r => r.method === 'POST' && r.path.endsWith('/dismiss'))).toBe(true))
   expect(await screen.findByText('Work settings proposal dismissed.')).toBeVisible()
 })
+
+it('submits exactly the displayed proposals from one project and operator turn together', async () => {
+  const { server } = open({
+    ['GET ' + path]: [json(200, { proposals: [
+      { ...proposal, turn_id: 'a' }, { ...proposal, turn_id: 'a', id: 'runner', kind: 'runner', config: { agent: 'codex' } },
+      { ...proposal, turn_id: 'b', id: 'older' }, { ...proposal, turn_id: 'a', project: 'another', id: 'other' },
+    ] }), json(200, { proposals: [] })],
+    ['POST ' + path + '/accept-batch']: json(200, { status: 'accepted', count: 2 }),
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Apply these 2 changes together' }))
+  expect(await screen.findByText('Work settings applied.')).toBeVisible()
+  expect(server.sent.filter(r => r.method === 'POST').map(r => [r.path, r.body])).toEqual([
+    [path + '/accept-batch', { project: 'p', proposal_ids: ['r', 'runner'] }],
+  ])
+})

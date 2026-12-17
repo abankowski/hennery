@@ -4,7 +4,7 @@ Open **Work** in a hat to see its tickets. Enter a task name, ticket key, PR num
 
 ## Enable execution for a project
 
-In a session in the hat, describe the runner, discovery rules or ticket categories you want to configure. The session can inspect current settings and propose changes. Its conversation shows the hat, project and proposed values. Choose **Apply Work settings** there to authorize the change, or **Dismiss proposal**. Applying uses your operator account and can ask you to authenticate again.
+In a session in the hat, describe the runner, discovery rules or ticket categories you want to configure. The session can inspect current settings and propose changes. Its conversation shows the hat, project and proposed values. Choose **Apply Work settings** there to authorize the change, or **Dismiss proposal**. Changes proposed together for the same project can be applied in a single confirmation. Applying uses your operator account and can ask you to authenticate again.
 
 In **Project rules**, choose the project and configure its runner. Select the paired host, agent and working directory that belong to this hat. Set the number of sessions that may run concurrently, enable the runner and save. Changing runner authority requires fresh operator authentication. The collector stores the configuration. It can dispatch work while your browser is closed.
 

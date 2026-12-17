@@ -8,6 +8,7 @@ import { Button } from './ui'
 interface Proposal {
   id: string
   session_id: string
+  turn_id?: string | null
   hat_id: string
   project: string
   kind: 'runner' | 'rule' | 'categories'
@@ -69,11 +70,23 @@ export default function WorkConfigProposals({ sessionId, hatId, hatName }: {
   }, [reload])
   const pending = proposals.data?.proposals.filter(p =>
     p.session_id === sessionId && p.hat_id === hatId && p.status === 'pending')
-  async function decide(proposal: Proposal, decision: 'accept' | 'dismiss') {
+  const groups = new Map<string, Proposal[]>()
+  for (const proposal of pending ?? []) {
+    const key = JSON.stringify([proposal.project, proposal.turn_id || proposal.id])
+    const group = groups.get(key)
+    if (group) group.push(proposal)
+    else groups.set(key, [proposal])
+  }
+  async function decide(selected: Proposal[], decision: 'accept' | 'dismiss') {
     setBusy(true); setError(''); setNotice('')
+    const ids = selected.map(p => p.id)
     try {
-      await client.request('POST', path + '/' + encodeURIComponent(proposal.id) + '/' + decision, {})
-      proposals.set(current => current && { proposals: current.proposals.filter(p => p.id !== proposal.id) })
+      if (selected.length > 1) {
+        await client.request('POST', path + '/accept-batch', { project: selected[0].project, proposal_ids: ids })
+      } else {
+        await client.request('POST', path + '/' + encodeURIComponent(ids[0]) + '/' + decision, {})
+      }
+      proposals.set(current => current && { proposals: current.proposals.filter(p => !ids.includes(p.id)) })
       setNotice(decision === 'accept' ? 'Work settings applied.' : 'Work settings proposal dismissed.')
     } catch (e) {
       setError(messageOf(e))
@@ -81,16 +94,21 @@ export default function WorkConfigProposals({ sessionId, hatId, hatName }: {
   }
   if (!pending?.length && !error && !notice && !proposals.error) return null
   return <section className="work-config-proposals" aria-label="Proposed Work settings">
-    {pending?.map(p => <article key={p.id}>
-      <h3>{settings[p.kind]}</h3>
-      <p>Hat <Text>{hatName}</Text> · Project <Text>{p.project}</Text></p>
-      {p.target_id && <p>Rule <Text>{p.target_id}</Text></p>}
-      <ConfigFields values={p.config} />
-      <div className="work-config-decisions">
-        <Button small variant="primary" disabled={busy} onClick={() => void decide(p, 'accept')}>Apply Work settings</Button>
-        <Button small disabled={busy} onClick={() => void decide(p, 'dismiss')}>Dismiss proposal</Button>
-      </div>
-    </article>)}
+    {Array.from(groups, ([key, group]) => <section key={key} aria-label={'Work settings for ' + group[0].project}>
+      <p>Hat <Text>{hatName}</Text> · Project <Text>{group[0].project}</Text></p>
+      {group.map(p => <article key={p.id}>
+        <h3>{settings[p.kind]}</h3>
+        {p.target_id && <p>Rule <Text>{p.target_id}</Text></p>}
+        <ConfigFields values={p.config} />
+        <div className="work-config-decisions">
+          <Button small variant={group.length > 1 ? 'secondary' : 'primary'} disabled={busy} onClick={() => void decide([p], 'accept')}>Apply Work settings</Button>
+          <Button small disabled={busy} onClick={() => void decide([p], 'dismiss')}>Dismiss proposal</Button>
+        </div>
+      </article>)}
+      {group.length > 1 && <Button variant="primary" disabled={busy} onClick={() => void decide(group, 'accept')}>
+        Apply these {group.length} changes together
+      </Button>}
+    </section>)}
     {notice && <p role="status">{notice}</p>}
     {(error || proposals.error) && <p role="alert">{error || proposals.error} <Button small onClick={reload}>Refresh proposals</Button></p>}
   </section>
