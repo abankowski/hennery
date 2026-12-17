@@ -44,7 +44,7 @@ pub(super) fn grant_proposer_capture_in(
 ) -> Result<()> {
     tx.execute(
         "INSERT INTO work_session_grants(owner_id,hat_id,project,session_id)
-         SELECT r.owner_id,r.hat_id,r.project,s.id FROM work_runners r
+         SELECT ?1,r.hat_id,r.project,s.id FROM work_runners r
          JOIN sessions s ON s.owner_id=r.owner_id AND s.hat_id=r.hat_id
              AND s.host_id=r.host_id AND s.agent=r.agent AND s.cwd=r.cwd
          JOIN work_config_session_grants g ON g.owner_id=s.owner_id AND g.session_id=s.id

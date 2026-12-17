@@ -256,7 +256,7 @@ impl SessionMcp for GatewayMcp {
             )?;
             tx.execute(
                 "INSERT INTO work_config_session_grants(owner_id,session_id)
-                SELECT s.owner_id,s.id FROM sessions s
+                SELECT ?1,s.id FROM sessions s
                 WHERE s.owner_id=?1 AND s.id=?2 AND s.host_id=?3 AND s.hat_id=?4 AND s.hat_id!=''
                   AND s.delegated_child=0
                   AND NOT EXISTS(SELECT 1 FROM work_attempts a WHERE a.owner_id=s.owner_id AND a.session_id=s.id)",

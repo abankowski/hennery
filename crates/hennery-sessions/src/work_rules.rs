@@ -304,7 +304,7 @@ fn response(r: Result<Value>) -> Response {
             "observer_host_unavailable" => error(
                 StatusCode::CONFLICT,
                 "observer_host_unavailable",
-                "Select an active host whose default hat matches this project.",
+                "Choose an active host whose default hat matches this project.",
             ),
             "tracked_repository" => error(
                 StatusCode::CONFLICT,
