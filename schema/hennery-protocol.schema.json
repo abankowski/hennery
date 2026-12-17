@@ -8873,6 +8873,10 @@
       "oneOf": [
         {
           "properties": {
+            "inventory": {
+              "default": false,
+              "type": "boolean"
+            },
             "kind": {
               "const": "open",
               "type": "string"
@@ -8885,6 +8889,10 @@
         },
         {
           "properties": {
+            "inventory": {
+              "default": false,
+              "type": "boolean"
+            },
             "kind": {
               "const": "closed",
               "type": "string"

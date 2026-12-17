@@ -11,18 +11,28 @@ use tokio::{
 
 impl Probes {
     pub fn work_github(&self, uplink: &Uplink, request_id: String, read: WorkGithubRead, variables: Value) {
-        let Ok(slot) = self.github_reads.clone().try_acquire_owned() else {
+        let Ok(admission) = self.github_admissions.clone().try_acquire_owned() else {
             uplink.reply(failed(request_id, "busy"));
             return;
         };
+        let reads = self.github_reads.clone();
         let uplink = uplink.clone();
         tokio::spawn(async move {
+            let _admission = admission;
+            let Ok(Ok(_slot)) = tokio::time::timeout(Duration::from_secs(26), reads.acquire_owned()).await else {
+                uplink.reply(failed(request_id, "busy"));
+                return;
+            };
             let response =
                 tokio::time::timeout(Duration::from_secs(25), execute(Command::new("gh"), read, variables)).await;
-            drop(slot);
             uplink.reply(match response {
                 Ok(Ok(result)) => HostFrame::WorkGithubResult { request_id, result },
-                _ => failed(request_id, "host_github_unavailable"),
+                Ok(Err(err)) => failed(
+                    request_id,
+                    err.downcast_ref::<GhFailure>()
+                        .map_or("host_github_unavailable", |e| e.0),
+                ),
+                Err(_) => failed(request_id, "source_temporary"),
             });
         });
     }
@@ -58,7 +68,7 @@ fn endpoint(read: &WorkGithubRead, vars: &Value) -> Result<String> {
     };
     let obj = vars.as_object().context("missing variables")?;
     let count = match read {
-        Open | Closed => {
+        Open { .. } | Closed { .. } => {
             ensure!(obj.contains_key("after") && (vars["after"].is_null() || valid_cursor(&vars["after"])));
             3
         }
@@ -83,6 +93,49 @@ fn endpoint(read: &WorkGithubRead, vars: &Value) -> Result<String> {
     Ok("graphql".into())
 }
 
+#[derive(Debug)]
+struct GhFailure(&'static str);
+
+impl std::fmt::Display for GhFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for GhFailure {}
+
+fn gh_failure(stderr: &[u8], stdout: &[u8]) -> GhFailure {
+    let diagnostic = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    let errors = serde_json::from_slice::<Value>(stdout).ok();
+    let rate_limited = errors
+        .as_ref()
+        .and_then(|v| v["errors"].as_array())
+        .is_some_and(|errors| errors.iter().any(|e| e["type"] == "RATE_LIMITED"));
+    GhFailure(
+        if rate_limited || ["rate limit", "http 429"].iter().any(|s| diagnostic.contains(s)) {
+            "source_limit"
+        } else if ["http 401", "http 403", "gh auth login", "resource not accessible"]
+            .iter()
+            .any(|s| diagnostic.contains(s))
+        {
+            "source_auth"
+        } else if ["http 500", "http 502", "http 503", "http 504", "timed out"]
+            .iter()
+            .any(|s| diagnostic.contains(s))
+        {
+            "source_temporary"
+        } else {
+            "host_github_unavailable"
+        },
+    )
+}
+
+async fn read_capped(stream: impl tokio::io::AsyncRead + Unpin, limit: u64) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    stream.take(limit + 1).read_to_end(&mut bytes).await?;
+    ensure!(bytes.len() as u64 <= limit);
+    Ok(bytes)
+}
+
 async fn execute(mut cmd: Command, read: WorkGithubRead, variables: Value) -> Result<Value> {
     let path = endpoint(&read, &variables)?;
     cmd.current_dir("/")
@@ -101,27 +154,40 @@ async fn execute(mut cmd: Command, read: WorkGithubRead, variables: Value) -> Re
         .kill_on_drop(true)
         .stdin(if input.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()?;
     if let Some(input) = input {
         child.stdin.take().context("stdin")?.write_all(&input).await?;
     }
     const LIMIT: u64 = 2 << 20;
-    let mut output = Vec::new();
-    child
-        .stdout
-        .take()
-        .context("stdout")?
-        .take(LIMIT + 1)
-        .read_to_end(&mut output)
-        .await?;
-    ensure!(output.len() as u64 <= LIMIT && child.wait().await?.success());
+    let stdout = child.stdout.take().context("stdout")?;
+    let stderr = child.stderr.take().context("stderr")?;
+    let (output, diagnostic) = tokio::try_join!(read_capped(stdout, LIMIT), read_capped(stderr, 8192))?;
+    if !child.wait().await?.success() {
+        return Err(gh_failure(&diagnostic, &output).into());
+    }
     Ok(serde_json::from_slice(&output)?)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn github_errors_expose_only_a_fixed_category() {
+        for (error, code) in [
+            ("gh: HTTP 502", "source_temporary"),
+            ("gh: API rate limit exceeded (HTTP 403)", "source_limit"),
+            ("gh: HTTP 401", "source_auth"),
+            ("sensitive diagnostic", "host_github_unavailable"),
+        ] {
+            assert_eq!(gh_failure(error.as_bytes(), b"").0, code);
+        }
+        assert_eq!(
+            gh_failure(b"", br#"{"errors":[{"type":"RATE_LIMITED"}]}"#).0,
+            "source_limit"
+        );
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn gh_receives_fixed_query_on_stdin() {
@@ -139,9 +205,13 @@ cat
         .unwrap();
         fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
         let vars = json!({"o":"owner","r":"repository","after":null});
-        let response = execute(Command::new(executable), WorkGithubRead::Open, vars.clone())
-            .await
-            .unwrap();
+        let response = execute(
+            Command::new(executable),
+            WorkGithubRead::Open { inventory: false },
+            vars.clone(),
+        )
+        .await
+        .unwrap();
         assert_eq!(response["variables"], vars);
         assert!(response["query"].as_str().unwrap().contains("states:[OPEN]"));
     }

@@ -6,8 +6,14 @@ use ts_rs::TS;
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum WorkGithubRead {
-    Open,
-    Closed,
+    Open {
+        #[serde(default)]
+        inventory: bool,
+    },
+    Closed {
+        #[serde(default)]
+        inventory: bool,
+    },
     Pull {
         #[ts(type = "number")]
         number: u64,
@@ -49,14 +55,45 @@ impl WorkGithubRead {
             Self::Issue { .. } => String::new(),
             Self::Pull { .. } => format!("query($o:String!,$r:String!,$n:Int!){{repository(owner:$o,name:$r){{pullRequest(number:$n){{{DETAIL}}}}}}}"),
             Self::Threads { .. } => "query($o:String!,$r:String!,$n:Int!,$c:String!){repository(owner:$o,name:$r){pullRequest(number:$n){reviewThreads(first:100,after:$c){nodes{id isResolved isOutdated comments(last:1){totalCount nodes{id updatedAt}}} pageInfo{hasNextPage endCursor}}}}}".into(),
-            Self::Open | Self::Closed => {
-                let states = if matches!(self, Self::Open) { "[OPEN]" } else { "[CLOSED,MERGED]" };
-                format!("query($o:String!,$r:String!,$after:String){{repository(owner:$o,name:$r){{pullRequests(first:50,states:{states},orderBy:{{field:UPDATED_AT,direction:DESC}},after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{DETAIL}}}}}}}}}")
+            Self::Open { inventory } | Self::Closed { inventory } => {
+                let fields = if *inventory { "number isDraft updatedAt closedAt author { login }" } else { DETAIL };
+                let states = if matches!(self, Self::Open { .. }) { "[OPEN]" } else { "[CLOSED,MERGED]" };
+                format!("query($o:String!,$r:String!,$after:String){{repository(owner:$o,name:$r){{pullRequests(first:50,states:{states},orderBy:{{field:UPDATED_AT,direction:DESC}},after:$after){{pageInfo{{hasNextPage endCursor}} nodes{{{fields}}}}}}}}}")
             }
             Self::Tracked { numbers } => {
                 let parts: Vec<_> = numbers.iter().enumerate().map(|(i, n)| format!("p{i}:pullRequest(number:{n}){{{DETAIL}}}")).collect();
                 format!("query($o:String!,$r:String!){{repository(owner:$o,name:$r){{{}}}}}", parts.join(" "))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn legacy_inventory_reads_keep_full_details() {
+        for kind in ["open", "closed"] {
+            let legacy: WorkGithubRead = serde_json::from_value(json!({"kind":kind})).unwrap();
+            assert!(legacy.query().contains("reviewThreads"));
+            let inventory: WorkGithubRead = serde_json::from_value(json!({"kind":kind,"inventory":true})).unwrap();
+            let query = inventory.query();
+            assert!(query.contains("closedAt author { login }"));
+            assert!(!query.contains("reviewThreads"));
+        }
+    }
+
+    #[test]
+    fn old_hosts_can_decode_lightweight_requests() {
+        #[derive(Deserialize)]
+        #[serde(tag = "kind", rename_all = "snake_case")]
+        enum LegacyRead {
+            Open,
+            Closed,
+        }
+        let request = serde_json::to_value(WorkGithubRead::Open { inventory: true }).unwrap();
+        assert!(matches!(serde_json::from_value(request), Ok(LegacyRead::Open)));
     }
 }

@@ -18,7 +18,9 @@ pub(super) fn failure(e: &anyhow::Error) -> &'static str {
     match e.to_string().as_str() {
         "host_github_unavailable" => "Host GitHub read failed. Check host connectivity, version and gh access.",
         "observer_host_unavailable" => "Observer host is unavailable for this hat.",
-        "source_auth" => "Source rejected read access. Check this rule's credential.",
+        "source_auth" => "The source rejected read access. Check the observer identity or rule credential.",
+        "host_github_busy" => "The observation host is busy. Another check is scheduled.",
+        "source_temporary" => "GitHub is temporarily unavailable. Another check is scheduled.",
         "source_limit" => "Source rate limit reached. The next check is scheduled.",
         "source_large" => "Source inventory exceeds one reconciliation window. Coverage is incomplete.",
         _ => "Source observation incomplete. Previously confirmed results are retained; another check is scheduled.",
@@ -68,6 +70,7 @@ async fn request(rt: &Runtime, url: Url, token: Option<&[u8]>, body: Option<Valu
         403 if resp.headers().get("x-ratelimit-remaining").is_some_and(|v| v == "0") => anyhow::bail!("source_limit"),
         401 | 403 => anyhow::bail!("source_auth"),
         429 => anyhow::bail!("source_limit"),
+        502..=504 => anyhow::bail!("source_temporary"),
         200 => {}
         _ => anyhow::bail!("source_unavailable"),
     }
@@ -343,6 +346,37 @@ async fn pull_object(client: &GithubClient<'_>, repository: &str, n: u64) -> Res
     with_threads(client, repository, &result["pullRequest"]).await
 }
 
+// A transient failure on a grouped detail read gets one smaller attempt per PR.
+async fn detail_nodes(client: &GithubClient<'_>, owner: &str, name: &str, numbers: &[u64]) -> Result<Vec<Value>> {
+    let vars = json!({"o":owner,"r":name});
+    let batch = WorkGithubRead::Tracked {
+        numbers: numbers.to_vec(),
+    };
+    match client.graphql(batch, vars).await {
+        Ok(mut found) => Ok((0..numbers.len()).map(|k| found[format!("p{k}")].take()).collect()),
+        Err(e) if numbers.len() > 1 && e.to_string() == "source_temporary" => {
+            let mut found = Vec::new();
+            for &number in numbers {
+                let mut pr = client
+                    .graphql(WorkGithubRead::Pull { number }, json!({"o":owner,"r":name,"n":number}))
+                    .await?;
+                found.push(pr["pullRequest"].take());
+            }
+            Ok(found)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn needs_details(node: &Value, author: &str, tracked: bool) -> bool {
+    tracked
+        || (node["isDraft"] != true
+            && (author.is_empty()
+                || node["author"]["login"]
+                    .as_str()
+                    .is_some_and(|login| login.eq_ignore_ascii_case(author))))
+}
+
 async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Result<Snapshot> {
     let s = client.state;
     let (owner, name) = repository.split_once('/').context("invalid_rule")?;
@@ -386,9 +420,9 @@ async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Resul
             let repo = client
                 .graphql(
                     if closed {
-                        WorkGithubRead::Closed
+                        WorkGithubRead::Closed { inventory: true }
                     } else {
-                        WorkGithubRead::Open
+                        WorkGithubRead::Open { inventory: true }
                     },
                     json!({"o":owner,"r":name,"after":cursor}),
                 )
@@ -396,6 +430,7 @@ async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Resul
             let prs = &repo["pullRequests"];
             let nodes = prs["nodes"].as_array().context("source_unavailable")?;
             let mut older = false;
+            let mut candidates = Vec::new();
             for v in nodes {
                 if closed {
                     if iso(&v["updatedAt"]) < cutoff {
@@ -408,12 +443,29 @@ async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Resul
                 }
                 let n = v["number"].as_u64().context("source_unavailable")?;
                 let url = format!("https://github.com/{repository}/pull/{n}");
-                if v["isDraft"] == true && !tracked.contains(&url) {
+                if !needs_details(v, &r.rule.author, tracked.contains(&url)) {
                     continue;
                 }
-                let i = with_threads(client, repository, v).await?;
-                if seen.insert(i.url.clone()) {
-                    items.push(i);
+                if seen.insert(url) {
+                    // Older hosts return full nodes even for an inventory request.
+                    if v.get("reviewThreads").is_some() {
+                        items.push(with_threads(client, repository, v).await?);
+                    } else {
+                        candidates.push(n);
+                    }
+                }
+            }
+            for numbers in candidates.chunks(5) {
+                let nodes = detail_nodes(client, owner, name, numbers).await?;
+                for (n, node) in numbers.iter().zip(&nodes) {
+                    ensure!(node["number"].as_u64() == Some(*n), "source_unavailable");
+                    if needs_details(
+                        node,
+                        &r.rule.author,
+                        tracked.contains(&format!("https://github.com/{repository}/pull/{n}")),
+                    ) {
+                        items.push(with_threads(client, repository, node).await?);
+                    }
                 }
             }
             if older || !prs["pageInfo"]["hasNextPage"].as_bool().context("source_unavailable")? {
@@ -426,16 +478,13 @@ async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Resul
         cursor = Value::Null;
     }
     let missing = tracked.difference(&seen).collect::<Vec<_>>();
-    for batch in missing.chunks(25) {
+    for batch in missing.chunks(5) {
         let numbers = batch
             .iter()
             .map(|u| Ok(object_url(&https(u)?).context("invalid_url")?.1))
             .collect::<Result<Vec<_>>>()?;
-        let found = client
-            .graphql(WorkGithubRead::Tracked { numbers }, json!({"o":owner,"r":name}))
-            .await?;
-        for (k, _) in batch.iter().enumerate() {
-            let v = &found[format!("p{k}")];
+        let nodes = detail_nodes(client, owner, name, &numbers).await?;
+        for v in &nodes {
             if v.is_null() {
                 gap = Some("A tracked PR is no longer visible.".into())
             } else {
@@ -462,7 +511,7 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
             let repo_timeout = std::time::Duration::from_secs(220 / r.rule.repositories.len().div_ceil(4) as u64);
             let mut items = Vec::new();
             let mut repositories = super::Coverage::new();
-            let mut gaps = Vec::new();
+            let mut gaps = BTreeMap::<String, Vec<&str>>::new();
             for batch in r.rule.repositories.chunks(4) {
                 let mut scans = stream::FuturesOrdered::new();
                 for repository in batch {
@@ -493,14 +542,19 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
                         },
                     );
                     if let Some(reason) = gap {
-                        gaps.push(format!("{repo}: {reason}"));
+                        gaps.entry(reason).or_default().push(repo);
                     }
                 }
             }
             Ok(Snapshot {
                 items,
                 repositories,
-                gap: (!gaps.is_empty()).then(|| gaps.join(" ")),
+                gap: (!gaps.is_empty()).then(|| {
+                    gaps.into_iter()
+                        .map(|(reason, repos)| format!("{}: {reason}", repos.join(", ")))
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                }),
             })
         }
         "feed" => feed(rt, &r.rule.source, token).await,
@@ -510,6 +564,16 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn detail_reads_follow_matching_authors_and_preserve_tracked_drafts() {
+        let mut node = json!({"author":{"login":"Alice"},"isDraft":false});
+        assert!(needs_details(&node, "alice", false));
+        assert!(needs_details(&node, "", false));
+        assert!(!needs_details(&node, "bob", false));
+        node["isDraft"] = true.into();
+        assert!(!needs_details(&node, "Alice", false));
+        assert!(needs_details(&node, "bob", true));
+    }
     #[test]
     fn imports_only_explicit_completion_conditions() {
         assert_eq!(

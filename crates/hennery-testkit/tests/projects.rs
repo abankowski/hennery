@@ -998,7 +998,10 @@ async fn github_work_reads_use_the_paired_socket_and_sanitize_errors() {
     for fail in [false, true] {
         let hub = collector.state.hub.clone();
         let vars = vars.clone();
-        let call = tokio::spawn(async move { hub.work_github(HOST, WorkGithubRead::Open, vars).await });
+        let call = tokio::spawn(async move {
+            hub.work_github(HOST, WorkGithubRead::Open { inventory: false }, vars)
+                .await
+        });
         let CollectorFrame::WorkGithubRead {
             request_id,
             read,
@@ -1007,7 +1010,7 @@ async fn github_work_reads_use_the_paired_socket_and_sanitize_errors() {
         else {
             panic!("expected GitHub probe")
         };
-        assert_eq!(read, WorkGithubRead::Open);
+        assert_eq!(read, WorkGithubRead::Open { inventory: false });
         assert_eq!(variables, json!({"o":"owner","r":"repo","after":null}));
         if fail {
             host.send(&HostFrame::Error {
