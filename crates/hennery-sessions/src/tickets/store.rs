@@ -268,6 +268,7 @@ impl Store {
             reviewed_version: 0,
             dependency_blockers: vec![],
             title: input.title.trim().into(),
+            provisional_title: input.provisional_title,
             description: input.description.clone(),
             authority: input.authority.clone(),
             require_operator_access: input.require_operator_access,
@@ -384,9 +385,13 @@ impl Store {
             || changed_criteria
             || before.authority != t.authority
             || before.require_operator_access != t.require_operator_access;
+        let enriching_title = before.provisional_title && actor.starts_with("session:");
+        if input.title.is_some() {
+            t.provisional_title = false;
+        }
         let requires_confirmation = before.require_operator_access != t.require_operator_access
             || before.authority != t.authority
-            || before.title != t.title
+            || (before.title != t.title && !enriching_title)
             || (!before.description.is_empty() && before.description != t.description)
             || (!before.criteria.is_empty() && changed_criteria);
         if requires_confirmation {

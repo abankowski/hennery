@@ -541,3 +541,34 @@ fn local_result_paths_must_be_published_and_prose_with_dotted_words_stays_text()
         );
     }
 }
+
+#[test]
+fn shorthand_capture_keeps_the_request_and_only_allows_one_worker_title() {
+    let (store, hat) = setup();
+    let request = input("quick", json!({"title":"PR #42", "provisional_title":true}));
+    let ticket = store.create_ticket(&hat, "operator", &request).unwrap();
+    let enriched = store
+        .update_ticket(
+            &hat,
+            &ticket.id,
+            "session:worker",
+            &patch(
+                &ticket,
+                "enrich",
+                json!({"title":"Review the export fix","description":"Fixes export ordering."}),
+            ),
+        )
+        .unwrap();
+    assert_eq!(enriched.original_request, "PR #42");
+    assert!(!enriched.provisional_title);
+    assert!(
+        store
+            .update_ticket(
+                &hat,
+                &ticket.id,
+                "session:worker",
+                &patch(&enriched, "rename", json!({"title":"Something else"}))
+            )
+            .is_err()
+    );
+}

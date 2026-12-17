@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## 0.16.0
+
+- Observe pull requests across multiple repositories in one Work rule using the GitHub CLI on a paired host.
+- Start work from a plain-language request, ticket name or pull request number and let the assigned session look up its source.
+
 ## 0.15.0
 
 - Track work across sessions with project tickets, acceptance criteria, subtasks, labels, milestones and a board for each hat.
