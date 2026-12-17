@@ -11,7 +11,3 @@ is persisted. Offer a separate explicit new-project entry form. Selecting a
 project remounts its editors and settings; changing hats uses the existing
 navigation/default fallback. No runner values or live project settings are
 changed by this patch.
-
-This is a local handoff on source e7e94daf43065b9bc6f38f6d6152fe25d44e7339,
-separate from the 0.16.2 release and its deployment. Publication is not authorized
-by this handoff. The concurrency value 8 is a regression fixture only.
