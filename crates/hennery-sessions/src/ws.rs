@@ -561,7 +561,8 @@ async fn serve(mut socket: WebSocket, state: AppState, nonce: [u8; 32], permit: 
             HostFrame::ResendComplete => tracing::warn!(%host_id, "ignoring repeated resend_complete"),
             // Probe replies answer the probe of this connection that they
             // name, if it still waits (ACP core §3.3).
-            frame @ (HostFrame::Projects { .. }
+            frame @ (HostFrame::WorkGithubResult { .. }
+            | HostFrame::Projects { .. }
             | HostFrame::Catalog { .. }
             | HostFrame::Directory { .. }
             | HostFrame::File { .. }

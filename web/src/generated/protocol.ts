@@ -306,7 +306,7 @@ export type AcpProtocolPreference = "v1" | "v2" | "v2-v1";
  * collector never sends a frame that needs a capability to a host that
  * lacks it.
  */
-export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets";
+export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "work_github_read" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets";
 
 /**
  * `hello.capabilities`. Deserialized leniently: a capability this build
@@ -574,6 +574,8 @@ export type Project = {
  */
 path: string, };
 
+export type WorkGithubRead = { "kind": "open" } | { "kind": "closed" } | { "kind": "pull", number: number, } | { "kind": "threads", number: number, } | { "kind": "tracked", numbers: number[], } | { "kind": "issue", number: number, };
+
 /**
  * One subdirectory in a `browse_directory` answer (ACP core §7).
  */
@@ -736,7 +738,7 @@ partial: boolean,
  * The host user's home directory, canonical, so the picker can
  * expand `~` (frontend §7). Absent if the host has none.
  */
-home?: string | null, } | { "type": "session_forgotten", request_id: string, outcome: ForgetOutcome, removed: Array<ForgetWhat>, remaining: Array<ForgetRemaining>, } | { "type": "directory", request_id: string,
+home?: string | null, } | { "type": "session_forgotten", request_id: string, outcome: ForgetOutcome, removed: Array<ForgetWhat>, remaining: Array<ForgetRemaining>, } | { "type": "work_github_result", request_id: string, result: unknown, } | { "type": "directory", request_id: string,
 /**
  * The browsed directory, canonical.
  */
@@ -846,7 +848,7 @@ isolation_waived?: boolean, } | { "type": "steer", request_id: string, session_i
 /**
  * ACP ContentBlocks, built by the frontend.
  */
-content: unknown[], } | { "type": "cancel_turn", request_id: string, session_id: string, turn_id: string, } | { "type": "set_config", request_id: string, session_id: string, config_id: string, value: ConfigValue, } | { "type": "answer_permission", request_id: string, session_id: string, pending_id: string, option_id: string, } | { "type": "answer_elicitation", request_id: string, session_id: string, pending_id: string, action: ElicitationAction, content?: unknown, } | { "type": "ack", session_id: string, ack_seq: number, } | { "type": "resolve_path", request_id: string, path: string, } | { "type": "set_idle_hold", session_id: string, held: boolean, } | { "type": "set_idle_timeout", seconds: number | null, } | { "type": "park_session", request_id: string, session_id: string, } | { "type": "close_session", request_id: string, session_id: string, } | { "type": "list_projects", request_id: string, } | { "type": "browse_directory", request_id: string, path: string, } | { "type": "read_file", request_id: string, cwd: string, path: string, } | { "type": "forget_files", request_id: string, session_id: string, } | { "type": "forget_hat", hat_id: string, } | { "type": "forget_session", request_id: string, agent: string, agent_session_id: string, agent_home: AgentHome,
+content: unknown[], } | { "type": "cancel_turn", request_id: string, session_id: string, turn_id: string, } | { "type": "set_config", request_id: string, session_id: string, config_id: string, value: ConfigValue, } | { "type": "answer_permission", request_id: string, session_id: string, pending_id: string, option_id: string, } | { "type": "answer_elicitation", request_id: string, session_id: string, pending_id: string, action: ElicitationAction, content?: unknown, } | { "type": "ack", session_id: string, ack_seq: number, } | { "type": "resolve_path", request_id: string, path: string, } | { "type": "set_idle_hold", session_id: string, held: boolean, } | { "type": "set_idle_timeout", seconds: number | null, } | { "type": "park_session", request_id: string, session_id: string, } | { "type": "close_session", request_id: string, session_id: string, } | { "type": "work_github_read", request_id: string, read: WorkGithubRead, variables: unknown, } | { "type": "list_projects", request_id: string, } | { "type": "browse_directory", request_id: string, path: string, } | { "type": "read_file", request_id: string, cwd: string, path: string, } | { "type": "forget_files", request_id: string, session_id: string, } | { "type": "forget_hat", hat_id: string, } | { "type": "forget_session", request_id: string, agent: string, agent_session_id: string, agent_home: AgentHome,
 /**
  * Plan 9d-ii, B5 as ruled (the hybrid): the record's last
  * `APP_SERVER_TIMEOUTS_BEFORE_FALLBACK` answers were all
