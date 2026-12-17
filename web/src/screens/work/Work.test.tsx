@@ -291,3 +291,18 @@ it('saves a plain request with its full text and opens the ticket', async () => 
     project: 'default', title: 'Check #42', provisional_title: true, authority: expect.stringContaining('merge only after current required approvals, checks and resolved conversations'), original_request: 'Check #42\nFix the failing check', request_key: expect.any(String),
   })
 })
+it('displays the prior answer before resuming the observed question with it', async () => {
+  const path = base + '/work/tickets/ticket-1'
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, { ...ticket, status: 'blocked', next_action: 'Which operation?' }),
+    ['GET ' + path + '/execution']: json(200, {
+      enabled: true, attempts: [], previous_answer: { version: 2, answer: 'Review only' },
+    }),
+    ['POST ' + path + '/answer']: json(200, { ...ticket, status: 'queued', version: 4 }),
+  })
+  expect(await screen.findByText('Review only')).toBeVisible()
+  await userEvent.click(screen.getByRole('button', { name: 'Resume with previous answer' }))
+  const body = server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/answer'))?.body
+  expect(body).toMatchObject({ expected_version: ticket.version, previous_answer_version: 2, request_key: expect.any(String) })
+  expect(body).not.toHaveProperty('answer')
+})

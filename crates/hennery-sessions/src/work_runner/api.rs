@@ -130,6 +130,34 @@ async fn write_runner(
     })())
 }
 
+/// Operator-authored answers are immutable history entries. Select a meaningful reply
+/// for the operator to review without treating a punctuation-only nudge as scope.
+fn previous_answer(
+    tx: &rusqlite::Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    ticket: &str,
+    version: Option<i64>,
+) -> Result<Option<(i64, String)>> {
+    let mut stmt = tx.prepare(
+        "SELECT version,json_extract(changes,'$.next_action') FROM work_ticket_history
+         WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor='operator:answer'
+           AND (?4 IS NULL OR version=?4) ORDER BY version DESC",
+    )?;
+    let answers = stmt.query_map(params![owner, hat, ticket, version], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    for row in answers {
+        let (version, recorded) = row?;
+        if let Some(text) = recorded.as_deref().and_then(|s| s.strip_prefix("Operator response: "))
+            && text.chars().any(char::is_alphanumeric)
+        {
+            return Ok(Some((version, text.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
 async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(String, String)>) -> Response {
     respond((|| -> Result<Value> {
         let mut c = state.store.conn();
@@ -159,6 +187,17 @@ async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(St
             WHERE a.ticket_id=?1 AND a.owner_id=?2 AND a.phase IN ('starting','running') ORDER BY p.opened_event_id,p.pending_id LIMIT 1",params![id,state.store.owner_id()],|r|Ok(json!({"session_id":r.get::<_,String>(0)?,"pending_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?}))).optional()?;
         let uncertain:bool=tx.query_row("SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",params![state.store.owner_id(),id],|r|r.get(0))?;
         let enabled = runner.as_ref().is_some_and(|r| r.enabled);
+        let previous = if t.status == "blocked"
+            && enabled
+            && !uncertain
+            && stop_verification.is_none()
+            && runtime_question.is_none()
+        {
+            previous_answer(&tx, state.store.owner_id(), &hat, &id, None)?
+                .map(|(version, answer)| json!({"version":version,"answer":answer}))
+        } else {
+            None
+        };
         let reason = if !matches!(t.status.as_str(), "queued" | "working" | "waiting") {
             None
         } else if !enabled {
@@ -174,7 +213,7 @@ async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(St
             None
         };
         Ok(
-            json!({"enabled":enabled,"attempts":attempts,"reason":reason,"runtime_question":runtime_question,"uncertain_effect":uncertain,"stop_verification":stop_verification,"question":(t.status=="blocked").then_some(t.next_action)}),
+            json!({"enabled":enabled,"previous_answer":previous,"attempts":attempts,"reason":reason,"runtime_question":runtime_question,"uncertain_effect":uncertain,"stop_verification":stop_verification,"question":(t.status=="blocked").then_some(t.next_action)}),
         )
     })())
 }
@@ -183,7 +222,8 @@ async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(St
 #[serde(deny_unknown_fields)]
 pub(super) struct Answer {
     expected_version: i64,
-    answer: String,
+    answer: Option<String>,
+    previous_answer_version: Option<i64>,
     request_key: String,
     effect_resolution: Option<String>,
 }
@@ -196,11 +236,15 @@ async fn answer(
 }
 
 pub(super) fn answer_ticket(store: &crate::store::Store, hat: &str, id: &str, a: Answer) -> Result<Ticket> {
-    ensure!(!a.answer.trim().is_empty() && a.answer.len() <= 6000, "invalid");
+    let actor = match (&a.answer, a.previous_answer_version) {
+        (Some(answer), None) if !answer.trim().is_empty() && answer.len() <= 6000 => "operator:answer",
+        (None, Some(version)) if version > 0 && a.effect_resolution.is_none() => "operator:resume",
+        _ => anyhow::bail!("invalid"),
+    };
     let mut c = store.conn();
     let tx = c.transaction()?;
     let t = store.get_ticket_in(&tx, hat, id)?;
-    let replay:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_ticket_receipts WHERE owner_id=?1 AND hat_id=?2 AND actor='operator:answer' AND request_key=?3)",params![store.owner_id(),hat,a.request_key],|r|r.get(0))?;
+    let replay:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_ticket_receipts WHERE owner_id=?1 AND hat_id=?2 AND actor=?4 AND request_key=?3)",params![store.owner_id(),hat,a.request_key,actor],|r|r.get(0))?;
     ensure!(replay || !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?2 AND ticket_id=?1 AND runtime_pending IS NOT NULL AND phase IN ('starting','running'))",params![id,store.owner_id()],|r|r.get::<_,bool>(0))?,"conflict");
     let uncertain:bool=tx.query_row("SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",params![store.owner_id(),id],|r|r.get(0))?;
     ensure!(replay || !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND phase='stopping' AND stopping_since<=unixepoch()-180)",params![store.owner_id(),id],|r|r.get::<_,bool>(0))?,"conflict");
@@ -216,20 +260,34 @@ pub(super) fn answer_ticket(store: &crate::store::Store, hat: &str, id: &str, a:
         replay || (t.status == "blocked" || uncertain && t.status == "paused") && t.version == a.expected_version,
         "conflict"
     );
+    let next_action = if let Some(version) = a.previous_answer_version {
+        ensure!(
+            replay || runner_in(&tx, store.owner_id(), hat, &t.project)?.is_some_and(|r| r.enabled),
+            "conflict"
+        );
+        ensure!(replay || !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_attempts a JOIN pending p ON p.session_id=a.session_id AND p.owner_id=a.owner_id
+            WHERE a.owner_id=?1 AND a.ticket_id=?2 AND a.phase IN ('starting','running','stopping') AND p.state='open')",
+            params![store.owner_id(),id], |r|r.get::<_,bool>(0))?, "conflict");
+        let (_, text) = previous_answer(&tx, store.owner_id(), hat, id, Some(version))?
+            .ok_or_else(|| anyhow::anyhow!("conflict"))?;
+        format!("Resume with operator answer from version {version}: {text}")
+    } else {
+        format!(
+            "Operator response: {}{}",
+            resolution.map_or(String::new(), |r| format!("{r} ")),
+            a.answer.unwrap_or_default()
+        )
+    };
     let res = store.update_ticket_in(
         &tx,
         hat,
         id,
-        "operator:answer",
+        actor,
         &UpdateTicket {
             expected_version: a.expected_version,
             request_key: a.request_key,
             status: Some("queued".into()),
-            next_action: Some(format!(
-                "Operator response: {}{}",
-                resolution.map_or(String::new(), |r| format!("{r} ")),
-                a.answer
-            )),
+            next_action: Some(next_action),
             ..Default::default()
         },
     )?;

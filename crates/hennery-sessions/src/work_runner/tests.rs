@@ -408,3 +408,57 @@ fn deleting_an_unreachable_worker_keeps_one_fenced_generation() {
     let detached:bool=f.store.conn().query_row("SELECT session_id IS NULL AND phase='stopping' AND stopping_since<=unixepoch()-180 FROM work_attempts WHERE ticket_id=?1",[&f.ticket.id],|r|r.get(0)).unwrap();
     assert!(detached);
 }
+
+#[test]
+fn operator_can_reuse_a_recorded_answer_with_version_and_effect_guards() {
+    let f = Fixture::new();
+    let block = || {
+        let t = f.ticket();
+        f.store
+            .update_ticket(
+                &f.hat,
+                &t.id,
+                "controller",
+                &UpdateTicket {
+                    request_key: format!("block-{}", t.version),
+                    expected_version: t.version,
+                    status: Some("blocked".into()),
+                    next_action: Some("Which operation?".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+    };
+    let answer = |req: serde_json::Value| {
+        api::answer_ticket(&f.store, &f.hat, &f.ticket.id, serde_json::from_value(req).unwrap())
+    };
+    block();
+    let original =
+        answer(json!({"expected_version":f.ticket().version,"answer":"Review only","request_key":"first"})).unwrap();
+    block();
+    let nudge = answer(json!({"expected_version":f.ticket().version,"answer":".","request_key":"nudge"})).unwrap();
+    block();
+    let current = f.ticket();
+    let req =
+        json!({"expected_version":current.version,"previous_answer_version":original.version,"request_key":"reuse"});
+    let mut invalid = req.clone();
+    invalid["previous_answer_version"] = json!(nudge.version);
+    assert!(answer(invalid).is_err());
+    let mut stale = req.clone();
+    stale["expected_version"] = json!(current.version - 1);
+    assert!(answer(stale).is_err());
+    f.store.conn().execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,host_id,agent,cwd,phase,budget,effect_pending) VALUES(?1,?2,1,'host','codex','/scratch','stopped',1,1)",params![f.store.owner_id(),current.id]).unwrap();
+    assert!(answer(req.clone()).is_err());
+    f.store
+        .conn()
+        .execute("UPDATE work_attempts SET effect_pending=0", [])
+        .unwrap();
+    let resumed = answer(req.clone()).unwrap();
+    assert_eq!(resumed.status, "queued");
+    assert_eq!(resumed.authority, original.authority);
+    assert!(resumed.next_action.contains("Review only"));
+    assert_eq!(answer(req).unwrap().version, resumed.version);
+    let history = f.ticket().history;
+    assert_eq!(history.iter().filter(|h| h.actor == "operator:answer").count(), 2);
+    assert_eq!(history.iter().filter(|h| h.actor == "operator:resume").count(), 1);
+}

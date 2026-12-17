@@ -419,7 +419,7 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
         let links = crate::work_rules::ticket_links_in(&tx, store, c.hat_id(), &t.id)?;
         let repositories = crate::work_rules::project_repositories_in(&tx, store, c.hat_id(), &project)?;
         let operator_answers = {
-            let mut query = tx.prepare("SELECT version,json_extract(changes,'$.next_action') FROM work_ticket_history WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor='operator:answer' ORDER BY version DESC LIMIT 8")?;
+            let mut query = tx.prepare("SELECT version,json_extract(changes,'$.next_action') FROM work_ticket_history WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor IN ('operator:answer','operator:resume') ORDER BY version DESC LIMIT 8")?;
             query
                 .query_map(params![store.owner_id(), c.hat_id(), t.id], |r| {
                     Ok(json!({"version":r.get::<_,i64>(0)?, "answer":r.get::<_,Option<String>>(1)?}))

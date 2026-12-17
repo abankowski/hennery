@@ -48,6 +48,7 @@ export interface Attempt {
   started_at: number
 }
 export interface Execution {
+  previous_answer?: { version: number; answer: string } | null
   stop_verification?: { generation: number; session_id: string | null } | null
   uncertain_effect?: boolean
   reason?: string | null
