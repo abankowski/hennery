@@ -7,7 +7,7 @@ const ids = (rows: SessionSummary[], sort: 'attention' | 'activity' | 'started' 
 it('sorts newest starts first with deterministic id ties, unaffected by input or token order', () => {
   const a = row('a'), b = row('b'), newer = row('new', { created_at: '2026-10-02T00:00:00Z' })
   expect(ids([a, newer, b])).toEqual(['new', 'b', 'a'])
-  expect(ids([{ ...a, last_event_at: '2029-01-01T00:00:00Z', activity: 'running', operator_attention: 5 }, b, newer])).toEqual(['new', 'b', 'a'])
+  expect(ids([{ ...a, last_event_at: '2029-01-01T00:00:00Z', operator_attention: 5 }, b, newer])).toEqual(['new', 'b', 'a'])
 })
 it('sorts whole families by operator attention then latest activity, and activity independently', () => {
   const parent = row('parent', { created_at: '2026-10-02T10:00:00Z' }), worker = child('worker', 'parent', { operator_attention: 1, last_event_at: '2026-10-03T00:00:00Z' })
@@ -63,4 +63,14 @@ it('computes family activity once per member and aggregates waiting and running 
     expect(group).toMatchObject({ waiting: 1, running: 3, count: 12 })
     expect(group.projects[0]).toMatchObject({ waiting: 1, running: 3, count: 12 })
   } finally { dates.mockRestore() }
+})
+
+it.each(['started', 'activity', 'attention'] as const)('puts foreground and background work first for %s sorting', sort => {
+  const idle = row('idle', { created_at: '2026-12-01T00:00:00Z', last_event_at: '2026-12-01T00:00:00Z' })
+  const running = row('running', { activity: 'running' })
+  const background = row('background', { background: { active: 1, done: 0, all: 1 } })
+  const done = row('done', { background: { active: 0, done: 1, all: 1 } })
+  const result = ids([idle, running, background, done], sort)
+  expect(new Set(result.slice(0, 2))).toEqual(new Set(['running', 'background']))
+  expect(new Set(result.slice(2))).toEqual(new Set(['idle', 'done']))
 })
