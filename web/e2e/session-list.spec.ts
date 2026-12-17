@@ -60,7 +60,7 @@ for (const width of [1280, 390]) for (const count of [1, 100]) test(`${count} ch
     await expect(page.getByText(/^(Parent:|Child:)/)).toHaveCount(0)
     await expect(page.locator('[data-session-id="child"] .sess-branch')).toHaveText('↳')
     await expect(page.locator('[data-session-id="child"] [data-session-link]')).toHaveAttribute('href', '/sessions/child')
-    const before = await links.evaluateHandle(elements => elements)
+    const before = await page.evaluateHandle(() => [...document.querySelectorAll('[data-session-link]')])
     await expect.poll(() => streams.length).toBe(1)
     const events = Array.from({ length: 60 }, (_, i) => `event: session_upsert\ndata: ${JSON.stringify({ ...child, activity: i % 2 ? 'running' : 'idle', last_event_at: new Date(Date.UTC(2026, 9, 2, 11, 0, i)).toISOString() })}\nid: list:${i + 2}\n\n`).join('')
     await streams[0].fulfill({ contentType: 'text/event-stream', body: events })
