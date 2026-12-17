@@ -574,7 +574,7 @@ export type Project = {
  */
 path: string, };
 
-export type WorkGithubRead = { "kind": "open" } | { "kind": "closed" } | { "kind": "pull", number: number, } | { "kind": "threads", number: number, } | { "kind": "tracked", numbers: number[], } | { "kind": "issue", number: number, };
+export type WorkGithubRead = { "kind": "open", inventory: boolean, } | { "kind": "closed", inventory: boolean, } | { "kind": "pull", number: number, } | { "kind": "threads", number: number, } | { "kind": "tracked", numbers: number[], } | { "kind": "issue", number: number, };
 
 /**
  * One subdirectory in a `browse_directory` answer (ACP core §7).

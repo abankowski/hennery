@@ -759,8 +759,14 @@ impl Hub {
             read,
             variables,
         };
-        match self.probe(host, &request_id, frame, Duration::from_secs(30)).await {
+        match self.probe(host, &request_id, frame, Duration::from_secs(55)).await {
             Ok(HostFrame::WorkGithubResult { result, .. }) => Ok(result),
+            Err(RequestError::Rejected { code, .. }) => match code.as_str() {
+                "busy" => anyhow::bail!("host_github_busy"),
+                "source_limit" | "source_auth" | "source_temporary" => anyhow::bail!(code),
+                _ => anyhow::bail!("host_github_unavailable"),
+            },
+            Err(RequestError::Busy) => anyhow::bail!("host_github_busy"),
             _ => anyhow::bail!("host_github_unavailable"),
         }
     }

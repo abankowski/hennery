@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+## 0.16.1
+
+- Show progress while previewing edited Work rules and reduce GitHub request load during pull request discovery.
+
 ## 0.16.0
 
 - Observe pull requests across multiple repositories in one Work rule using the GitHub CLI on a paired host.

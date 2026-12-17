@@ -105,6 +105,26 @@ it('requires a new preview when a proposed enabled rule changes', async () => {
   })
   expect(server.sent.filter((r) => r.method === 'PUT')).toHaveLength(0)
 })
+it('shows a pending edited rule preview and retries a failed scan without saving', async () => {
+  const rule = { id: 'existing', version: 3, project: 'default', name: 'Reports', provider: 'feed',
+    source: 'https://example.org/reports', author: '', finish: 'Review reports', authority: 'Read',
+    enabled: true, include_existing: true, has_token: false }
+  let finishScan!: (value: Response) => void
+  const scan = new Promise<Response>(resolve => { finishScan = resolve })
+  const server = open('view=rules', {
+    ['GET ' + base + '/work-rules']: json(200, { rules: [rule] }),
+    ['POST ' + base + '/work-rules/preview']: [() => scan, json(200, { matches: 1, existing: 0, examples: [], issue: null })],
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit rule' }))
+  await userEvent.type(screen.getByLabelText('Expected finish'), ' today')
+  await userEvent.click(screen.getByRole('button', { name: 'Preview changes' }))
+  expect(await screen.findByText('Checking the feed for matching work…')).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Checking source…' })).toBeDisabled()
+  await act(async () => finishScan(json(200, { matches: 0, existing: 0, examples: [], issue: 'Feed unavailable' })))
+  await userEvent.click(await screen.findByRole('button', { name: 'Retry preview' }))
+  expect(await screen.findByRole('button', { name: 'Confirm changes' })).toBeEnabled()
+  expect(server.sent.filter(r => r.method === 'PUT')).toHaveLength(0)
+})
 it('keeps unsaved scoped changes editable after a version conflict', async () => {
   const server = open('ticket=ticket-1', {
     ['PATCH ' + base + '/tickets/ticket-1']: json(409, { code: 'conflict', message: 'Ticket changed' }),

@@ -295,9 +295,18 @@ function RuleEditor({
       clear
     )
   }
-  async function save(e: FormEvent) {
-    e.preventDefault()
-    if (needsPreview && !freshPreview) {
+  const [previewing, setPreviewing] = useState(false)
+  const previewBlocked = Boolean(freshPreview?.issue && !(provider === 'github' && freshPreview.accessible_repositories))
+  let submitLabel = 'Save rule'
+  if (previewing) submitLabel = 'Checking source…'
+  else if (needsPreview) {
+    if (previewBlocked) submitLabel = 'Retry preview'
+    else if (freshPreview) submitLabel = initial?.enabled ? 'Confirm changes' : 'Confirm and enable'
+    else submitLabel = initial ? 'Preview changes' : 'Preview first review'
+  }
+  async function runPreview() {
+    setPreviewing(true)
+    try {
       const result = await action.send<{ matches: number; existing: number; examples: string[]; accessible_repositories?: number; issue: string | null }>(
         'POST',
         workApi(hat) + '/work-rules/preview',
@@ -305,6 +314,14 @@ function RuleEditor({
         false
       )
       if (result) setPreview({ ...result, signature })
+    } finally {
+      setPreviewing(false)
+    }
+  }
+  async function save(e: FormEvent) {
+    e.preventDefault()
+    if (needsPreview && (!freshPreview || previewBlocked)) {
+      await runPreview()
       return
     }
     const result = await action.send('PUT', workApi(hat) + '/work-rules/' + encodeURIComponent(id), fields(), false)
@@ -386,6 +403,7 @@ function RuleEditor({
         <input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} />
         Enable discovery
       </label>
+      {previewing && <p role="status">Checking {provider === 'github' ? 'repositories' : 'the feed'} for matching work…</p>}
       {freshPreview && (
         <section className="work-next" aria-label="First review preview">
           <h3>First review</h3>
@@ -402,7 +420,8 @@ function RuleEditor({
               ))}
             </ul>
           )}
-          {freshPreview.issue && <p className="work-warning">{freshPreview.issue}</p>}
+          {freshPreview.issue && <p className="work-warning" role="alert">{freshPreview.issue}</p>}
+          {freshPreview.issue && !previewBlocked && <Button disabled={action.busy} onClick={() => void runPreview()}>Retry preview</Button>}
         </section>
       )}
       {initial?.enabled && !enabled && <p>Already accepted tickets keep running.</p>}
@@ -415,9 +434,9 @@ function RuleEditor({
         <Button
           type="submit"
           variant="primary"
-          disabled={!project.trim() || action.busy || Boolean(needsPreview && freshPreview?.issue && !(provider === 'github' && freshPreview.accessible_repositories))}
+          disabled={!project.trim() || action.busy}
         >
-          {needsPreview ? (freshPreview ? 'Confirm and enable' : 'Preview first review') : 'Save rule'}
+          {submitLabel}
         </Button>
         <Button disabled={action.busy} onClick={done}>
           Cancel
