@@ -68,8 +68,8 @@ it('computes family activity once per member and aggregates waiting and running 
 it.each(['started', 'activity', 'attention'] as const)('puts foreground and background work first for %s sorting', sort => {
   const idle = row('idle', { created_at: '2026-12-01T00:00:00Z', last_event_at: '2026-12-01T00:00:00Z' })
   const running = row('running', { activity: 'running' })
-  const background = row('background', { background: { active: 1, done: 0, all: 1 } })
-  const done = row('done', { background: { active: 0, done: 1, all: 1 } })
+  const background = row('background', { background: { active: 1, done: 0, all: 1, stale: false, items: [] } })
+  const done = row('done', { background: { active: 0, done: 1, all: 1, stale: false, items: [] } })
   const result = ids([idle, running, background, done], sort)
   expect(new Set(result.slice(0, 2))).toEqual(new Set(['running', 'background']))
   expect(new Set(result.slice(2))).toEqual(new Set(['idle', 'done']))
