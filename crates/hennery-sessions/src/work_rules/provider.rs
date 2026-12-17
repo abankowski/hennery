@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Snapshot {
     pub items: Vec<Item>,
+    pub repositories: super::Coverage,
     pub gap: Option<String>,
 }
 pub(super) fn failure(e: &anyhow::Error) -> &'static str {
@@ -115,6 +116,7 @@ fn parse_feed(f: Feed) -> Result<Snapshot> {
         (!f.complete).then(|| "Provider reports incomplete history or coverage.".into())
     };
     Ok(Snapshot {
+        repositories: super::Coverage::new(),
         items: objects.into_values().flatten().collect(),
         gap,
     })
@@ -369,7 +371,14 @@ async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Resul
     // The closed inventory recovers PRs that became ready and closed while
     // the collector was down. Overlap the last check to tolerate concurrent
     // updates during pagination; stable source identities deduplicate replays.
-    let cutoff = r.coverage_through.unwrap_or(r.starts).saturating_sub(300).max(r.starts);
+    let cutoff = r
+        .repository_coverage
+        .get(repository)
+        .and_then(|c| c.through)
+        .or(r.coverage_through)
+        .unwrap_or(r.starts)
+        .saturating_sub(300)
+        .max(r.starts);
     let mut gap = None;
     for closed in [false, true] {
         let mut cursors = BTreeSet::new();
@@ -434,7 +443,11 @@ async fn github(client: &GithubClient<'_>, r: &Saved, repository: &str) -> Resul
             }
         }
     }
-    Ok(Snapshot { items, gap })
+    Ok(Snapshot {
+        items,
+        gap,
+        repositories: super::Coverage::new(),
+    })
 }
 pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppState) -> Result<Snapshot> {
     match r.rule.provider.as_str() {
@@ -448,6 +461,7 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
             };
             let repo_timeout = std::time::Duration::from_secs(220 / r.rule.repositories.len().div_ceil(4) as u64);
             let mut items = Vec::new();
+            let mut repositories = super::Coverage::new();
             let mut gaps = Vec::new();
             for batch in r.rule.repositories.chunks(4) {
                 let mut scans = stream::FuturesOrdered::new();
@@ -464,6 +478,20 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
                         Ok(Err(err)) => Some(failure(&err).into()),
                         Err(_) => Some("Observation timed out.".into()),
                     };
+                    repositories.insert(
+                        repo.clone(),
+                        super::RepositoryCoverage {
+                            issue: gap.clone(),
+                            through: if gap.is_none() {
+                                Some(super::unix_now())
+                            } else {
+                                r.repository_coverage
+                                    .get(repo)
+                                    .and_then(|c| c.through)
+                                    .or(r.coverage_through)
+                            },
+                        },
+                    );
                     if let Some(reason) = gap {
                         gaps.push(format!("{repo}: {reason}"));
                     }
@@ -471,6 +499,7 @@ pub(super) async fn scan(rt: &Runtime, r: &Saved, token: Option<&[u8]>, s: &AppS
             }
             Ok(Snapshot {
                 items,
+                repositories,
                 gap: (!gaps.is_empty()).then(|| gaps.join(" ")),
             })
         }

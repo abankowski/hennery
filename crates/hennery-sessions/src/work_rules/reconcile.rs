@@ -99,7 +99,18 @@ pub(super) fn record_observation(
     Ok(())
 }
 
+#[cfg(test)]
 pub(super) fn apply(store: &crate::store::Store, r: &Saved, items: &[Item], gap: Option<&str>) -> Result<()> {
+    apply_coverage(store, r, items, gap, Coverage::new())
+}
+
+pub(super) fn apply_coverage(
+    store: &crate::store::Store,
+    r: &Saved,
+    items: &[Item],
+    gap: Option<&str>,
+    mut repositories: Coverage,
+) -> Result<()> {
     let mut conn = store.conn();
     let tx = conn.transaction()?;
     let owner = store.owner_id();
@@ -173,6 +184,7 @@ pub(super) fn apply(store: &crate::store::Store, r: &Saved, items: &[Item], gap:
     let issue = if invalid == 0 {
         gap.map(str::to_owned)
     } else {
+        repositories.clear();
         Some(
             format!(
                 "{} {} invalid source record(s) were skipped. Repair those records and recheck the interval.",
@@ -183,7 +195,7 @@ pub(super) fn apply(store: &crate::store::Store, r: &Saved, items: &[Item], gap:
             .to_owned(),
         )
     };
-    tx.execute("UPDATE native_work_rules SET last_attempted_at=?4,coverage_through=CASE WHEN ?5 IS NULL THEN ?4 ELSE coverage_through END,scan_epoch=scan_epoch+1,last_checked_at=?4,next_check=?4+120,issue=?5 WHERE owner_id=?1 AND hat_id=?2 AND id=?3",params![owner,r.hat,r.id,now,issue])?;
+    tx.execute("UPDATE native_work_rules SET repository_coverage=?6,last_attempted_at=?4,coverage_through=CASE WHEN ?5 IS NULL THEN ?4 ELSE coverage_through END,scan_epoch=scan_epoch+1,last_checked_at=?4,next_check=?4+120,issue=?5 WHERE owner_id=?1 AND hat_id=?2 AND id=?3",params![owner,r.hat,r.id,now,issue,serde_json::to_string(&repositories)?])?;
     tx.commit()?;
     Ok(())
 }

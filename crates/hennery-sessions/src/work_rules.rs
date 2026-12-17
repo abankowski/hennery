@@ -3,7 +3,9 @@
 mod handoff;
 mod provider;
 mod reconcile;
-use reconcile::{apply, record_observation};
+#[cfg(test)]
+use reconcile::apply;
+use reconcile::record_observation;
 #[cfg(test)]
 mod reconcile_tests;
 
@@ -73,7 +75,15 @@ pub(crate) struct Intake {
     #[serde(default)]
     pub(crate) related_urls: Vec<String>,
 }
+#[derive(Clone, Deserialize, Serialize)]
+struct RepositoryCoverage {
+    through: Option<i64>,
+    issue: Option<String>,
+}
+type Coverage = std::collections::BTreeMap<String, RepositoryCoverage>;
+
 struct Saved {
+    repository_coverage: Coverage,
     id: String,
     hat: String,
     version: i64,
@@ -101,6 +111,7 @@ impl Saved {
             ("next_check_at", json!(self.next_check)),
             ("last_attempted_at", json!(self.last_attempted)),
             ("coverage_through", json!(self.coverage_through)),
+            ("repository_coverage", json!(self.repository_coverage)),
             (
                 "coverage_gap_since",
                 json!(
@@ -132,14 +143,17 @@ impl Saved {
 fn credential_id(hat: &str, id: &str) -> String {
     format!("{hat}/{id}")
 }
-const SELECT: &str = "SELECT id,hat_id,version,config,starts_at,credential,key_version,last_checked_at,issue,scan_epoch,next_check,coverage_through,last_attempted_at FROM native_work_rules r WHERE owner_id=?1 AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id=r.owner_id AND p.hat_id=r.hat_id)";
+const SELECT: &str = "SELECT id,hat_id,version,config,starts_at,credential,key_version,last_checked_at,issue,scan_epoch,next_check,coverage_through,last_attempted_at,repository_coverage FROM native_work_rules r WHERE owner_id=?1 AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id=r.owner_id AND p.hat_id=r.hat_id)";
 fn saved(row: &rusqlite::Row<'_>) -> rusqlite::Result<Saved> {
     let s: String = row.get(3)?;
     let mut rule: Rule = serde_json::from_str(&s)
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, Box::new(e)))?;
     rule.normalize()
         .map_err(|e| rusqlite::Error::FromSqlConversionFailure(3, rusqlite::types::Type::Text, e.into()))?;
+    let coverage: String = row.get(13)?;
     Ok(Saved {
+        repository_coverage: serde_json::from_str(&coverage)
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, e.into()))?,
         id: row.get(0)?,
         hat: row.get(1)?,
         version: row.get(2)?,
@@ -408,7 +422,7 @@ fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> 
         old.as_ref().and_then(|r| r.key_version)
     };
     tx.execute("INSERT INTO native_work_rules(owner_id,hat_id,id,version,config,starts_at,credential,key_version) VALUES(?1,?2,?3,?4,?5,?6,?7,?8)
-      ON CONFLICT(owner_id,hat_id,id) DO UPDATE SET version=excluded.version,config=excluded.config,credential=excluded.credential,key_version=excluded.key_version,starts_at=CASE WHEN json_extract(native_work_rules.config,'$.enabled')=0 AND json_extract(excluded.config,'$.enabled')=1 THEN excluded.starts_at ELSE native_work_rules.starts_at END,last_checked_at=NULL,last_attempted_at=NULL,coverage_through=NULL,issue=NULL,next_check=0 WHERE owner_id=?1 AND hat_id=?2",
+      ON CONFLICT(owner_id,hat_id,id) DO UPDATE SET version=excluded.version,config=excluded.config,credential=excluded.credential,key_version=excluded.key_version,starts_at=CASE WHEN json_extract(native_work_rules.config,'$.enabled')=0 AND json_extract(excluded.config,'$.enabled')=1 THEN excluded.starts_at ELSE native_work_rules.starts_at END,repository_coverage='{}',last_checked_at=NULL,last_attempted_at=NULL,coverage_through=NULL,issue=NULL,next_check=0 WHERE owner_id=?1 AND hat_id=?2",
       params![owner,hat,id,version,serde_json::to_string(&c.rule)?,now,credential,key])?;
     let result = tx
         .query_row(
@@ -531,12 +545,18 @@ async fn observe(s: &AppState, r: Saved) -> (String, String) {
             provider::scan(rt, &r, token.as_deref().map(Vec::as_slice), s),
         )
         .await??;
-        apply(&s.store, &r, &snapshot.items, snapshot.gap.as_deref())
+        reconcile::apply_coverage(
+            &s.store,
+            &r,
+            &snapshot.items,
+            snapshot.gap.as_deref(),
+            snapshot.repositories,
+        )
     }
     .await;
     if let Err(e) = result {
         let reason = provider::failure(&e);
-        if let Err(err)=s.store.conn().execute("UPDATE native_work_rules SET last_attempted_at=?5,next_check=?5+120,issue=?6 WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND scan_epoch=?7",params![s.store.owner_id(),r.hat,r.id,r.version,unix_now(),reason,r.scan_epoch]){tracing::warn!(%err,"could not record Work observation gap");}
+        if let Err(err)=s.store.conn().execute("UPDATE native_work_rules SET repository_coverage='{}',last_attempted_at=?5,next_check=?5+120,issue=?6 WHERE owner_id=?1 AND hat_id=?2 AND id=?3 AND version=?4 AND scan_epoch=?7",params![s.store.owner_id(),r.hat,r.id,r.version,unix_now(),reason,r.scan_epoch]){tracing::warn!(%err,"could not record Work observation gap");}
     }
     (r.hat, r.id)
 }
@@ -840,9 +860,9 @@ pub(crate) fn ticket_links_in(tx: &Transaction<'_>, store: &crate::store::Store,
         (SELECT group_concat(DISTINCT detail) FROM (
             SELECT detail FROM native_work_observations o WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url
             UNION SELECT detail FROM native_work_intake_observations i WHERE i.owner_id=l.owner_id AND i.hat_id=l.hat_id AND i.url=l.url))
-        ,(SELECT group_concat(DISTINCT r.issue) FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url)
-        ,(SELECT min(r.last_checked_at) FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url)
-        ,(SELECT min(coalesce(r.coverage_through,r.starts_at)) FROM native_work_observations o JOIN native_work_rules r ON r.owner_id=o.owner_id AND r.hat_id=o.hat_id AND r.id=o.rule WHERE o.owner_id=l.owner_id AND o.hat_id=l.hat_id AND o.url=l.url AND r.issue IS NOT NULL)
+        ,(SELECT group_concat(DISTINCT c.issue) FROM native_work_object_coverage c WHERE c.owner_id=l.owner_id AND c.hat_id=l.hat_id AND c.url=l.url)
+        ,(SELECT min(c.last_checked_at) FROM native_work_object_coverage c WHERE c.owner_id=l.owner_id AND c.hat_id=l.hat_id AND c.url=l.url)
+        ,(SELECT min(c.through) FROM native_work_object_coverage c WHERE c.owner_id=l.owner_id AND c.hat_id=l.hat_id AND c.url=l.url AND c.issue IS NOT NULL)
         FROM native_work_links l WHERE l.owner_id=?1 AND l.hat_id=?2 AND l.ticket_id=?3 ORDER BY l.url")?;
     let mut items=q.query_map(params![store.owner_id(),hat,id],|r|Ok(json!({"url":r.get::<_,String>(0)?,"external_owner":r.get::<_,Option<String>>(1)?,"observation":r.get::<_,Option<String>>(2)?.unwrap_or_default(),"issue":r.get::<_,Option<String>>(3)?,"last_checked_at":r.get::<_,Option<i64>>(4)?,"coverage_gap_since":r.get::<_,Option<i64>>(5)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
     for source in &mut items {
@@ -893,6 +913,7 @@ async fn preview_rule(s: &AppState, hat: &str, mut p: Preview) -> Result<Value> 
         "version_conflict"
     );
     let r = Saved {
+        repository_coverage: Coverage::new(),
         id,
         hat: hat.into(),
         version: 0,
@@ -944,7 +965,7 @@ async fn preview_rule(s: &AppState, hat: &str, mut p: Preview) -> Result<Value> 
     }
     observer_access(&tx, s.store.owner_id(), hat, r.rule.observer_host_id.as_deref())?;
     Ok(
-        json!({"matches":candidates.len(),"existing":existing,"examples":candidates.iter().take(5).map(|i|&i.title).collect::<Vec<_>>(),"issue":snapshot.gap}),
+        json!({"accessible_repositories":snapshot.repositories.values().filter(|c|c.issue.is_none()).count(),"matches":candidates.len(),"existing":existing,"examples":candidates.iter().take(5).map(|i|&i.title).collect::<Vec<_>>(),"issue":snapshot.gap}),
     )
 }
 
