@@ -18,6 +18,7 @@ import { Link, navigate, useLocation } from '../../router'
 import { TicketDetail, TicketEditor, TicketBadge } from './Ticket'
 import { ProjectRules, TakeOver } from './Rules'
 import { useWorkMutation } from './useWorkMutation'
+import WorkMarkdown from './WorkMarkdown'
 import '../../styles/work.css'
 
 export default function Work() {
@@ -394,8 +395,8 @@ function TicketList({
                     </span>
                   ))}
                 </div>
-                {t.next_action && <p>{t.next_action}</p>}
               </Link>
+              {t.next_action && <WorkMarkdown>{t.next_action}</WorkMarkdown>}
             </li>
           ))}
         </ul>

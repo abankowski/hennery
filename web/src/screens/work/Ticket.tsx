@@ -1,8 +1,9 @@
+import WorkMarkdown from './WorkMarkdown'
+import { SourceLink, SourceObservation } from './WorkSource'
 import { useEffect, useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
 import {
   execApi,
-  externalUrl,
   priorityLabels,
   shortId,
   statusLabel,
@@ -306,8 +307,8 @@ function Criteria({
         <ul className="work-plain">
           {entries.map((c, i) => (
             <li key={i}>
-              <strong>{c.text}</strong>
-              {c.evidence && <p className="work-prose">{c.evidence}</p>}
+              <WorkMarkdown inline>{c.text}</WorkMarkdown>
+              {c.evidence && <WorkMarkdown>{c.evidence}</WorkMarkdown>}
               {editing?.index === i ? (
                 <form
                   onSubmit={async (e) => {
@@ -467,7 +468,6 @@ export function TicketDetail({
       : resolvingPause
         ? 'Verify the outcome of the previous external action before resuming.'
         : ''
-  const link = t.source && externalUrl(t.source.url)
   function startTransition(status: TicketStatus) {
     setTransition({ status, version: t!.version })
     setReason('')
@@ -510,7 +510,7 @@ export function TicketDetail({
       {t.status === 'blocked' && execution.data?.runtime_question && (
         <section className="work-panel work-question">
           <h3>Your decision</h3>
-          <p>{question}</p>
+          <WorkMarkdown>{question}</WorkMarkdown>
           <Link to={'/sessions/' + encodeURIComponent(execution.data.runtime_question.session_id)}>
             Answer in session
           </Link>
@@ -536,7 +536,7 @@ export function TicketDetail({
           }}
         >
           <h3>Your decision</h3>
-          <p className="work-prose">{question}</p>
+          <WorkMarkdown>{question}</WorkMarkdown>
           {uncertain && (
             <Select
               label="Verified external outcome"
@@ -556,7 +556,7 @@ export function TicketDetail({
           {previousAnswer && !uncertain && !answer && baseVersion === null && (
             <section>
               <h4>Previous answer</h4>
-              <p className="work-prose">{previousAnswer.answer}</p>
+              <WorkMarkdown>{previousAnswer.answer}</WorkMarkdown>
               <Button type="button" disabled={action.busy} onClick={async () => {
                 const updated = await action.send<Ticket>('POST', execApi(hat, id) + '/answer', {
                   expected_version: t.version,
@@ -604,11 +604,11 @@ export function TicketDetail({
           update={async (fields, version) => Boolean(await patch(t, fields, version))}
         />
       )}
-      {execution.data?.reason && <p className="work-meta">{execution.data.reason}</p>}
+      {execution.data?.reason && <div className="work-meta"><WorkMarkdown>{execution.data.reason}</WorkMarkdown></div>}
       {t.next_action && !question && (
         <section className="work-next">
           <h3>Next move</h3>
-          <p className="work-prose">{t.next_action}</p>
+          <WorkMarkdown>{t.next_action}</WorkMarkdown>
           {current?.next_check && <p>Next check {when(current.next_check)}</p>}
         </section>
       )}
@@ -621,7 +621,7 @@ export function TicketDetail({
       {current?.checkpoint && (
         <details className="work-panel">
           <summary>Last checkpoint</summary>
-          <p className="work-prose">{current.checkpoint}</p>
+          <WorkMarkdown>{current.checkpoint}</WorkMarkdown>
         </details>
       )}
       {execution.data?.enabled === false && ['queued', 'working', 'waiting'].includes(t.status) && (
@@ -805,7 +805,7 @@ export function TicketDetail({
       {t.description && (
         <section className="work-panel">
           <h3>Description</h3>
-          <p className="work-prose">{t.description}</p>
+          <WorkMarkdown>{t.description}</WorkMarkdown>
         </section>
       )}
       <Criteria
@@ -833,7 +833,7 @@ export function TicketDetail({
                 })
               }
             />
-            {s.text}
+            <WorkMarkdown inline>{s.text}</WorkMarkdown>
           </label>
         ))}
         <Button small onClick={() => setEdit(t)}>
@@ -880,9 +880,9 @@ export function TicketDetail({
         <summary>Scope and authority</summary>
         <dl className="work-facts">
           <dt>Original request</dt>
-          <dd>{t.original_request || t.title}</dd>
+          <dd><WorkMarkdown>{t.original_request || t.title}</WorkMarkdown></dd>
           <dt>Permitted actions</dt>
-          <dd>{t.authority || 'External actions require permission.'}</dd>
+          <dd><WorkMarkdown>{t.authority || 'External actions require permission.'}</WorkMarkdown></dd>
         </dl>
       </details>
       <section className="work-panel">
@@ -898,15 +898,9 @@ export function TicketDetail({
         <ul className="work-plain">
           {sources.data?.sources.map((s) => (
             <li key={s.url}>
-              {externalUrl(s.url) ? (
-                <a href={externalUrl(s.url)!} rel="noreferrer">
-                  {s.url}
-                </a>
-              ) : (
-                <span>{s.url}</span>
-              )}
+              <SourceLink url={s.url} />
               {s.external_owner && <p>External steward · {s.external_owner}</p>}
-              {s.observation && <p>{s.observation}</p>}
+              {s.observation && <SourceObservation url={s.url} text={s.observation} />}
               {s.issue && (
                 <p className="work-warning">
                   {s.issue}
@@ -954,13 +948,7 @@ export function TicketDetail({
       {t.source && !sources.data?.sources.some((s) => s.url === t.source?.url) && (
         <section className="work-panel">
           <h3>Source</h3>
-          {link ? (
-            <a href={link} rel="noreferrer">
-              {t.source.url}
-            </a>
-          ) : (
-            <span>{t.source.url}</span>
-          )}
+          <SourceLink url={t.source.url} />
         </section>
       )}
       <details className="work-panel">
@@ -975,7 +963,12 @@ export function TicketDetail({
               <p>
                 {when(a.started_at)} · <AttemptSession sessionId={a.session_id} />
               </p>
-              {a.checkpoint && <p className="work-prose">{a.checkpoint}</p>}
+              {a.checkpoint && (
+                <details>
+                  <summary aria-label={`Checkpoint for attempt ${a.generation}`}>Checkpoint</summary>
+                  <WorkMarkdown>{a.checkpoint}</WorkMarkdown>
+                </details>
+              )}
             </li>
           ))}
         </ol>
@@ -1015,7 +1008,7 @@ function TicketHistory({ hat, ticket }: { hat: string; ticket: Ticket }) {
       <ol className="work-plain">
         {entries.map((h) => (
           <li key={h.version}>
-            {h.summary}
+            <WorkMarkdown>{h.summary}</WorkMarkdown>
             <div className="work-meta">
               {h.actor} · {when(h.at)}
             </div>
