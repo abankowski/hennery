@@ -1,0 +1,257 @@
+import { act, render, screen, waitFor } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { afterEach, expect, it } from 'vitest'
+import App from '../../App'
+import { hat, host } from '../../test-fixtures'
+import { FULL, json, stubServer, type Answer } from '../../test-server'
+import type { Ticket } from '../../api/work'
+
+const ticket: Ticket = {
+  id: 'ticket-1',
+  hat_id: 'hat-b',
+  project: 'default',
+  title: 'Collect results',
+  original_request: 'Collect results',
+  description: '',
+  authority: '',
+  steps: [],
+  criteria: [],
+  dependencies: [],
+  labels: [],
+  milestone: null,
+  parent_id: null,
+  priority: 2,
+  created_at: 1,
+  updated_at: 2,
+  source: null,
+  result: '',
+  next_action: '',
+  status: 'queued',
+  version: 3,
+  reviewed_version: 1,
+  archived: false,
+}
+const base = '/api/hats/hat-b'
+function open(view: string, routes: Record<string, Answer | Answer[]> = {}) {
+  history.replaceState(null, '', '/work?hat=hat-b&' + view)
+  const server = stubServer({
+    'GET /api/capabilities': json(200, { ...FULL, features: ['native_work'] }),
+    'GET /api/hats': json(200, [hat()]),
+    'GET /api/hosts': json(200, [host()]),
+    ['GET ' + base + '/tickets?limit=100']: json(200, { tickets: [ticket], next_cursor: null }),
+    ['GET ' + base + '/work-rules']: json(200, { rules: [] }),
+    ['GET ' + base + '/tickets/ticket-1']: json(200, ticket),
+    ['GET ' + base + '/tickets/ticket-1/sources']: json(200, { sources: [] }),
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, { enabled: true, attempts: [], question: null }),
+    ['GET ' + base + '/ticket-categories?project=default']: json(200, { labels: [], milestones: [] }),
+    ['GET ' + base + '/work/runner?project=default']: json(200, null),
+    ...routes,
+  })
+  render(<App fetchImpl={server.fetch} />)
+  return server
+}
+afterEach(() => history.replaceState(null, '', '/'))
+it('captures a title-only request and retries the same uncertain create with its original key', async () => {
+  const server = open('view=new', {
+    ['POST ' + base + '/tickets']: [json(503, { code: 'unavailable', message: 'Retry later' }), json(201, ticket)],
+  })
+  await userEvent.type(await screen.findByLabelText('Title'), ticket.title)
+  const create = screen.getByRole('button', { name: 'Create ticket' })
+  await userEvent.click(create)
+  expect(await screen.findByRole('alert')).toHaveTextContent('Retry later')
+  await userEvent.click(create)
+  expect(await screen.findByRole('heading', { name: ticket.title })).toBeVisible()
+  const requests = server.sent.filter((r) => r.method === 'POST' && r.path === base + '/tickets')
+  expect(requests.map((r) => r.body)).toEqual([
+    expect.objectContaining({ title: ticket.title, request_key: expect.any(String), criteria: [] }),
+    requests[0].body,
+  ])
+})
+it('acknowledges only filtered changes using their observed versions across pages', async () => {
+  const late = { ...ticket, id: 'ticket-2', title: 'Validate report', version: 7 }
+  const server = open('', {
+    ['GET ' + base + '/tickets?limit=100']: json(200, { tickets: [ticket], next_cursor: ticket.id }),
+    ['GET ' + base + '/tickets?limit=100&after=' + ticket.id]: json(200, { tickets: [late], next_cursor: null }),
+    ['POST ' + base + '/tickets/reviewed']: json(204),
+  })
+  await screen.findByText(late.title)
+  await userEvent.click(screen.getByRole('button', { name: /Changes/ }))
+  await userEvent.type(screen.getByLabelText('Find tickets'), 'report')
+  await userEvent.click(screen.getByRole('button', { name: 'Mark 1 reviewed' }))
+  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/reviewed'))?.body).toEqual({
+    tickets: [{ id: late.id, version: late.version }],
+  })
+})
+it('requires a new preview when a proposed enabled rule changes', async () => {
+  const preview = base + '/work-rules/preview'
+  const server = open('view=rules', {
+    ['POST ' + preview]: json(200, { matches: 2, existing: 1, issue: null, examples: ['Report received'] }),
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'New rule' }))
+  await userEvent.type(screen.getByLabelText('Rule name'), 'Reports')
+  await userEvent.selectOptions(screen.getByLabelText('Source type'), 'feed')
+  await userEvent.type(screen.getByLabelText('Feed URL'), 'https://example.org/reports')
+  await userEvent.type(screen.getByLabelText('Expected finish'), 'Review report')
+  await userEvent.type(screen.getByLabelText('Permitted actions'), 'Read reports')
+  await userEvent.click(screen.getByLabelText('Enable discovery'))
+  await userEvent.click(screen.getByRole('button', { name: 'Preview first review' }))
+  await screen.findByRole('button', { name: 'Confirm and enable' })
+  await userEvent.type(screen.getByLabelText('Expected finish'), ' today')
+  await screen.findByRole('button', { name: 'Preview first review' })
+  expect(server.sent.find((r) => r.path === preview)?.body).toMatchObject({
+    source: 'https://example.org/reports',
+    project: 'default',
+    enabled: true,
+  })
+  expect(server.sent.filter((r) => r.method === 'PUT')).toHaveLength(0)
+})
+it('keeps unsaved scoped changes editable after a version conflict', async () => {
+  const server = open('ticket=ticket-1', {
+    ['PATCH ' + base + '/tickets/ticket-1']: json(409, { code: 'conflict', message: 'Ticket changed' }),
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Edit ticket' }))
+  await userEvent.type(screen.getByLabelText('Title'), ' again')
+  const save = screen.getByRole('button', { name: 'Save changes' })
+  expect(save).toBeDisabled()
+  await userEvent.click(screen.getByLabelText(/Confirm the updated scope/))
+  await userEvent.click(save)
+  await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('Ticket changed'))
+  expect(screen.getByLabelText('Title')).toHaveValue(ticket.title + ' again')
+  const patch = server.sent.find((r) => r.method === 'PATCH')?.body
+  expect(patch).toMatchObject({ expected_version: 3, scope_confirmed: true })
+  expect(patch).not.toHaveProperty('project')
+})
+it('discards an answer drafted before the ticket question changed', async () => {
+  const before = { ...ticket, status: 'blocked', next_action: 'Include the draft report?' }
+  const after = { ...before, version: 4, next_action: 'Publish the final report?' }
+  let current = before
+  const server = open('ticket=ticket-1', { ['GET ' + base + '/tickets/ticket-1']: () => json(200, current) })
+  await userEvent.type(await screen.findByLabelText('Answer'), 'Yes, include it')
+  current = after
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  await screen.findByText(after.next_action)
+  expect(screen.queryByRole('button', { name: 'Submit answer' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Review changed question' }))
+  expect(screen.getByLabelText('Answer')).toHaveValue('')
+  expect(server.sent.some((r) => r.path.endsWith('/answer'))).toBe(false)
+})
+it('can attach a second observed source to an existing ticket without cloning it', async () => {
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1/sources']: json(200, {
+      sources: [
+        { url: 'https://example.org/first', external_owner: 'Review desk', observation: 'Waiting on validation' },
+      ],
+    }),
+    ['POST ' + base + '/work-intake']: json(200, ticket),
+  })
+  expect(await screen.findByText('External steward · Review desk')).toBeVisible()
+  await userEvent.click(screen.getByRole('link', { name: 'Link existing work' }))
+  expect(await screen.findByLabelText('Ticket', { selector: 'select' })).toHaveValue(ticket.id)
+  await userEvent.type(screen.getByLabelText('Source link'), 'https://example.org/second')
+  await userEvent.click(screen.getByRole('button', { name: 'Find or create ticket' }))
+  await screen.findByRole('heading', { name: ticket.title })
+  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/work-intake'))?.body).toMatchObject({
+    url: 'https://example.org/second',
+    project: ticket.project,
+    ticket_id: ticket.id,
+  })
+})
+it('sends runtime permission answers to the owning session', async () => {
+  const question = { ...ticket, status: 'blocked', next_action: 'Answer the pending request in the assigned session' }
+  open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, question),
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, {
+      enabled: true,
+      attempts: [],
+      runtime_question: { session_id: 'assigned', pending_id: 'ask', kind: 'permission' },
+    }),
+  })
+  expect(await screen.findByRole('link', { name: 'Answer in session' })).toHaveAttribute('href', '/sessions/assigned')
+  expect(screen.queryByLabelText('Answer')).toBeNull()
+})
+it('recovers a lost result while keeping the completed ticket closed', async () => {
+  const done = { ...ticket, status: 'done', result: '/api/sessions/worker/artifacts/item/1' }
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: json(200, done),
+    ['GET ' + base + '/tickets/ticket-1/results']: json(200, {
+      results: [
+        {
+          result: done.result,
+          criteria: [],
+          at: 2,
+          actor: 'worker',
+          version: 3,
+          kind: 'artifact',
+          availability: 'lost',
+          href: null,
+          check: null,
+        },
+      ],
+      next_before: null,
+    }),
+    ['PATCH ' + base + '/tickets/ticket-1']: json(200, { ...done, version: 4, result: 'Inspection complete' }),
+  })
+  expect(await screen.findByText('Result lost')).toBeVisible()
+  expect(screen.queryByRole('link', { name: 'Download revision' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Update result' }))
+  const result = screen.getByLabelText('Recovered result or current link')
+  await userEvent.clear(result)
+  await userEvent.type(result, 'Inspection complete')
+  await userEvent.click(screen.getByRole('button', { name: 'Save result record' }))
+  await waitFor(() =>
+    expect(server.sent.find((r) => r.method === 'PATCH')?.body).toMatchObject({
+      result: 'Inspection complete',
+      expected_version: 3,
+    })
+  )
+  expect(server.sent.find((r) => r.method === 'PATCH')?.body).not.toHaveProperty('status')
+})
+it('forgets previously loaded ticket details when the hat is removed', async () => {
+  let authorized = true
+  open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets?limit=100']: () =>
+      authorized
+        ? json(200, { tickets: [ticket], next_cursor: null })
+        : json(404, { code: 'ticket_not_found', message: 'Hat unavailable' }),
+  })
+  await screen.findByRole('heading', { name: ticket.title })
+  authorized = false
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  expect(await screen.findByRole('alert')).toHaveTextContent('Hat unavailable')
+  await waitFor(() => expect(screen.queryByRole('heading', { name: ticket.title })).toBeNull())
+})
+it('preserves attempt history and verifies a deleted session stopped using its generation', async () => {
+  const confirmPath = base + '/work/tickets/ticket-1/confirm-stop'
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, {
+      enabled: true,
+      attempts: [{ generation: 4, phase: 'stopping', session_id: null, checkpoint: 'Saved report', started_at: 20 }],
+      stop_verification: { generation: 4, session_id: null },
+    }),
+    ['POST ' + confirmPath]: json(200, { ...ticket, version: 4 }),
+  })
+  await userEvent.click(await screen.findByText('Execution and attempts · 1'))
+  expect(screen.getByText('Attempt 4 · stopping')).toBeVisible()
+  expect(screen.getAllByText('Session deleted')).toHaveLength(3)
+  expect(screen.queryByRole('link', { name: 'Open session' })).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Inspect the previous session' })).toBeNull()
+  await userEvent.click(screen.getByRole('button', { name: 'Record stop verification' }))
+  const confirm = screen.getByRole('button', { name: 'Confirm previous session stopped' })
+  expect(confirm).toBeDisabled()
+  await userEvent.type(screen.getByLabelText('Evidence that the session stopped'), 'Verified process exit on host')
+  await userEvent.click(screen.getByLabelText('I verified the previous process can no longer act'))
+  await userEvent.click(confirm)
+  await waitFor(() =>
+    expect(server.sent.find((r) => r.path === confirmPath)?.body).toEqual({
+      confirmed: true,
+      expected_version: ticket.version,
+      generation: 4,
+      evidence: 'Verified process exit on host',
+      request_key: expect.any(String),
+    })
+  )
+})

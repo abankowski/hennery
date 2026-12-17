@@ -89,7 +89,7 @@ export type PluginLease = { namespace_epoch: string, lease_until: number, };
  */
 export type PluginDeletionReceipt = { owner_id: string, hat_id: string, request_id: string, status: ForgetStatus, };
 
-export type InputOrigin = { "kind": "operator", } | { "kind": "external_client", client_id: string, operation_id: string,
+export type InputOrigin = { "kind": "operator", } | { "kind": "work", ticket_id: string, generation: number, } | { "kind": "external_client", client_id: string, operation_id: string,
 /**
  * Explicit operator marker (never inferred): this client is a
  * background inbox watch/worker automation. Defaulted for events

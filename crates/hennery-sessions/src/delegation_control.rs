@@ -611,7 +611,10 @@ impl Store {
         let next = rows.last().map(|row| row.0.clone());
         for (operation, source, child, pending, request, revision, answer, host) in rows {
             let tx = conn.transaction()?;
-            if !self.transfer_in(&tx, &source, &child, revision)? || !hub.is_ready(&host) {
+            if !self.transfer_in(&tx, &source, &child, revision)?
+                || !self.work_answer_allowed_in(&tx, &child, &pending)?
+                || !hub.is_ready(&host)
+            {
                 continue;
             }
             tx.execute(

@@ -529,9 +529,11 @@ async fn run_collector(args: CollectorArgs) -> Result<()> {
     // (plan 8a decision 8; `KeyUnavailable` tells that case apart).
     let keys = hennery_gateway::key::KeySource::from_env(&data_dir)?;
     let (gateway, proxy) = start_gateway(&db, &keys, &state, &egress, hennery_gateway::probe::EVERY).await?;
+    state.work_observer = Some(gateway.runtime.clone());
     state.offline_threshold = std::time::Duration::from_secs(args.host_offline_secs);
     hennery_sessions::offline::after_startup(&state);
     hennery_sessions::sweep::after_startup(&state);
+    hennery_sessions::work_runner::start(&state);
     hennery_sessions::files::start_cleanup(&state);
     hennery_sessions::delegation_worker::after_startup(&state);
     hennery_sessions::workspaces::after_startup(&state);
@@ -1349,13 +1351,18 @@ async fn start_gateway(
     egress: &hennery_kernel::egress::Egress,
     every: std::time::Duration,
 ) -> Result<(hennery_gateway::api::GatewayState, hennery_gateway::proxy::ProxyState)> {
-    let gateway = hennery_gateway::open(
+    let work_key = hennery_sessions::work_rules::key_probe(&state.store)?;
+    let gateway = hennery_gateway::open_with_stored_secrets(
         db,
         keys,
         state.operator.clone(),
         egress.clone(),
         std::sync::Arc::new(state.push.clone()),
+        work_key.is_some(),
     )?;
+    if let Some(probe) = work_key {
+        probe.check(&gateway.runtime.key)?;
+    }
     state.store.set_session_mcp(std::sync::Arc::new(
         hennery_gateway::session::GatewayMcp::for_collector(&gateway),
     ));

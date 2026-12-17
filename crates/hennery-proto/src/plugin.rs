@@ -9,6 +9,11 @@ use ts_rs::TS;
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum InputOrigin {
     Operator {},
+    Work {
+        ticket_id: String,
+        #[ts(type = "number")]
+        generation: i64,
+    },
     ExternalClient {
         client_id: String,
         operation_id: String,

@@ -240,7 +240,7 @@ impl Harness {
                 &AgentIsolation([("claude".into(), McpIsolation::ClaudeStrict)].into_iter().collect()),
             )
             .unwrap();
-        let state = AppState::new(Store::open(&db).unwrap(), hosts, operator);
+        let mut state = AppState::new(Store::open(&db).unwrap(), hosts, operator);
         let gateway_store = Arc::new(GatewayStore::open(&db).unwrap());
         let runtime = Arc::new(hennery_gateway::runtime::Runtime::new(
             gateway_store.clone(),
@@ -253,6 +253,7 @@ impl Harness {
             runtime,
             operator: state.operator.clone(),
         };
+        state.work_observer = Some(gateway.runtime.clone());
         state
             .store
             .set_session_mcp(Arc::new(GatewayMcp::for_collector(&gateway)));
@@ -1158,4 +1159,259 @@ async fn tool_deadline_bounds_an_unanswered_host_probe_and_reclaims_request_perm
     assert_eq!(call["result"]["structuredContent"]["code"], "request_timeout");
     let ping = h.rpc(json!({"jsonrpc":"2.0","id":2,"method":"ping"})).await;
     assert_eq!(ping["result"], json!({}));
+}
+
+#[tokio::test]
+async fn native_work_capture_uses_delivered_project_and_current_operator_turn() {
+    let h = Harness::new().await;
+    let db = h._dir.path().join("hennery.db");
+    let conn = hennery_kernel::db::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency)
+        VALUES(?1,?2,'alpha','host','claude','/project',1,1)",
+        [h.state.store.owner_id(), &h.hat],
+    )
+    .unwrap();
+    let attach = |id: &str, path: &str| {
+        h.state
+            .store
+            .create_session_with_mcp(
+                id,
+                "host",
+                "claude",
+                path,
+                &h.hat,
+                None,
+                McpContext {
+                    source_policy: false,
+                    native_sources: false,
+                    capable: true,
+                    isolation: McpIsolation::ClaudeStrict,
+                    rules_name_other_hats: false,
+                },
+            )
+            .unwrap()
+            .unwrap()
+            .servers
+    };
+    let other = attach("unrelated", "/unrelated");
+    assert!(
+        !other
+            .iter()
+            .any(|d| matches!(d,McpServer::Http{name,..} if name=="hennery_work"))
+    );
+    let servers = attach("intake", "/project");
+    let (url, token) = servers
+        .into_iter()
+        .find_map(|s| match s {
+            McpServer::Http { name, url, headers } if name == "hennery_work" => {
+                Some((url, headers[0].value.strip_prefix("Bearer ").unwrap().to_owned()))
+            }
+            _ => None,
+        })
+        .expect("matching runner should deliver native Work");
+    assert!(url.ends_with("/mcp/builtin/work"));
+    let endpoint = h.url.replace("/mcp/builtin/hennery", "/mcp/builtin/work");
+    let rpc = |token: String, message: Value| {
+        let endpoint = endpoint.clone();
+        async move {
+            Client::new()
+                .post(endpoint)
+                .bearer_auth(token)
+                .header("accept", "application/json, text/event-stream")
+                .json(&message)
+                .send()
+                .await
+                .unwrap()
+        }
+    };
+    let discover = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
+    assert_ne!(rpc(h.token.clone(), discover.clone()).await.status(), StatusCode::OK);
+    let list = rpc(token.clone(), discover).await.json::<Value>().await.unwrap();
+    assert!(
+        list["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|t| t["name"] == "work_capture")
+    );
+    h.state
+        .store
+        .ingest(
+            "intake",
+            1,
+            &hennery_proto::frames::SessionBody::session_started("r", "intake"),
+        )
+        .unwrap();
+    let capture = json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"work_capture","arguments":{"request_key":"capture-1","title":"Prepare the report"}}});
+    let before = rpc(token.clone(), capture.clone()).await.json::<Value>().await.unwrap();
+    assert_eq!(before["result"]["structuredContent"]["code"], "operator_required");
+    assert!(
+        h.state
+            .store
+            .open_turn(
+                "intake",
+                "turn1",
+                &[json!({"type":"text","text":"Prepare the report from https://example.test/reports/1 and https://example.test/reports/2"})]
+            )
+            .unwrap()
+    );
+    let first = rpc(token.clone(), capture.clone()).await.json::<Value>().await.unwrap();
+    assert_eq!(first["result"]["isError"], false, "{first}");
+    let ticket = &first["result"]["structuredContent"];
+    assert_eq!(ticket["project"], "alpha");
+    let ticket_url = reqwest::Url::parse(ticket["ticket_url"].as_str().unwrap()).unwrap();
+    assert_eq!(ticket_url.origin().ascii_serialization(), ORIGIN);
+    assert_eq!(ticket_url.path(), "/work");
+    let mut query = ticket_url.query_pairs();
+    let (key, value) = query.next().unwrap();
+    assert_eq!(key, "hat");
+    assert_eq!(value, h.hat);
+    let (key, value) = query.next().unwrap();
+    assert_eq!(key, "ticket");
+    assert_eq!(value, ticket["id"].as_str().unwrap());
+    assert_eq!(
+        ticket["original_request"],
+        "Prepare the report from https://example.test/reports/1 and https://example.test/reports/2"
+    );
+    let from_url = json!({"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"work_capture","arguments":{"request_key":"import-1","title":"Review the referenced report","source_url":"https://example.test/reports/1","related_urls":["https://example.test/reports/2"]}}});
+    let imported = rpc(token.clone(), from_url.clone())
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(imported["result"]["isError"], false, "{imported}");
+    let from_source = &imported["result"]["structuredContent"];
+    assert_eq!(from_source["source"]["url"], "https://example.test/reports/1");
+    let links: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM native_work_links WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3",
+            [h.state.store.owner_id(), &h.hat, from_source["id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(links, 2);
+    assert_eq!(from_source["original_request"], ticket["original_request"]);
+    assert!(from_source["description"].as_str().unwrap().contains("verify"));
+    let again = rpc(token.clone(), from_url).await.json::<Value>().await.unwrap();
+    assert_eq!(again["result"]["structuredContent"], *from_source);
+
+    let replay = rpc(token.clone(), capture).await.json::<Value>().await.unwrap();
+    assert_eq!(replay["result"]["structuredContent"], *ticket);
+    // A genuine attached project session may capture an operator's request,
+    // but that alone does not grant it write access to the captured ticket.
+    let report = |version: &Value| json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"work_report","arguments":{"outcome":"checkpoint","note":"Persisted a draft","request_key":"progress-1","expected_version":version}}});
+    let stranger = rpc(token.clone(), report(&ticket["version"]))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(
+        stranger["result"]["structuredContent"]["code"],
+        "work_assignment_changed"
+    );
+    let id = ticket["id"].as_str().unwrap();
+    let to_working =
+        serde_json::from_value(json!({"request_key":"assign","expected_version":ticket["version"],"status":"working"}))
+            .unwrap();
+    let working = h
+        .state
+        .store
+        .update_ticket(&h.hat, id, "controller", &to_working)
+        .unwrap();
+    conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget) VALUES(?1,?2,1,'intake','host','claude','/project','running',1)",[h.state.store.owner_id(),id]).unwrap();
+    let applied = rpc(token.clone(), report(&json!(working.version)))
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert_eq!(applied["result"]["isError"], false, "{applied}");
+    let reopen = Store::open(&db).unwrap();
+    let saved = reopen.get_ticket(&h.hat, id).unwrap();
+    assert_eq!(saved.next_action, "Persisted a draft");
+    let pause = serde_json::from_value(
+        json!({"request_key":"operator-pause","expected_version":saved.version,"status":"paused"}),
+    )
+    .unwrap();
+    let paused = reopen.update_ticket(&h.hat, id, "operator", &pause).unwrap();
+    let mut stale = report(&json!(paused.version));
+    stale["params"]["arguments"]["request_key"] = json!("after-pause");
+    let denied = rpc(token, stale).await.json::<Value>().await.unwrap();
+    assert_eq!(denied["result"]["structuredContent"]["code"], "work_assignment_changed");
+    let finisher = attach("finisher", "/project")
+        .into_iter()
+        .find_map(|server| match server {
+            McpServer::Http { name, headers, .. } if name == "hennery_work" => {
+                Some(headers[0].value.strip_prefix("Bearer ").unwrap().to_owned())
+            }
+            _ => None,
+        })
+        .unwrap();
+    h.state
+        .store
+        .ingest(
+            "finisher",
+            1,
+            &hennery_proto::frames::SessionBody::session_started("r", "finisher"),
+        )
+        .unwrap();
+    let source_id = from_source["id"].as_str().unwrap();
+    let to_working = serde_json::from_value(
+        json!({"request_key":"assign-source","expected_version":from_source["version"],"status":"working"}),
+    )
+    .unwrap();
+    let working = h
+        .state
+        .store
+        .update_ticket(&h.hat, source_id, "controller", &to_working)
+        .unwrap();
+    conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget) VALUES(?1,?2,1,'finisher','host','claude','/project','running',1)",[h.state.store.owner_id(),source_id]).unwrap();
+    let criteria=working.criteria.iter().map(|criterion|json!({"text":criterion.text,"evidence":"Verified the final report against both referenced documents."})).collect::<Vec<_>>();
+    let done = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_report","arguments":{"request_key":"verified-result","outcome":"done","note":"Delivered the verified result","result":"Report summary: both references agree.","criteria":criteria,"expected_version":working.version}}});
+    let closed = rpc(finisher.clone(), done.clone()).await.json::<Value>().await.unwrap();
+    assert_eq!(closed["result"]["isError"], false, "{closed}");
+    let replayed = rpc(finisher, done).await.json::<Value>().await.unwrap();
+    assert_eq!(
+        closed["result"]["structuredContent"],
+        replayed["result"]["structuredContent"]
+    );
+    h.state
+        .store
+        .ingest(
+            "finisher",
+            2,
+            &hennery_proto::frames::SessionBody::SessionParked {
+                reason: hennery_proto::frames::ParkReason::Idle,
+            },
+        )
+        .unwrap();
+    hennery_sessions::work_runner::start(&h.state);
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        loop {
+            let phase: String = conn
+                .query_row("SELECT phase FROM work_attempts WHERE session_id='finisher'", [], |r| {
+                    r.get(0)
+                })
+                .unwrap();
+            if phase == "stopped" {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    h.state.shutdown.cancel();
+    let persisted = reopen.get_ticket(&h.hat, source_id).unwrap();
+    assert_eq!(persisted.status, "done");
+    assert_eq!(persisted.result, "Report summary: both references agree.");
+    assert!(persisted.history.iter().any(|entry| entry.actor == "session:finisher"));
+    let attempts: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM work_attempts WHERE ticket_id=?1",
+            [source_id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(attempts, 1);
 }

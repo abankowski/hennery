@@ -36,6 +36,66 @@ use std::sync::{Arc, Mutex};
 /// The audited sources, and the fewest statements each holds.
 const SOURCES: &[(&str, &str, usize)] = &[
     (
+        "hennery-sessions/src/work_runner/approval.rs",
+        include_str!("../../hennery-sessions/src/work_runner/approval.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_rules/reconcile.rs",
+        include_str!("../../hennery-sessions/src/work_rules/reconcile.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_rules/handoff.rs",
+        include_str!("../../hennery-sessions/src/work_rules/handoff.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_rules.rs",
+        include_str!("../../hennery-sessions/src/work_rules.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_notices.rs",
+        include_str!("../../hennery-sessions/src/work_notices.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_rules/provider.rs",
+        include_str!("../../hennery-sessions/src/work_rules/provider.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/tickets/relationships.rs",
+        include_str!("../../hennery-sessions/src/tickets/relationships.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/tickets/results.rs",
+        include_str!("../../hennery-sessions/src/tickets/results.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/tickets/store.rs",
+        include_str!("../../hennery-sessions/src/tickets/store.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_runner.rs",
+        include_str!("../../hennery-sessions/src/work_runner.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_runner/tools.rs",
+        include_str!("../../hennery-sessions/src/work_runner/tools.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/work_runner/api.rs",
+        include_str!("../../hennery-sessions/src/work_runner/api.rs"),
+        1,
+    ),
+    (
         "hennery-sessions/src/acp_view.rs",
         include_str!("../../hennery-sessions/src/acp_view.rs"),
         7,
@@ -343,6 +403,18 @@ const GATEWAY_STATEMENTS: usize = 53;
 /// why (3b-iii review, A3). Any other such file fails
 /// `every_file_with_sql_is_audited_or_exempt`.
 const EXEMPT: &[(&str, &str)] = &[
+    (
+        "hennery-sessions/src/tickets/tests.rs",
+        "test fixtures compiled only under cfg(test)",
+    ),
+    (
+        "hennery-sessions/src/work_runner/tests.rs",
+        "test fixtures compiled only under cfg(test)",
+    ),
+    (
+        "hennery-sessions/src/work_rules/reconcile_tests.rs",
+        "test fixtures compiled only under cfg(test)",
+    ),
     (
         "hennery-memory/src/management.rs",
         "separate optional memory database; owner binding, namespace admission and every management statement are prepared and checked by hennery-memory/tests/sql_scope.rs",
@@ -781,7 +853,7 @@ fn without_sql_comments(sql: &str) -> String {
 /// missed for its case would leave `owners`, named only in a subquery, as
 /// the statement's only table, and `hosts`' own `id` would count.
 fn compares_owner_with_a_parameter(sql: &str) -> bool {
-    let sql = without_sql_comments(sql).to_ascii_lowercase();
+    let sql = without_sql_comments(sql).to_ascii_lowercase().replace('=', " = ");
     let tokens: Vec<&str> = sql
         .split(|c: char| c.is_whitespace() || matches!(c, '(' | ')'))
         .filter(|t| !t.is_empty())
@@ -878,6 +950,11 @@ fn problems(conn: &mut rusqlite::Connection, sql: &str) -> Vec<String> {
         .keys()
         .chain(&t.changed)
         .filter(|table| names(sql, table))
+        // SQLite reports reads of json_each as table reads. Its rows come from
+        // the expression argument. A persistent table with that name still needs ownership.
+        .filter(|table| {
+            table.as_str() != "json_each" || conn.table_exists(None, "json_each").expect("inspect audit schema")
+        })
         .filter(|table| !t.inserted.contains(*table) || t.changed.contains(*table) || selects_from(sql, table))
         .collect();
     for table in &tables {

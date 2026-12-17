@@ -687,7 +687,18 @@ pub(crate) fn ready(
     // submitted meanwhile is either read here or sent by its own handler
     // (or both; the host dedupes by pending id).
     for frame in state.store.answers_to_send(host_id)? {
-        let _ = tx.send(frame);
+        let (session, pending) = match &frame {
+            CollectorFrame::AnswerPermission {
+                session_id, pending_id, ..
+            }
+            | CollectorFrame::AnswerElicitation {
+                session_id, pending_id, ..
+            } => (session_id.clone(), pending_id.clone()),
+            _ => continue,
+        };
+        state.store.deliver_answer_if_current(&session, &pending, || {
+            let _ = tx.send(frame);
+        })?;
     }
     Ok(())
 }

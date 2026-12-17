@@ -33,6 +33,7 @@ What works:
   and Codex hosts.
 - **MCP servers.** Connect a server with a static token or OAuth through the
   gateway, or configure local stdio servers for a host and hat, on the **MCP** screen.
+- **Work.** Track tickets across sessions, configure per-project runners and follow results from the hat’s Work board. See [Running work across sessions](docs/native-work.md).
 - **Session files.** Attach documents, CSVs, archives and other files to a prompt.
   Agents can publish downloadable artifacts with immutable versions; the session's
   **Files** panel keeps their history and offers Markdown/text previews. Published

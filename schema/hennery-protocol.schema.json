@@ -3887,6 +3887,28 @@
         {
           "additionalProperties": false,
           "properties": {
+            "generation": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "work",
+              "type": "string"
+            },
+            "ticket_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "ticket_id",
+            "generation"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
             "client_id": {
               "type": "string"
             },

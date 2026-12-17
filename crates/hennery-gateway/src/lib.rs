@@ -61,8 +61,21 @@ pub fn open(
     egress: hennery_kernel::egress::Egress,
     notifier: Arc<dyn notify::Notifier>,
 ) -> Result<api::GatewayState> {
+    open_with_stored_secrets(db, keys, operator, egress, notifier, false)
+}
+
+/// The collector may keep additional credentials sealed by this same key.
+/// Their presence must prevent key creation if the original key disappears.
+pub fn open_with_stored_secrets(
+    db: &Path,
+    keys: &key::KeySource,
+    operator: Arc<Operator>,
+    egress: hennery_kernel::egress::Egress,
+    notifier: Arc<dyn notify::Notifier>,
+    other_secrets: bool,
+) -> Result<api::GatewayState> {
     let store = store::GatewayStore::open(db)?;
-    let stored = store.has_ciphertext()?;
+    let stored = other_secrets || store.has_ciphertext()?;
     let (key, origin) = key::load_or_create(keys, stored).map_err(|err| err.context(KeyUnavailable))?;
     store.check_key(&key).map_err(|err| err.context(KeyUnavailable))?;
     tracing::info!(source = ?origin, "the gateway's master key is loaded");

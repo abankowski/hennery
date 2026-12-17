@@ -34,7 +34,7 @@ fn every_cut_goes_through_commit_then_cut() {
     assert_eq!(cuts.len(), 1, "a cut outside `commit_then_cut`: {cuts:#?}");
     let store = &files
         .iter()
-        .find(|(path, _)| Path::new(path).file_name().is_some_and(|name| name == "store.rs"))
+        .find(|(path, _)| Path::new(path).ends_with("src/store.rs"))
         .unwrap()
         .1;
     let helper = store

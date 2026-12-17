@@ -1,0 +1,409 @@
+#![cfg(test)]
+
+use super::*;
+use serde_json::json;
+
+struct Fixture {
+    dir: tempfile::TempDir,
+    store: Store,
+    hat: String,
+    ticket: Ticket,
+}
+impl Fixture {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("hennery.db")).unwrap();
+        let hat: String = store
+            .conn()
+            .query_row("SELECT id FROM hats WHERE owner_id=?1", [store.owner_id()], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO hosts(id,owner_id,name,public_key,platform,host_version,default_hat_id,created_at)
+            VALUES('host',?1,'host','key','linux','test',?2,0)",
+                params![store.owner_id(), hat],
+            )
+            .unwrap();
+        store.conn().execute("INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency) VALUES(?1,?2,'alpha','host','codex','/scratch',1,1)",params![store.owner_id(),hat]).unwrap();
+        let input =
+            serde_json::from_value(json!({"title":"Build the report","project":"alpha","request_key":"init"})).unwrap();
+        let ticket = store.create_ticket(&hat, "operator", &input).unwrap();
+        Self {
+            dir,
+            store,
+            hat,
+            ticket,
+        }
+    }
+    fn assign(&self) {
+        self.store
+            .assign_work(&self.hat, "alpha", &self.ticket.id, "host")
+            .unwrap();
+    }
+    fn ticket(&self) -> Ticket {
+        self.store.get_ticket(&self.hat, &self.ticket.id).unwrap()
+    }
+    fn session(&self) -> String {
+        self.store
+            .conn()
+            .query_row(
+                "SELECT session_id FROM work_attempts ORDER BY generation DESC LIMIT 1",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+    fn count(&self) -> i64 {
+        self.store
+            .conn()
+            .query_row("SELECT count(*) FROM work_attempts", [], |row| row.get(0))
+            .unwrap()
+    }
+}
+
+#[test]
+fn reconciliation_reuses_a_committed_launch_and_recovers_only_a_confirmed_park() {
+    let f = Fixture::new();
+    f.assign();
+    let reopened = Store::open(&f.dir.path().join("hennery.db")).unwrap();
+    reopened.reconcile_work(|_| false).unwrap();
+    reopened.assign_work(&f.hat, "alpha", &f.ticket.id, "host").unwrap();
+    assert_eq!(f.count(), 1);
+    let first = f.session();
+    assert_eq!(f.ticket().status, "working");
+    {
+        let mut c = f.store.conn();
+        let tx = c.transaction().unwrap();
+        assert!(matches!(
+            f.store.independent_origin_in(&tx, &first, &first).unwrap(),
+            Some(InputOrigin::Work { .. })
+        ));
+    }
+    f.store
+        .conn()
+        .execute(
+            "UPDATE sessions SET lifecycle='parked',presumed_parked=1 WHERE id=?1",
+            [&first],
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| false).unwrap();
+    f.assign();
+    assert_eq!(f.session(), first);
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET presumed_parked=0 WHERE id=?1", [&first])
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "queued");
+    f.assign();
+    assert_ne!(f.session(), first);
+    assert_eq!(f.count(), 2);
+    let mut c = f.store.conn();
+    let tx = c.transaction().unwrap();
+    assert!(f.store.independent_origin_in(&tx, &first, &first).unwrap().is_none());
+}
+
+#[test]
+fn interrupted_external_effect_blocks_and_old_session_loses_authority() {
+    let f = Fixture::new();
+    f.assign();
+    let first = f.session();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE work_attempts SET effect_pending=1,checkpoint='Submitted the request' WHERE session_id=?1",
+            [&first],
+        )
+        .unwrap();
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='parked' WHERE id=?1", [&first])
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "blocked");
+    f.assign();
+    assert_eq!(f.count(), 1);
+    let c = f.store.conn();
+    assert_eq!(
+        c.query_row("SELECT count(*) FROM work_active_assignments", [], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn observed_wait_wakes_after_deadline_with_existing_checkpoint() {
+    let f = Fixture::new();
+    f.assign();
+    let t = f.ticket();
+    f.store
+        .update_ticket(
+            &f.hat,
+            &t.id,
+            "session:test",
+            &UpdateTicket {
+                expected_version: t.version,
+                request_key: "wait".into(),
+                status: Some("waiting".into()),
+                next_action: Some("Verify the delivery".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE work_attempts SET next_check=unixepoch()-1,checkpoint='Waiting for delivery'",
+            [],
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "queued");
+    f.assign();
+    assert_eq!(
+        f.ticket().next_action,
+        "Scheduled observation is due. Recheck the recorded condition."
+    );
+    assert_eq!(f.count(), 2);
+}
+
+#[test]
+fn pending_runtime_permission_stays_on_its_session_and_resumes_after_answer() {
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='active' WHERE id=?1", [&session])
+        .unwrap();
+    f.store.conn().execute("INSERT INTO pending(owner_id,session_id,pending_id,kind,payload,state,opened_at) VALUES(?1,?2,'permission-1','permission','{}','open','now')",params![f.store.owner_id(),session]).unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    let blocked = f.ticket();
+    assert_eq!(blocked.status, "blocked");
+    assert!(blocked.next_action.contains("permission"));
+    let reopened = Store::open(&f.dir.path().join("hennery.db")).unwrap();
+    reopened.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().version, blocked.version);
+    f.store
+        .conn()
+        .execute(
+            "UPDATE pending SET state='answered' WHERE pending_id='permission-1'",
+            [],
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "working");
+    f.assign();
+    assert_eq!(f.session(), session);
+    assert_eq!(f.count(), 1);
+}
+
+#[test]
+fn operator_must_resolve_the_last_effect_and_stale_answers_cannot_restart_work() {
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE work_attempts SET effect_pending=1 WHERE session_id=?1",
+            [&session],
+        )
+        .unwrap();
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='parked' WHERE id=?1", [&session])
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    let blocked = f.ticket();
+    let mut input =
+        json!({"request_key":"decision","expected_version":blocked.version,"answer":"Matched the remote operation ID"});
+    let answer = |v: &serde_json::Value| {
+        api::answer_ticket(
+            &f.store,
+            &f.hat,
+            &blocked.id,
+            serde_json::from_value(v.clone()).unwrap(),
+        )
+    };
+    assert!(answer(&input).is_err());
+    input["effect_resolution"] = json!("verified_applied");
+    input["expected_version"] = json!(blocked.version - 1);
+    assert!(answer(&input).is_err());
+    input["expected_version"] = json!(blocked.version);
+    let queued = answer(&input).unwrap();
+    assert_eq!(queued.status, "queued");
+    assert_eq!(answer(&input).unwrap().version, queued.version);
+    f.assign();
+    let working = f.ticket();
+    assert!(working.next_action.contains("Use the existing result"));
+    assert!(working.next_action.contains("Matched the remote operation ID"));
+}
+
+#[test]
+fn paused_assignment_cannot_deliver_a_queued_permission_after_reconnect() {
+    use crate::store::AnswerSubmission;
+    use hennery_proto::rest::AnswerRequest;
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='active' WHERE id=?1", [&session])
+        .unwrap();
+    f.store.conn().execute("INSERT INTO pending(owner_id,session_id,pending_id,kind,payload,option_ids,state,opened_at) VALUES(?1,?2,'p','permission','{}','[\"allow\"]','open','now')",params![f.store.owner_id(),session]).unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    let blocked = f.ticket();
+    assert_eq!(blocked.status, "blocked");
+    let answer = AnswerRequest::Permission {
+        option_id: "allow".into(),
+    };
+    assert!(matches!(
+        f.store.submit_answer(&session, "p", &answer).unwrap(),
+        AnswerSubmission::Queued(_)
+    ));
+    assert_eq!(f.store.answers_to_send("host").unwrap().len(), 1);
+    f.store
+        .update_ticket(
+            &f.hat,
+            &blocked.id,
+            "operator",
+            &UpdateTicket {
+                expected_version: blocked.version,
+                request_key: "pause".into(),
+                status: Some("paused".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let reopened = Store::open(&f.dir.path().join("hennery.db")).unwrap();
+    assert!(reopened.answers_to_send("host").unwrap().is_empty());
+    assert!(
+        !reopened
+            .deliver_answer_if_current(&session, "p", || panic!("stale approval was sent"))
+            .unwrap()
+    );
+    assert_eq!(
+        reopened.submit_answer(&session, "p", &answer).unwrap(),
+        AnswerSubmission::NotOpen
+    );
+}
+
+#[test]
+fn older_ticket_reentering_the_queue_follows_work_that_was_already_ready() {
+    let f = Fixture::new();
+    f.assign();
+    let assigned = f.session();
+    let other = f
+        .store
+        .create_ticket(
+            &f.hat,
+            "operator",
+            &serde_json::from_value(json!({"title":"Other report","project":"alpha","request_key":"other"})).unwrap(),
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='parked' WHERE id=?1", [assigned])
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    let conn = f.store.conn();
+    let first: String = conn
+        .query_row(
+            "SELECT ticket_id FROM work_ready_positions ORDER BY sequence LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(first, other.id);
+}
+
+#[test]
+fn an_unconfirmed_host_start_has_one_stop_decision_and_never_duplicates_automatically() {
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE session_attach_evidence SET launch_sent=1 WHERE session_id=?1",
+            [&session],
+        )
+        .unwrap();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE work_attempts SET unreachable_since=unixepoch()-301 WHERE session_id=?1",
+            [&session],
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| false).unwrap();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE work_attempts SET stopping_since=unixepoch()-181 WHERE session_id=?1",
+            [&session],
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| false).unwrap();
+    let blocked = f.ticket();
+    assert_eq!(blocked.status, "blocked");
+    assert_eq!(blocked.next_action, super::STOP_QUESTION);
+    f.store.reconcile_work(|_| false).unwrap();
+    assert_eq!(f.ticket().version, blocked.version);
+    f.assign();
+    assert_eq!(f.count(), 1);
+}
+
+#[test]
+fn first_idle_reconciliation_leaves_the_database_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("hennery.db");
+    let store = Store::open(&path).unwrap();
+    let reader = rusqlite::Connection::open(&path).unwrap();
+    let version = || {
+        reader
+            .query_row("PRAGMA data_version", [], |row| row.get::<_, i64>(0))
+            .unwrap()
+    };
+    let before = version();
+    store.reconcile_work(|_| false).unwrap();
+    assert_eq!(version(), before);
+}
+
+#[test]
+fn deleting_an_unreachable_worker_keeps_one_fenced_generation() {
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    f.store
+        .conn()
+        .execute(
+            "UPDATE session_attach_evidence SET launch_sent=1 WHERE session_id=?1",
+            [&session],
+        )
+        .unwrap();
+    let verdict = f
+        .store
+        .delete_session(
+            &session,
+            Some(&crate::store::Unattached {
+                lifecycle: "starting".into(),
+                presumed_parked: false,
+            }),
+        )
+        .unwrap();
+    assert!(matches!(verdict, crate::store::Deletion::Done { .. }));
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "blocked");
+    assert_eq!(f.ticket().next_action, super::STOP_QUESTION);
+    f.assign();
+    assert_eq!(f.count(), 1);
+    let detached:bool=f.store.conn().query_row("SELECT session_id IS NULL AND phase='stopping' AND stopping_since<=unixepoch()-180 FROM work_attempts WHERE ticket_id=?1",[&f.ticket.id],|r|r.get(0)).unwrap();
+    assert!(detached);
+}
