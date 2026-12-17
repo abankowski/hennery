@@ -1375,6 +1375,7 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
         .json::<Value>()
         .await
         .unwrap();
+    assert_eq!(recorded["result"]["isError"], false, "{recorded}");
     let result = &recorded["result"]["structuredContent"];
     assert_eq!(result["preserved_scope_fields"], json!(["description", "criteria"]));
     assert_eq!(result["description"], working.description);

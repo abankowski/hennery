@@ -157,7 +157,7 @@ fn observed_wait_wakes_after_deadline_with_existing_checkpoint() {
     f.store
         .conn()
         .execute(
-            "UPDATE work_attempts SET next_check=unixepoch()-1,checkpoint='Waiting for delivery'",
+            "UPDATE work_attempts SET budget=8,next_check=unixepoch()-1,checkpoint='Waiting for delivery'",
             [],
         )
         .unwrap();
@@ -169,6 +169,7 @@ fn observed_wait_wakes_after_deadline_with_existing_checkpoint() {
         "Scheduled observation is due. Recheck the recorded condition."
     );
     assert_eq!(f.count(), 2);
+    assert_eq!(f.ticket().status, "working");
 }
 
 #[test]

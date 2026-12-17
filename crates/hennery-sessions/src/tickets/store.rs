@@ -411,6 +411,16 @@ impl Store {
         if actor == "operator" && t.status != before.status && t.status == "working" {
             bail!("ticket_assignment_required");
         }
+        // A scheduled recheck or source wake is a normal continuation. Keep
+        // location fencing active and reserve the retry budget for failures.
+        if before.status == "waiting" && t.status == "queued" {
+            tx.execute(
+                "UPDATE work_attempts SET budget=min(budget,1), next_check=NULL
+                 WHERE owner_id=?1 AND ticket_id=?2 AND next_check IS NOT NULL AND effect_pending=0
+                 AND generation=(SELECT max(generation) FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2)",
+                params![self.owner_id(), id],
+            )?;
+        }
         let changing_state = t.status != before.status;
         if changing_state && matches!(actor, "operator" | "source-observer") {
             let (active,unresolved):(bool,bool)=tx.query_row(
