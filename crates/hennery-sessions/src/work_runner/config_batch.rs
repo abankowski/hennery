@@ -54,7 +54,7 @@ fn apply(tx: &Transaction<'_>, store: &Store, session: &str, batch: &Batch) -> R
     );
     ensure!(ids.iter().collect::<BTreeSet<_>>().len() == ids.len(), "invalid");
     ensure!(ids.iter().all(|id| uuid::Uuid::parse_str(id).is_ok()), "invalid");
-    let group: Option<(String, usize, bool)> = tx
+    let group: Option<(String, i64, bool)> = tx
         .query_row(
             "SELECT hat_id,count(*),max(kind='categories') FROM work_config_proposals
          WHERE owner_id=?1 AND session_id=?2 AND project=?3 AND id IN (SELECT value FROM json_each(?4))
@@ -64,7 +64,7 @@ fn apply(tx: &Transaction<'_>, store: &Store, session: &str, batch: &Batch) -> R
         )
         .optional()?;
     let (hat, count, has_categories) = group.ok_or_else(|| anyhow::anyhow!("not_found"))?;
-    ensure!(count == ids.len(), "conflict");
+    ensure!(count == ids.len() as i64, "conflict");
     let initial_categories = if has_categories {
         Some(serde_json::to_value(store.ticket_categories_in(
             tx,
