@@ -442,6 +442,7 @@ impl Store {
             if used != 0 {
                 revoke(&tx, owner, &grant)?;
                 tx.commit()?;
+                tracing::warn!(grant_id = %grant, reason = "authorization_code_reuse", "external OAuth grant revoked");
                 anyhow::bail!("invalid_grant");
             }
             ensure!(expires > now && valid_grant(&tx, owner, &grant)?, "invalid_grant");
@@ -468,10 +469,16 @@ impl Store {
                 if let Some(grant) = old {
                     revoke(&tx, owner, &grant)?;
                     tx.commit()?;
+                    tracing::warn!(grant_id = %grant, reason = "refresh_token_reuse", "external OAuth grant revoked");
+                } else {
+                    tracing::warn!(reason = "refresh_token_not_found", "external OAuth refresh rejected");
                 }
                 anyhow::bail!("invalid_grant");
             };
-            ensure!(expiry > now && valid_grant(&tx, owner, &grant)?, "invalid_grant");
+            if expiry <= now || !valid_grant(&tx, owner, &grant)? {
+                tracing::warn!(grant_id = %grant, reason = "grant_expired_or_inactive", "external OAuth refresh rejected");
+                anyhow::bail!("invalid_grant");
+            }
             if let Some(requested) = r.scope.as_deref() {
                 let requested = requested
                     .split_ascii_whitespace()
@@ -481,7 +488,10 @@ impl Store {
                     .collect::<std::collections::BTreeSet<_>>();
                 // Refresh may repeat the same set in any order. Expansion and
                 // downscoping still require separate policy/explicit consent.
-                ensure!(requested == granted, "invalid_scope");
+                if requested != granted {
+                    tracing::warn!(grant_id = %grant, reason = "scope_mismatch", "external OAuth refresh rejected");
+                    anyhow::bail!("invalid_scope");
+                }
             }
             tx.execute(
                 "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND expires_at<?2",
@@ -503,6 +513,14 @@ impl Store {
         tx.execute("INSERT INTO external_oauth_tokens(owner_id,grant_id,client_id,resource,scope,access_hash,access_expires_at,refresh_hash,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner_id,grant_id) DO UPDATE SET access_hash=excluded.access_hash,access_expires_at=excluded.access_expires_at,refresh_hash=excluded.refresh_hash",
           params![owner,grant,r.client_id,resource,scope,access_hash,access_expiry,refresh_hash,expiry])?;
         tx.commit()?;
+        tracing::info!(
+            grant_id = %grant,
+            grant_type = if r.grant_type == "refresh_token" { "refresh_token" } else { "authorization_code" },
+            expires_in = access_expiry - now,
+            grant_expires_at = expiry,
+            refresh_issued = refresh.is_some(),
+            "external OAuth token issued"
+        );
         Ok(TokenReply {
             access_token: access,
             token_type: "Bearer",
