@@ -174,6 +174,14 @@ impl Store {
             "DELETE FROM work_session_grants WHERE owner_id=?1 AND session_id=?2",
             params![owner, session],
         )?;
+        tx.execute(
+            "DELETE FROM work_config_session_grants WHERE owner_id=?1 AND session_id=?2",
+            params![owner, session],
+        )?;
+        tx.execute(
+            "DELETE FROM work_config_proposals WHERE owner_id=?1 AND session_id=?2",
+            params![owner, session],
+        )?;
         // Session tool replay receipts cascade from the grant. The ticket store
         // also records that actor's retry keys independently of the timeline.
         let actor = format!("session:{session}");

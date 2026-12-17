@@ -3243,6 +3243,8 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
         let actor = format!("session:{session}");
         let ticket=store.create_ticket(&hat,&actor,&serde_json::from_value(json!({"title":"Keep the independently owned report","project":"delete-test","request_key":"capture"})).unwrap()).unwrap();
         store.update_ticket(&hat,&ticket.id,"controller",&serde_json::from_value(json!({"status":"working","request_key":format!("assign-{session}"),"expected_version":ticket.version})).unwrap()).unwrap();
+        conn.execute("INSERT INTO work_config_session_grants(owner_id,session_id) SELECT owner_id,id FROM sessions WHERE id=?1",[session]).unwrap();
+        conn.execute("INSERT INTO work_config_proposals(owner_id,hat_id,session_id,id,project,kind,config,request_key,request_hash,turn_id) SELECT owner_id,hat_id,id,'draft-'||id,'delete-test','runner',json_object('cwd','/private'),'request','digest','turn-'||id FROM sessions WHERE id=?1",[session]).unwrap();
         conn.execute("INSERT INTO work_session_grants(owner_id,hat_id,project,session_id) SELECT owner_id,hat_id,'delete-test',id FROM sessions WHERE id=?1",[session]).unwrap();
         conn.execute("INSERT INTO work_agent_receipts(owner_id,session_id,request_key,request,response) SELECT owner_id,id,'req','private session request','private response' FROM sessions WHERE id=?1",[session]).unwrap();
         conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget,checkpoint,effect_pending) SELECT owner_id,?2,1,id,host_id,agent,cwd,'running',1,'private checkpoint',1 FROM sessions WHERE id=?1",rusqlite::params![session,ticket.id]).unwrap();
@@ -3255,6 +3257,8 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
     let walked: Vec<&str> = before.iter().map(|(t, _)| t.as_str()).collect();
     for table in [
         "work_agent_receipts",
+        "work_config_proposals",
+        "work_config_session_grants",
         "work_session_grants",
         "work_attempts",
         "acp_view_entities",
