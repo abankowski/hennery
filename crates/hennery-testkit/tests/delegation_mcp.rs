@@ -1366,6 +1366,23 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
         .update_ticket(&h.hat, source_id, "controller", &to_working)
         .unwrap();
     conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget) VALUES(?1,?2,1,'finisher','host','claude','/project','running',1)",[h.state.store.owner_id(),source_id]).unwrap();
+    let checkpoint = json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"work_report","arguments":{
+        "request_key":"checkout-checkpoint","outcome":"checkpoint","note":"Saved isolated checkout and branch.",
+        "expected_version":working.version,"description":"Replacement scope","criteria":[{"text":"Replace criteria"}]
+    }}});
+    let recorded = rpc(finisher.clone(), checkpoint.clone())
+        .await
+        .json::<Value>()
+        .await
+        .unwrap();
+    let result = &recorded["result"]["structuredContent"];
+    assert_eq!(result["preserved_scope_fields"], json!(["description", "criteria"]));
+    assert_eq!(result["description"], working.description);
+    assert_eq!(result["criteria"], json!(working.criteria));
+    let replayed = rpc(finisher.clone(), checkpoint).await.json::<Value>().await.unwrap();
+    assert_eq!(&replayed["result"]["structuredContent"], result);
+    let working = h.state.store.get_ticket(&h.hat, source_id).unwrap();
+    assert_eq!(working.next_action, "Saved isolated checkout and branch.");
     let criteria=working.criteria.iter().map(|criterion|json!({"text":criterion.text,"evidence":"Verified the final report against both referenced documents."})).collect::<Vec<_>>();
     let done = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_report","arguments":{"request_key":"verified-result","outcome":"done","note":"Delivered the verified result","result":"Report summary: both references agree.","criteria":criteria,"expected_version":working.version}}});
     let closed = rpc(finisher.clone(), done.clone()).await.json::<Value>().await.unwrap();

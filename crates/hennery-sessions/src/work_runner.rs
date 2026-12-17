@@ -299,6 +299,8 @@ impl Store {
         let text = concat!(
             "You are the executor for a native Hennery Work ticket. ",
             "Use hennery_work.work_current before acting. ",
+            "Read operator_answers before requesting clarification. Carry out the stated finish and permitted actions, and wait or schedule another check while CI, review or another external step is pending. A linked PR and recorded delivery authority are sufficient instructions to address feedback and CI and finish under repository protections. Do not ask the operator to choose those routine next steps. ",
+            "For a checkpoint, put findings and checkout details in note. Keep accepted criteria and description when preserved_scope_fields is returned and proceed. ",
             "Resolve shorthand in the original request before asking for input. ",
             "For ticket keys or names, search the tracker available to this hat and related branches or pull requests. ",
             "For a PR number, use the repository named in the request or the current project context. ",

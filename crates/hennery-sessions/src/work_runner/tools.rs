@@ -155,9 +155,30 @@ fn capture(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, project:
     Ok(serde_json::to_value(t)?)
 }
 
-fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket, a: Report) -> Result<Value> {
+fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket, mut a: Report) -> Result<Value> {
     ensure!(t.version == a.expected_version, "ticket_conflict");
     ensure!(!a.note.trim().is_empty() && a.note.len() <= 8000, "invalid_arguments");
+    // A routine progress report may echo a proposed rewrite of the scope.
+    // Keep the accepted scope and save progress independently.
+    let mut preserved = Vec::new();
+    if a.outcome == "checkpoint" {
+        if a.title.is_some() && !t.provisional_title {
+            a.title = None;
+            preserved.push("title");
+        }
+        if !t.description.is_empty() && a.description.as_ref().is_some_and(|d| d != &t.description) {
+            a.description = None;
+            preserved.push("description");
+        }
+        if !t.criteria.is_empty()
+            && a.criteria
+                .as_ref()
+                .is_some_and(|cs| cs.iter().map(|c| &c.text).ne(t.criteria.iter().map(|c| &c.text)))
+        {
+            a.criteria = None;
+            preserved.push("criteria");
+        }
+    }
     if a.title.is_some() {
         ensure!(t.provisional_title && a.outcome == "checkpoint", "operator_required");
     }
@@ -257,7 +278,11 @@ fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket
     };
     tx.execute("UPDATE work_attempts SET checkpoint=?3,question=?4,next_check=?5,effect_pending=?6,wait_source=?7,changed_at=unixepoch() WHERE owner_id=?1 AND session_id=?2",
       params![store.owner_id(),c.session_id(),a.note,(status=="blocked").then_some(&a.note),a.next_check,effect,wait_source])?;
-    Ok(serde_json::to_value(updated)?)
+    let mut response = serde_json::to_value(updated)?;
+    if !preserved.is_empty() {
+        response["preserved_scope_fields"] = json!(preserved);
+    }
+    Ok(response)
 }
 
 fn operator_turn(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext) -> Result<Option<(String, String)>> {
@@ -393,6 +418,14 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
         let checkpoints=s.query_map(params![store.owner_id(),t.id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,Option<String>>(1)?,"checkpoint":r.get::<_,String>(2)?,"effect_pending":r.get::<_,bool>(3)?,"host_id":r.get::<_,String>(4)?,"agent":r.get::<_,String>(5)?,"cwd":r.get::<_,String>(6)?})))?.collect::<rusqlite::Result<Vec<_>>>()?;
         let links = crate::work_rules::ticket_links_in(&tx, store, c.hat_id(), &t.id)?;
         let repositories = crate::work_rules::project_repositories_in(&tx, store, c.hat_id(), &project)?;
+        let operator_answers = {
+            let mut query = tx.prepare("SELECT version,json_extract(changes,'$.next_action') FROM work_ticket_history WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor='operator:answer' ORDER BY version DESC LIMIT 8")?;
+            query
+                .query_map(params![store.owner_id(), c.hat_id(), t.id], |r| {
+                    Ok(json!({"version":r.get::<_,i64>(0)?, "answer":r.get::<_,Option<String>>(1)?}))
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?
+        };
         let children = {
             let mut s=tx.prepare("SELECT id,status,json_extract(body,'$.title') FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND parent_id=?3 ORDER BY id LIMIT 256")?;
             s.query_map(params![store.owner_id(), c.hat_id(), t.id], |r| {
@@ -407,7 +440,7 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
             s.query_map(params![store.owner_id(),c.hat_id(),t.parent_id],|r|Ok(json!({"id":r.get::<_,String>(0)?,"original_request":r.get::<_,String>(1)?,"authority":r.get::<_,Option<String>>(2)?})))?.collect::<rusqlite::Result<Vec<_>>>()?
         };
         return Ok(
-            json!({"ticket":t,"project_repositories":repositories,"parent_scope":parent_scope,"checkpoints":checkpoints,"children":children,"linked_sources":links}),
+            json!({"ticket":t,"project_repositories":repositories,"operator_answers":operator_answers,"parent_scope":parent_scope,"checkpoints":checkpoints,"children":children,"linked_sources":links}),
         );
     }
     let key = args
