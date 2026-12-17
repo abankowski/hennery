@@ -11,7 +11,7 @@ import {
   type WorkRule,
 } from '../../api/work'
 import { useSessionScope } from '../../components/SessionScope'
-import { Button, Input, Select } from '../../components/ui'
+import { Button, Input, Select, Textarea } from '../../components/ui'
 import { useResource } from '../../hooks/useResource'
 import { Link, navigate, useLocation } from '../../router'
 import { TicketDetail, TicketEditor, TicketBadge } from './Ticket'
@@ -165,6 +165,27 @@ function unique(values: string[]) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b))
 }
 const tabs = ['All tickets', 'Needs you', 'Changes', 'Archive'] as const
+function QuickRequest({ hat, project, saved }: { hat: string; project: string; saved: (t: Ticket) => void }) {
+  const [request, setRequest] = useState('')
+  const action = useWorkMutation()
+  return (
+    <form className="work-editor work-panel" onSubmit={async (event) => {
+      event.preventDefault()
+      const original = request.trim()
+      if (!original) return
+      const title = Array.from(original.split(/\r?\n/, 1)[0]).slice(0, 100).join('')
+      const ticket = await action.send<Ticket>('POST', workApi(hat) + '/tickets', {
+        title, original_request: original, provisional_title: true, project,
+      })
+      if (ticket) saved(ticket)
+    }}>
+      <Textarea label="Quick request" placeholder="Task name, ticket key, PR number or instructions" required
+        rows={2} value={request} onChange={(e) => setRequest(e.target.value)} />
+      {action.error && <p role="alert" className="form-error">{action.error}</p>}
+      <Button type="submit" variant="primary" disabled={action.busy || !request.trim()}>Add to Work</Button>
+    </form>
+  )
+}
 function TicketList({
   hat,
   tickets,
@@ -224,8 +245,12 @@ function TicketList({
   }
   return (
     <>
+      <QuickRequest key={hat + '/' + project} hat={hat} project={project || 'default'} saved={(ticket) => {
+        reload()
+        navigate(workLink(hat, { ticket: ticket.id }))
+      }} />
       <div className="work-actions">
-        <Link className="btn btn-primary" to={newPath}>
+        <Link className="btn btn-secondary" to={newPath}>
           New ticket
         </Link>
         <Link className="btn btn-secondary" to={workLink(hat, { view: 'take', ...(project ? { project } : {}) })}>

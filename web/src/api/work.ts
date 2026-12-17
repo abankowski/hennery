@@ -63,6 +63,8 @@ export interface WorkRule {
   name: string
   provider: 'github' | 'feed'
   source: string
+  repositories?: string[]
+  observer_host_id?: string | null
   author: string
   finish: string
   authority: string

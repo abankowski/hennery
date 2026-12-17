@@ -255,3 +255,36 @@ it('preserves attempt history and verifies a deleted session stopped using its g
     })
   )
 })
+it('previews multiple repositories with the selected hat host and no token', async () => {
+  const preview = base + '/work-rules/preview'
+  const server = open('view=rules', {
+    'GET /api/hosts': json(200, [host(), host({ host_id: 'observer', default_hat_id: 'hat-b', name: 'Observer' })]),
+    ['POST ' + preview]: json(200, { matches: 1, existing: 0, issue: null, examples: [] }),
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'New rule' }))
+  expect(screen.queryByLabelText('GitHub read token')).not.toBeInTheDocument()
+  await userEvent.selectOptions(screen.getByLabelText('Observer host'), 'observer')
+  expect(screen.getByLabelText('Observer host')).not.toHaveTextContent('laptop')
+  await userEvent.type(screen.getByLabelText('Rule name'), 'Review')
+  const repos = screen.getByLabelText(/Repositories/)
+  await userEvent.type(repos, 'Org/One{Enter}org/two,org/one')
+  await userEvent.type(screen.getByLabelText('Expected finish'), 'Merged')
+  await userEvent.type(screen.getByLabelText('Permitted actions'), 'Review')
+  await userEvent.click(screen.getByLabelText('Enable discovery'))
+  await userEvent.click(screen.getByRole('button', { name: 'Preview first review' }))
+  await screen.findByRole('button', { name: 'Confirm and enable' })
+  const body = server.sent.find((r) => r.path === preview)?.body
+  expect(body).toMatchObject({ repositories: ['org/one', 'org/two'], observer_host_id: 'observer' })
+  expect(body).not.toHaveProperty('token')
+  await userEvent.type(repos, ',org/three')
+  expect(screen.getByRole('button', { name: 'Preview first review' })).toBeVisible()
+})
+it('saves a plain request with its full text and opens the ticket', async () => {
+  const server = open('', { ['POST ' + base + '/tickets']: json(201, ticket) })
+  await userEvent.type(await screen.findByLabelText('Quick request'), 'Check #42{Enter}Fix the failing check')
+  await userEvent.click(screen.getByRole('button', { name: 'Add to Work' }))
+  await waitFor(() => expect(location.search).toContain(ticket.id))
+  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body).toMatchObject({
+    project: 'default', title: 'Check #42', provisional_title: true, original_request: 'Check #42\nFix the failing check', request_key: expect.any(String),
+  })
+})
