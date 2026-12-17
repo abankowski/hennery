@@ -36,19 +36,39 @@ pub(crate) fn context(store: &Store, identity: &SessionIdentity, write: bool) ->
 fn tool(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({"name":name,"description":description,"inputSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}})
 }
-pub(crate) fn discovery() -> Value {
+pub(crate) fn discovery() -> Vec<Value> {
     let key = json!({"type":"string","minLength":1,"maxLength":160});
     let string = json!({"type":"string"});
     let ver = json!({"type":"integer","minimum":1});
     let criterion = json!({"type":"object","properties":{"text":string,"evidence":{"type":["string","null"]}},"required":["text"],"additionalProperties":false});
     let criteria = json!({"type":"array","items":criterion});
     let steps = json!({"type":"array","items":{"type":"object","properties":{"text":string,"done":{"type":"boolean"}},"required":["text"],"additionalProperties":false}});
-    json!({"tools":[
-        tool("work_current","Read your active ticket, criteria, original request, authority, linked sources and prior checkpoints. Re-read after a version conflict.",json!({}),&[]),
-        tool("work_capture","Capture an operator's new ticket from a normal project session, or add a child of your own active assignment. A broader proposal waits for the operator. When the operator includes a ticket URL, pass source_url for source identity, criteria and authority. The saved original request comes from their actual turn. Supply a stable request_key.",json!({"request_key":key,"title":string,"description":string,"criteria":criteria,"steps":steps,"proposal":{"type":"boolean"},"source_url":string,"related_urls":{"type":"array","maxItems":16,"items":string}}),&["request_key","title"]),
-        tool("work_link_source","Register an existing external object as belonging to this assignment; this does not change remote authority.",json!({"url":string,"request_key":key,"expected_version":ver}),&["url","request_key","expected_version"]),
-        tool("work_report","Report on your current assignment. Use checkpoint for enrichment, progress or checklists; effect_started before a nonrepeatable operation, effect_resolved only after verifying its outcome. wait needs a time and condition; ask a concrete question. done requires result and current evidence for every criterion.",json!({"request_key":key,"expected_version":ver,"outcome":{"enum":["checkpoint","effect_started","effect_resolved","wait","ask","done"]},"note":string,"title":string,"description":string,"criteria":criteria,"steps":steps,"wait_source":{"type":"string","description":"Optional linked source URL that may wake this wait early, or timer for a timer-only wait."},"next_check":{"type":"integer","description":"Unix seconds"},"result":string}),&["request_key","expected_version","outcome","note"])
-    ]})
+    vec![
+        tool(
+            "work_current",
+            "Read your active ticket, criteria, original request, authority, linked sources and prior checkpoints. Re-read after a version conflict.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            "work_capture",
+            "Capture an operator's new ticket from a normal project session, or add a child of your own active assignment. A broader proposal waits for the operator. When the operator includes a ticket URL, pass source_url for source identity, criteria and authority. The saved original request comes from their actual turn. Supply a stable request_key.",
+            json!({"request_key":key,"title":string,"description":string,"criteria":criteria,"steps":steps,"proposal":{"type":"boolean"},"source_url":string,"related_urls":{"type":"array","maxItems":16,"items":string}}),
+            &["request_key", "title"],
+        ),
+        tool(
+            "work_link_source",
+            "Register an existing external object as belonging to this assignment; this does not change remote authority.",
+            json!({"url":string,"request_key":key,"expected_version":ver}),
+            &["url", "request_key", "expected_version"],
+        ),
+        tool(
+            "work_report",
+            "Report on your current assignment. Use checkpoint for enrichment, progress or checklists; effect_started before a nonrepeatable operation, effect_resolved only after verifying its outcome. wait needs a time and condition; ask a concrete question. done requires result and current evidence for every criterion.",
+            json!({"request_key":key,"expected_version":ver,"outcome":{"enum":["checkpoint","effect_started","effect_resolved","wait","ask","done"]},"note":string,"title":string,"description":string,"criteria":criteria,"steps":steps,"wait_source":{"type":"string","description":"Optional linked source URL that may wake this wait early, or timer for a timer-only wait."},"next_check":{"type":"integer","description":"Unix seconds"},"result":string}),
+            &["request_key", "expected_version", "outcome", "note"],
+        ),
+    ]
 }
 
 #[derive(Deserialize)]
@@ -285,7 +305,11 @@ fn report(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext, t: Ticket
     Ok(response)
 }
 
-fn operator_turn(tx: &Transaction<'_>, store: &Store, c: &SessionToolContext) -> Result<Option<(String, String)>> {
+pub(super) fn operator_turn(
+    tx: &Transaction<'_>,
+    store: &Store,
+    c: &SessionToolContext,
+) -> Result<Option<(String, String)>> {
     let source=tx.query_row("SELECT t.turn_id,t.content FROM sessions s JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id AND t.turn_id=s.open_turn_id
         WHERE s.owner_id=?1 AND s.id=?2 AND json_extract(t.input_origin,'$.kind')='operator'",params![store.owner_id(),c.session_id()],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()?;
     source

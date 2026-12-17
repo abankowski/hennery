@@ -1195,11 +1195,15 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
             .servers
     };
     let other = attach("unrelated", "/unrelated");
-    assert!(
-        !other
-            .iter()
-            .any(|d| matches!(d,McpServer::Http{name,..} if name=="hennery_work"))
-    );
+    let bootstrap_token = other
+        .into_iter()
+        .find_map(|s| match s {
+            McpServer::Http { name, headers, .. } if name == "hennery_work" => {
+                Some(headers[0].value.strip_prefix("Bearer ").unwrap().to_owned())
+            }
+            _ => None,
+        })
+        .expect("ordinary sessions can configure a hat outside runner directories");
     let servers = attach("intake", "/project");
     let (url, token) = servers
         .into_iter()
@@ -1226,7 +1230,33 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
         }
     };
     let discover = json!({"jsonrpc":"2.0","id":1,"method":"tools/list"});
-    assert_ne!(rpc(h.token.clone(), discover.clone()).await.status(), StatusCode::OK);
+    for ordinary in [h.token.clone(), bootstrap_token.clone()] {
+        let response = rpc(ordinary, discover.clone()).await.json::<Value>().await.unwrap();
+        let mut names: Vec<_> = response["result"]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        names.sort_unstable();
+        assert_eq!(names, ["work_config_propose", "work_config_read"]);
+    }
+    h.state
+        .store
+        .ingest(
+            "unrelated",
+            1,
+            &hennery_proto::frames::SessionBody::session_started("r", "unrelated"),
+        )
+        .unwrap();
+    let read =
+        json!({"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"work_config_read","arguments":{}}});
+    let settings = rpc(bootstrap_token.clone(), read).await.json::<Value>().await.unwrap();
+    assert_eq!(settings["result"]["isError"], false, "{settings}");
+    assert_eq!(settings["result"]["structuredContent"]["hat_id"], h.hat);
+    assert_eq!(settings["result"]["structuredContent"]["runner"], Value::Null);
+    let unavailable = json!({"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"work_capture","arguments":{"request_key":"unavailable","title":"Out of scope"}}});
+    assert_ne!(rpc(bootstrap_token, unavailable).await.status(), StatusCode::OK);
     let list = rpc(token.clone(), discover).await.json::<Value>().await.unwrap();
     assert!(
         list["result"]["tools"]
