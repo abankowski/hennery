@@ -5,6 +5,8 @@
 ## 0.16.3
 
 - Keep the session header and composer in place when scrolling a conversation on mobile.
+- Prioritize running sessions and active background work within each session-list sort mode.
+- Add credential-free diagnostics for external MCP OAuth token issuance, refresh rejection and grant revocation.
 
 ## 0.16.2
 
