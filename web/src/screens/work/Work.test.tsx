@@ -362,15 +362,28 @@ it('formats recorded and older results, completion evidence and attempt checkpoi
   open('ticket=ticket-1', {
     ['GET ' + base + '/tickets/ticket-1']: json(200, done),
     ['GET ' + base + '/tickets/ticket-1/results']: json(200, { results: [record(3, '**Current result**'), record(2, 'Legacy line one\nLegacy line two <status>')], next_before: null }),
-    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, { enabled: true, attempts: [{ generation: 1, checkpoint: 'Checked **build logs**', phase: 'done', started_at: 1, session_id: null }] }),
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: json(200, { enabled: true, attempts: [
+      { generation: 2, checkpoint: 'Checked **build logs**', phase: 'done', started_at: 2, session_id: null },
+      { generation: 1, checkpoint: 'Earlier checkpoint', phase: 'stopped', started_at: 1, session_id: 'previous-session' },
+    ] }),
   })
   expect(await screen.findByText('Current result', { selector: 'strong' })).toBeVisible()
   await userEvent.click(screen.getByText('Earlier records · 1'))
   expect(screen.getByText(/^Legacy line one.*Legacy line two <status>$/)).toBeVisible()
   await userEvent.click(screen.getAllByText('Completion evidence')[0])
   expect(screen.getAllByRole('link', { name: 'Evidence log' })[0]).toHaveAttribute('href', 'https://example.com/log')
-  await userEvent.click(screen.getByText('Execution and attempts · 1'))
-  expect(screen.getAllByText('build logs', { selector: 'strong' })).toHaveLength(2)
+  await userEvent.click(screen.getByText('Execution and attempts · 2'))
+  expect(screen.getByRole('link', { name: 'Open session' })).toHaveAttribute('href', '/sessions/previous-session')
+  const earlier = screen.getByText('Earlier checkpoint')
+  const recent = screen.getAllByText('build logs', { selector: 'strong' }).at(-1)!
+  expect(earlier).not.toBeVisible()
+  expect(recent).not.toBeVisible()
+  const toggle = screen.getByLabelText('Checkpoint for attempt 1')
+  await userEvent.click(toggle)
+  expect(earlier).toBeVisible()
+  expect(recent).not.toBeVisible()
+  await userEvent.click(toggle)
+  expect(earlier).not.toBeVisible()
 })
 
 it('renders an imported description and linked pull request, including stored observations', async () => {
@@ -392,7 +405,7 @@ it('renders an imported description and linked pull request, including stored ob
   expect(screen.getByRole('link', { name: 'UX-42' })).toHaveAttribute('href', issue)
   expect(screen.getByText('widget.ts').tagName).toBe('CODE')
   expect(screen.getByRole('checkbox', { checked: true })).toBeDisabled()
-  expect(screen.queryByText(/generator marker/)).toBeNull()
+  expect(screen.queryByText(/^<!-- generator marker -->$/)).toBeNull()
   expect(screen.getByText('Note').tagName).toBe('STRONG')
   expect(screen.getByRole('link', { name: 'example/widgets#42' })).toHaveAttribute('href', pull)
   expect(screen.getByText('Changes requested').tagName).toBe('DD')

@@ -963,7 +963,12 @@ export function TicketDetail({
               <p>
                 {when(a.started_at)} · <AttemptSession sessionId={a.session_id} />
               </p>
-              {a.checkpoint && <WorkMarkdown>{a.checkpoint}</WorkMarkdown>}
+              {a.checkpoint && (
+                <details>
+                  <summary aria-label={`Checkpoint for attempt ${a.generation}`}>Checkpoint</summary>
+                  <WorkMarkdown>{a.checkpoint}</WorkMarkdown>
+                </details>
+              )}
             </li>
           ))}
         </ol>
