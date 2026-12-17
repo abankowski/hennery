@@ -206,7 +206,7 @@ impl Rule {
 fn observer_access(conn: &rusqlite::Connection, owner: &str, hat: &str, host: Option<&str>) -> Result<()> {
     if let Some(host) = host {
         ensure!(conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM hosts WHERE owner_id=?1 AND default_hat_id=?2 AND id=?3 AND revoked_at IS NULL)",
+            "SELECT EXISTS(SELECT 1 FROM hosts WHERE owner_id=?1 AND default_hat_id=?2 AND id=?3 AND revoked_at IS NULL AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2))",
             params![owner, hat, host], |row| row.get::<_, bool>(0)
         )?, "observer_host_unavailable");
     }
@@ -397,6 +397,10 @@ fn save_rule(s: &AppState, hat: &str, id: &str, mut c: Change) -> Result<Value> 
         None if c.rule.observer_host_id.is_some() => None,
         None => old.as_ref().and_then(|row| row.credential.clone()),
     };
+    ensure!(
+        c.rule.provider != "github" || !c.rule.enabled || c.rule.observer_host_id.is_some() || credential.is_some(),
+        "invalid_rule"
+    );
     let version = c.expected_version + 1;
     let key = if key_changed {
         credential.as_ref().map(|_| rt.key.version())
