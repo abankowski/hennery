@@ -291,6 +291,18 @@ it('saves a plain request with its full text and opens the ticket', async () => 
     project: 'default', title: 'Check #42', provisional_title: true, authority: expect.stringContaining('merge only after current required approvals, checks and resolved conversations'), original_request: 'Check #42\nFix the failing check', request_key: expect.any(String),
   })
 })
+it('shows and saves the observed project authority for a quick request', async () => {
+  const authority = 'Stop when the PR is ready for review.'
+  const server = open('', {
+    ['GET ' + base + '/work/runner?project=default']: json(200, { revision: 3, quick_request_authority: authority }),
+    ['POST ' + base + '/tickets']: json(201, ticket),
+  })
+  expect(await screen.findByText(authority)).toBeVisible()
+  await userEvent.type(screen.getByLabelText('Quick request'), '#41')
+  await userEvent.click(screen.getByRole('button', { name: 'Add to Work' }))
+  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body)
+    .toMatchObject({ authority, expected_runner_revision: 3 })
+})
 it('displays the prior answer before resuming the observed question with it', async () => {
   const path = base + '/work/tickets/ticket-1'
   const server = open('ticket=ticket-1', {

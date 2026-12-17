@@ -572,3 +572,41 @@ fn shorthand_capture_keeps_the_request_and_only_allows_one_worker_title() {
             .is_err()
     );
 }
+
+#[test]
+fn quick_request_keeps_observed_authority_and_replays_after_runner_change() {
+    let (store, hat) = setup();
+    store.conn().execute("INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency,quick_request_authority) VALUES(?1,?2,'default','host','codex','/project',0,1,'Review only')",params![store.owner_id(),hat]).unwrap();
+    let request = input(
+        "capture",
+        json!({"expected_runner_revision":1,"authority":"Review only"}),
+    );
+    let ticket = store.create_ticket(&hat, "operator", &request).unwrap();
+    assert_eq!(ticket.authority, "Review only");
+    store
+        .conn()
+        .execute(
+            "UPDATE work_runners SET revision=2, quick_request_authority='Prepare a draft'",
+            [],
+        )
+        .unwrap();
+    assert_eq!(store.create_ticket(&hat, "operator", &request).unwrap().id, ticket.id);
+    let stale = input("next", json!({"expected_runner_revision":1,"authority":"Review only"}));
+    assert!(store.create_ticket(&hat, "operator", &stale).is_err());
+    let wrong = input("next", json!({"expected_runner_revision":2,"authority":"Review only"}));
+    assert!(store.create_ticket(&hat, "operator", &wrong).is_err());
+}
+
+#[test]
+fn work_category_proposal_requires_the_same_catalog_and_project() {
+    let (store, hat) = setup();
+    let mut conn = store.conn();
+    let tx = conn.transaction().unwrap();
+    let was = json!({"labels":[],"milestones":[]});
+    let change =
+        json!({"project":"main","kind":"label","action":"create","name":"Backend","request_key":"proposal-key"});
+    assert!(store.categories_config_in(&tx, &hat, "other", &was, &change).is_err());
+    let now = store.categories_config_in(&tx, &hat, "main", &was, &change).unwrap();
+    assert_eq!(now, json!({"labels":["Backend"],"milestones":[]}));
+    assert!(store.categories_config_in(&tx, &hat, "main", &was, &change).is_err());
+}

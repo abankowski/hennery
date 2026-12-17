@@ -27,6 +27,8 @@ struct Runner {
     cwd: String,
     enabled: bool,
     concurrency: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    quick_request_authority: Option<String>,
     revision: i64,
 }
 
@@ -44,9 +46,9 @@ struct Attempt {
 }
 
 fn runner_in(tx: &Transaction<'_>, owner: &str, hat: &str, project: &str) -> Result<Option<Runner>> {
-    Ok(tx.query_row("SELECT host_id,agent,cwd,enabled,concurrency,revision FROM work_runners
+    Ok(tx.query_row("SELECT host_id,agent,cwd,enabled,concurrency,revision,quick_request_authority FROM work_runners
         WHERE owner_id=?1 AND hat_id=?2 AND project=?3 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2)",
-        params![owner,hat,project],|r|Ok(Runner{host_id:r.get(0)?,agent:r.get(1)?,cwd:r.get(2)?,enabled:r.get(3)?,concurrency:r.get(4)?,revision:r.get(5)?})).optional()?)
+        params![owner,hat,project],|r|Ok(Runner{host_id:r.get(0)?,agent:r.get(1)?,cwd:r.get(2)?,enabled:r.get(3)?,concurrency:r.get(4)?,revision:r.get(5)?,quick_request_authority:r.get(6)?})).optional()?)
 }
 
 const STOP_QUESTION: &str =

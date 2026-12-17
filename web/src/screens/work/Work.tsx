@@ -7,6 +7,7 @@ import {
   statusLabel,
   workApi,
   workLink,
+  type Runner,
   type Ticket,
   type WorkRule,
 } from '../../api/work'
@@ -168,23 +169,30 @@ const tabs = ['All tickets', 'Needs you', 'Changes', 'Archive'] as const
 const quickRequestAuthority = 'Carry this request to a verified result. For a pull request, address feedback, repair CI and merge only after current required approvals, checks and resolved conversations. Respect narrower instructions and repository protections.'
 
 function QuickRequest({ hat, project, saved }: { hat: string; project: string; saved: (t: Ticket) => void }) {
+  const client = useClient()
+  const policy = useResource(async () => ({
+    runner: await client.request<Runner | null>('GET', workApi(hat) + '/work/runner?' + new URLSearchParams({ project })),
+  }), [hat, project])
+  const authority = policy.data?.runner?.quick_request_authority || quickRequestAuthority
   const [request, setRequest] = useState('')
   const action = useWorkMutation()
   return (
     <form className="work-editor work-panel" onSubmit={async (event) => {
       event.preventDefault()
       const original = request.trim()
-      if (!original) return
+      if (!original || !policy.data || policy.error) return
       const title = Array.from(original.split(/\r?\n/, 1)[0]).slice(0, 100).join('')
       const ticket = await action.send<Ticket>('POST', workApi(hat) + '/tickets', {
-        title, original_request: original, provisional_title: true, authority: quickRequestAuthority, project,
+        title, original_request: original, provisional_title: true, authority, project, expected_runner_revision: policy.data.runner?.revision ?? 0,
       })
       if (ticket) saved(ticket)
+      else policy.reload()
     }}>
-      <Textarea label="Quick request" hint="Work verifies delivery. For PRs it addresses feedback, fixes CI and merges after required approvals, checks and resolved conversations. You can narrow the request." placeholder="Task name, ticket key, PR number or instructions" required
+      <Textarea label="Quick request" hint={policy.data ? authority : undefined} placeholder="Task name, ticket key, PR number or instructions" required
         rows={2} value={request} onChange={(e) => setRequest(e.target.value)} />
+      {policy.error && <p role="alert">{policy.error} <Button type="button" onClick={policy.reload}>Reload project settings</Button></p>}
       {action.error && <p role="alert" className="form-error">{action.error}</p>}
-      <Button type="submit" variant="primary" disabled={action.busy || !request.trim()}>Add to Work</Button>
+      <Button type="submit" variant="primary" disabled={action.busy || !request.trim() || !policy.data || !!policy.error}>Add to Work</Button>
     </form>
   )
 }

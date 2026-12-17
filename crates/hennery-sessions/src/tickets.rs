@@ -93,6 +93,8 @@ fn priority() -> i32 {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CreateTicket {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_runner_revision: Option<i64>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub provisional_title: bool,
     pub request_key: String,

@@ -247,6 +247,17 @@ impl Store {
         if let Some(t) = self.ticket_receipt(tx, hat, actor, &input.request_key, &hash)? {
             return Ok(t);
         }
+        if let Some(expected) = input.expected_runner_revision {
+            let runner: Option<(i64, Option<String>)> = tx.query_row(
+                "SELECT revision,quick_request_authority FROM work_runners WHERE owner_id=?1 AND hat_id=?2 AND project=?3",
+                params![self.owner_id(), hat, input.project], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?;
+            let (revision, authority) = runner.unwrap_or_default();
+            ensure!(
+                revision == expected && authority.filter(|s| !s.is_empty()).is_none_or(|a| a == input.authority),
+                CONFLICT
+            );
+        }
         let source = input.source.as_ref().map(source).transpose()?;
         if let Some(s) = &source {
             let existing=tx.query_row("SELECT body,reviewed_version FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND id=coalesce(
@@ -694,10 +705,14 @@ impl Store {
     }
 
     pub fn ticket_categories(&self, hat: &str, project: &str) -> Result<Categories> {
-        ensure!(bounded(project, 1024), INVALID);
         let mut c = self.conn();
         let tx = c.transaction()?;
-        active_hat(&tx, self.owner_id(), hat)?;
+        self.ticket_categories_in(&tx, hat, project)
+    }
+
+    pub(crate) fn ticket_categories_in(&self, tx: &Transaction<'_>, hat: &str, project: &str) -> Result<Categories> {
+        ensure!(bounded(project, 1024), INVALID);
+        active_hat(tx, self.owner_id(), hat)?;
         let mut result = Categories::default();
         {
             let mut query=tx.prepare("SELECT kind,name FROM work_ticket_categories WHERE owner_id=?1 AND hat_id=?2 AND project=?3 ORDER BY name")?;
@@ -713,14 +728,37 @@ impl Store {
                 }
             }
         }
-        tx.commit()?;
         Ok(result)
     }
 
     pub fn change_ticket_category(&self, hat: &str, i: &CategoryChange) -> Result<()> {
         let mut c = self.conn();
         let tx = c.transaction()?;
-        active_hat(&tx, self.owner_id(), hat)?;
+        self.change_ticket_category_in(&tx, hat, i)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub(crate) fn categories_config_in(
+        &self,
+        tx: &Transaction<'_>,
+        hat: &str,
+        project: &str,
+        expected: &Value,
+        change: &Value,
+    ) -> Result<Value> {
+        let input: CategoryChange = serde_json::from_value(change.clone())?;
+        ensure!(input.project == project, INVALID);
+        ensure!(
+            serde_json::to_value(self.ticket_categories_in(tx, hat, project)?)? == *expected,
+            CONFLICT
+        );
+        self.change_ticket_category_in(tx, hat, &input)?;
+        Ok(serde_json::to_value(self.ticket_categories_in(tx, hat, project)?)?)
+    }
+
+    fn change_ticket_category_in(&self, tx: &Transaction<'_>, hat: &str, i: &CategoryChange) -> Result<()> {
+        active_hat(tx, self.owner_id(), hat)?;
         actor_key("operator", &i.request_key)?;
         let max = match i.kind.as_str() {
             "label" => 100,
@@ -772,7 +810,7 @@ impl Store {
                 t.version += 1;
                 t.updated_at = timestamp();
                 self.persist_edit(
-                    &tx,
+                    tx,
                     &t,
                     "operator",
                     "Updated project category",
@@ -784,7 +822,6 @@ impl Store {
             "INSERT INTO work_category_receipts(owner_id,hat_id,request_key,digest) VALUES(?1,?2,?3,?4)",
             params![self.owner_id(), hat, i.request_key, hash],
         )?;
-        tx.commit()?;
         Ok(())
     }
 }

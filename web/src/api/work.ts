@@ -80,6 +80,7 @@ export interface WorkRule {
   has_token: boolean
 }
 export interface Runner {
+  quick_request_authority?: string | null
   revision: number
   host_id: string
   cwd: string
