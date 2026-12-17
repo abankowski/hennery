@@ -1,6 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
-import { when, workApi, type Runner, type Ticket, type WorkRule } from '../../api/work'
+import { when, workApi, workLink, type Runner, type Ticket, type WorkRule } from '../../api/work'
+import { navigate } from '../../router'
 import { useSessionScope } from '../../components/SessionScope'
 import { Button, Input, Select, Textarea } from '../../components/ui'
 import { useResource, type Resource } from '../../hooks/useResource'
@@ -115,12 +116,15 @@ export function ProjectRules({
   rules: Resource<{ rules: WorkRule[] }>
   projects: string[]
 }) {
-  const [scope, setScope] = useState(project)
-  const [scopeDraft, setScopeDraft] = useState(project)
+  const client = useClient()
+  const inventory = useResource(() => client.request<{ projects: string[] }>('GET', workApi(hat) + '/work/projects'), [hat])
+  const scope = project
+  const [scopeDraft, setScopeDraft] = useState('')
+  const [enterProject, setEnterProject] = useState(false)
   const [newRule, setNewRule] = useState<string | null>(null)
   const [editing, setEditing] = useState<WorkRule | null>(null)
   const all = rules.data?.rules ?? []
-  const options = [...new Set([project, ...projects, ...all.map((r) => r.project)])]
+  const options = [...new Set(['default', project, ...(inventory.data?.projects ?? []), ...projects, ...all.map((r) => r.project)])].sort()
   return (
     <section className="work-stack">
       <div className="work-row-title">
@@ -134,25 +138,24 @@ export function ProjectRules({
           New rule
         </Button>
       </div>
-      <Input
+      <Select
         label="Project"
-        list="rule-projects"
-        value={scopeDraft}
-        onChange={(e) => setScopeDraft(e.target.value)}
-        onBlur={() => {
-          const next = scopeDraft.trim()
-          if (next !== scope) {
-            setScope(next)
-            setEditing(null)
-            setNewRule(null)
-          }
-        }}
-      />
-      <datalist id="rule-projects">
+        value={scope}
+        onChange={(e) => navigate(workLink(hat, { view: 'rules', project: e.target.value }))}
+      >
         {options.map((p) => (
-          <option key={p}>{p}</option>
+          <option key={p} value={p}>{p}</option>
         ))}
-      </datalist>
+      </Select>
+      {inventory.error && <p role="alert" className="form-error">{inventory.error} <Button onClick={inventory.reload}>Retry projects</Button></p>}
+      <Button onClick={() => setEnterProject(!enterProject)}>{enterProject ? 'Cancel new project' : 'Enter a new project'}</Button>
+      {enterProject && <form onSubmit={(e) => {
+        e.preventDefault()
+        if (scopeDraft.trim()) navigate(workLink(hat, { view: 'rules', project: scopeDraft.trim() }))
+      }}>
+        <Input label="New project name" required value={scopeDraft} onChange={(e) => setScopeDraft(e.target.value)} />
+        <Button type="submit" disabled={!scopeDraft.trim()}>Use project</Button>
+      </form>}
       {rules.error && (
         <p role="alert" className="form-error">
           {rules.error} <Button onClick={rules.reload}>Retry</Button>

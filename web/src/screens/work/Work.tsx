@@ -115,6 +115,7 @@ function WorkBody({ hat, params }: { hat: string; params: URLSearchParams }) {
         <>
           {back}
           <ProjectRules
+            key={project}
             hat={hat}
             project={project}
             rules={rules}

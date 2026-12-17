@@ -26,6 +26,7 @@ use serde_json::{Value, json};
 
 pub fn router(state: AppState) -> Router {
     let routes = Router::new()
+        .route("/api/hats/{hat}/work/projects", get(read_projects))
         .route(
             "/api/hats/{hat}/work/runner",
             get(read_runner).put(write_runner.layer(middleware::from_fn(auth::require_step_up))),
@@ -74,6 +75,13 @@ pub(super) fn respond<T: serde::Serialize>(result: Result<T>) -> Response {
 #[derive(Deserialize)]
 struct Project {
     project: String,
+}
+async fn read_projects(State(state): State<AppState>, Path(hat): Path<String>) -> Response {
+    respond((|| {
+        let mut c = state.store.conn();
+        let tx = c.transaction()?;
+        Ok(json!({"projects": super::projects_in(&tx, state.store.owner_id(), &hat)?}))
+    })())
 }
 async fn read_runner(State(state): State<AppState>, Path(hat): Path<String>, Query(q): Query<Project>) -> Response {
     respond((|| {

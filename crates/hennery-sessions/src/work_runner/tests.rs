@@ -462,3 +462,21 @@ fn operator_can_reuse_a_recorded_answer_with_version_and_effect_guards() {
     assert_eq!(history.iter().filter(|h| h.actor == "operator:answer").count(), 2);
     assert_eq!(history.iter().filter(|h| h.actor == "operator:resume").count(), 1);
 }
+
+#[test]
+fn project_inventory_includes_runner_only_and_deduplicates_ticket_projects() {
+    let f = Fixture::new();
+    f.store.conn().execute("INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency) VALUES(?1,?2,'runner-only','host','claude','/runner-only',1,8)", params![f.store.owner_id(), f.hat]).unwrap();
+    let mut conn = f.store.conn();
+    let tx = conn.transaction().unwrap();
+    assert_eq!(
+        super::projects_in(&tx, f.store.owner_id(), &f.hat).unwrap(),
+        vec!["alpha", "runner-only"]
+    );
+    assert!(super::projects_in(&tx, "another-owner", &f.hat).unwrap().is_empty());
+    assert!(
+        super::projects_in(&tx, f.store.owner_id(), "another-hat")
+            .unwrap()
+            .is_empty()
+    );
+}

@@ -47,6 +47,12 @@ struct Attempt {
     cwd: String,
 }
 
+fn projects_in(tx: &Transaction<'_>, owner: &str, hat: &str) -> Result<Vec<String>> {
+    let mut q = tx.prepare("SELECT project FROM work_runners WHERE owner_id=?1 AND hat_id=?2 UNION SELECT project FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 UNION SELECT json_extract(config,'$.project') FROM native_work_rules WHERE owner_id=?1 AND hat_id=?2 ORDER BY 1")?;
+    Ok(q.query_map(params![owner, hat], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
+}
+
 fn runner_in(tx: &Transaction<'_>, owner: &str, hat: &str, project: &str) -> Result<Option<Runner>> {
     Ok(tx.query_row("SELECT host_id,agent,cwd,enabled,concurrency,revision,quick_request_authority FROM work_runners
         WHERE owner_id=?1 AND hat_id=?2 AND project=?3 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2)",
