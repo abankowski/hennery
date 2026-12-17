@@ -288,6 +288,6 @@ it('saves a plain request with its full text and opens the ticket', async () => 
   await userEvent.click(screen.getByRole('button', { name: 'Add to Work' }))
   await waitFor(() => expect(location.search).toContain(ticket.id))
   expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body).toMatchObject({
-    project: 'default', title: 'Check #42', provisional_title: true, original_request: 'Check #42\nFix the failing check', request_key: expect.any(String),
+    project: 'default', title: 'Check #42', provisional_title: true, authority: expect.stringContaining('merge only after current required approvals, checks and resolved conversations'), original_request: 'Check #42\nFix the failing check', request_key: expect.any(String),
   })
 })

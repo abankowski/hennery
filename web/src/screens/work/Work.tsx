@@ -165,6 +165,8 @@ function unique(values: string[]) {
   return [...new Set(values)].sort((a, b) => a.localeCompare(b))
 }
 const tabs = ['All tickets', 'Needs you', 'Changes', 'Archive'] as const
+const quickRequestAuthority = 'Carry this request to a verified result. For a pull request, address feedback, repair CI and merge only after current required approvals, checks and resolved conversations. Respect narrower instructions and repository protections.'
+
 function QuickRequest({ hat, project, saved }: { hat: string; project: string; saved: (t: Ticket) => void }) {
   const [request, setRequest] = useState('')
   const action = useWorkMutation()
@@ -175,11 +177,11 @@ function QuickRequest({ hat, project, saved }: { hat: string; project: string; s
       if (!original) return
       const title = Array.from(original.split(/\r?\n/, 1)[0]).slice(0, 100).join('')
       const ticket = await action.send<Ticket>('POST', workApi(hat) + '/tickets', {
-        title, original_request: original, provisional_title: true, project,
+        title, original_request: original, provisional_title: true, authority: quickRequestAuthority, project,
       })
       if (ticket) saved(ticket)
     }}>
-      <Textarea label="Quick request" placeholder="Task name, ticket key, PR number or instructions" required
+      <Textarea label="Quick request" hint="Work verifies delivery. For PRs it addresses feedback, fixes CI and merges after required approvals, checks and resolved conversations. You can narrow the request." placeholder="Task name, ticket key, PR number or instructions" required
         rows={2} value={request} onChange={(e) => setRequest(e.target.value)} />
       {action.error && <p role="alert" className="form-error">{action.error}</p>}
       <Button type="submit" variant="primary" disabled={action.busy || !request.trim()}>Add to Work</Button>

@@ -1,6 +1,6 @@
 # Running work across sessions
 
-Open **Work** in a hat to see its tickets. Enter a task name, ticket key, PR number or plain instructions in **Quick request** and choose **Add to Work**. Work saves the full request and opens the ticket. An enabled project runner can pick it up and look up its source. With execution disabled the ticket stays queued. Use **New ticket** for a description, acceptance criteria, steps, labels or a milestone. A step is a checklist entry. A child has its own ticket, attempts, criteria and history. Use a dependency when one ticket needs a separate ticket's result.
+Open **Work** in a hat to see its tickets. Enter a task name, ticket key, PR number or plain instructions in **Quick request** and choose **Add to Work**. Work saves the full request and opens the ticket. An enabled project runner can pick it up, look up its source and work to verified delivery. Submitting a PR through Quick request authorizes addressing review feedback, fixing CI and merging once required approvals and checks are current and conversations are resolved. Include narrower instructions such as “review only” when you want a different finish. Repository protections apply. With execution disabled the ticket stays queued. Use **New ticket** for a description, acceptance criteria, steps, labels or a milestone. A step is a checklist entry. A child has its own ticket, attempts, criteria and history. Use a dependency when one ticket needs a separate ticket's result.
 
 ## Enable execution for a project
 
