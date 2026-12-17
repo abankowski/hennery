@@ -4,6 +4,8 @@ Open **Work** in a hat to see its tickets. Enter a task name, ticket key, PR num
 
 ## Enable execution for a project
 
+In a session in the hat, describe the runner, discovery rules or ticket categories you want to configure. The session can inspect current settings and propose changes. Its conversation shows the hat, project and proposed values. Choose **Apply Work settings** there to authorize the change, or **Dismiss proposal**. Applying uses your operator account and can ask you to authenticate again.
+
 In **Project rules**, choose the project and configure its runner. Select the paired host, agent and working directory that belong to this hat. Set the number of sessions that may run concurrently, enable the runner and save. Changing runner authority requires fresh operator authentication. The collector stores the configuration. It can dispatch work while your browser is closed.
 
 A session attached to that runner's host, agent and directory receives native Work tools. Ask it to capture an instruction as a ticket, optionally including the source URL in your message. The tool returns the ticket ID. Hennery retains the original request when it imports source details. A session executing a ticket can enrich it from the request, save checkpoints, check off steps and create children. Put the result you expect in the request, including whether the worker may change a remote system. The worker's runtime credentials determine which external operations it can perform.

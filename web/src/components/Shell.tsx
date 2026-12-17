@@ -30,9 +30,9 @@ const NewSessionFrame = lazy(() => import('./NewSessionFrame'))
 const NewSession = lazy(() => import('../screens/NewSession'))
 export const DESKTOP = '(min-width: 768px)'
 export const COLLECTOR_REFRESH_MS = 150
-function SessionRoute({ id }: { id: string }) {
+function SessionRoute({ id, work }: { id: string; work: boolean }) {
   const list = useSessionScope()?.list
-  return <SessionView id={id} summary={list?.all.get(id)} awaitSummary={!!list && list.loading && !list.error} onRemoved={list?.remove} />
+  return <SessionView id={id} work={work} summary={list?.all.get(id)} awaitSummary={!!list && list.loading && !list.error} onRemoved={list?.remove} />
 }
 function NavigationAction({ view, enabled }: { view: View; enabled: boolean }) {
   const id = view === 'new' ? 'new-session' : `open-${view}` as AppActionId
@@ -74,7 +74,7 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'new' ? <NewSessionFrame><NewSession /></NewSessionFrame>
       : route.name === 'mcp' ? caps.features.includes('mcp_connections') ? <Mcp stdio={caps.features.includes('mcp_stdio')} oauth={caps.features.includes('mcp_oauth')} /> : <Placeholder title="MCP" text="The MCP gateway is not part of this deployment." />
       : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
-      : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} /> : null}
+      : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null}
       </Suspense>
     </main><BottomNavigation mode={caps.mode} current={current} work={advertised.includes('work')} /></div>
   </div>
