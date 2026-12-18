@@ -512,6 +512,19 @@ async fn direct_remote_oauth_round_trip_over_real_tls_and_shipped_proxies() {
             .await
             .unwrap();
         assert_eq!(prm["resource"], f.resource());
+        assert!(
+            prm["scopes_supported"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|s| s == "offline_access")
+        );
+        assert!(
+            unauth.headers()["www-authenticate"]
+                .to_str()
+                .unwrap()
+                .contains("offline_access")
+        );
         assert_eq!(prm["authorization_servers"][0], f.origin);
         let metadata: Value = f
             .http

@@ -190,7 +190,7 @@ async fn resource_metadata(State(state): State<AppState>) -> Response {
         return unavailable();
     };
     private(Json(
-        json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control"],"bearer_methods_supported":["header"],"resource_name":"Hennery external sessions"}),
+        json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control","offline_access"],"bearer_methods_supported":["header"],"resource_name":"Hennery external sessions"}),
     ))
 }
 async fn server_metadata(State(state): State<AppState>) -> Response {
