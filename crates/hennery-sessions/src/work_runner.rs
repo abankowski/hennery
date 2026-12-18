@@ -59,6 +59,10 @@ fn runner_in(tx: &Transaction<'_>, owner: &str, hat: &str, project: &str) -> Res
         params![owner,hat,project],|r|Ok(Runner{host_id:r.get(0)?,agent:r.get(1)?,cwd:r.get(2)?,enabled:r.get(3)?,concurrency:r.get(4)?,revision:r.get(5)?,quick_request_authority:r.get(6)?})).optional()?)
 }
 
+const STEWARD_WAIT: &str = "Waiting for the current external steward to hand off the linked object";
+const STEWARD_RELEASED: &str =
+    "The linked source no longer has another active steward. Resume the assignment from its latest checkpoint.";
+
 const STOP_QUESTION: &str =
     "Verify that the previous session has stopped and can no longer act before recovering this ticket.";
 
@@ -611,13 +615,7 @@ impl Store {
                     params![id, owner],
                     |r| r.get::<_, bool>(0),
                 )? {
-                    change(
-                        self,
-                        &tx,
-                        &ticket,
-                        "waiting",
-                        "Waiting for the current external steward to hand off the linked object",
-                    )?;
+                    change(self, &tx, &ticket, "waiting", STEWARD_WAIT)?;
                 } else {
                     change(
                         self,
@@ -710,6 +708,25 @@ impl Store {
                 "UPDATE work_attempts SET next_check=NULL WHERE ticket_id=?1 AND generation=?2 AND owner_id=?3",
                 params![id, generation, owner],
             )?;
+        }
+        // A ticket suspended for another steward (by this controller or as
+        // observe-only by the source observer) resumes once no steward
+        // remains, e.g. the owning ticket finished without a handoff.
+        let released = {
+            let mut s=tx.prepare("SELECT t.id,t.hat_id FROM work_tickets t WHERE t.owner_id=?1 AND t.status='waiting'
+              AND (json_extract(t.body,'$.next_action')=?2 OR json_extract(t.body,'$.next_action') LIKE ?3)
+              AND NOT EXISTS(SELECT 1 FROM native_work_external_stewards e WHERE e.ticket_id=t.id AND e.owner_id=t.owner_id)
+              AND NOT EXISTS(SELECT 1 FROM work_attempts a WHERE a.owner_id=t.owner_id AND a.ticket_id=t.id AND a.phase IN ('reserved','starting','running','stopping'))
+              AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.hat_id=t.hat_id AND p.owner_id=t.owner_id)")?;
+            s.query_map(
+                params![owner, STEWARD_WAIT, crate::work_rules::OBSERVE_ONLY_PATTERN],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        for (id, hat) in released {
+            let t = self.get_ticket_in(&tx, &hat, &id)?;
+            change(self, &tx, &t, "queued", STEWARD_RELEASED)?;
         }
         tx.execute("DELETE FROM work_ready_positions WHERE owner_id=?1 AND NOT EXISTS(SELECT 1 FROM work_tickets t JOIN work_unpaused_tickets u ON u.owner_id=t.owner_id AND u.id=t.id WHERE t.owner_id=?1 AND t.id=work_ready_positions.ticket_id AND t.status='queued')",[owner])?;
         tx.execute("INSERT INTO work_ready_positions(owner_id,ticket_id) SELECT ?1,t.id FROM work_tickets t JOIN work_unpaused_tickets u ON u.owner_id=t.owner_id AND u.id=t.id

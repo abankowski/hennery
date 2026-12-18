@@ -1419,6 +1419,19 @@ async fn native_work_capture_uses_delivered_project_and_current_operator_turn() 
         .await
         .unwrap();
     assert_eq!(applied["result"]["isError"], false, "{applied}");
+    // Linking an object another active ticket owns tells the session that its
+    // assignment is suspended, instead of leaving it to be closed mid-turn.
+    let link = json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"work_link_source","arguments":{"url":"https://example.test/reports/1","request_key":"link-owned","expected_version":applied["result"]["structuredContent"]["version"]}}});
+    let linked = rpc(token.clone(), link).await.json::<Value>().await.unwrap();
+    assert_eq!(linked["result"]["isError"], false, "{linked}");
+    let linked = &linked["result"]["structuredContent"];
+    assert_eq!(linked["assignment_current"], false, "{linked}");
+    assert!(
+        linked["external_steward"]
+            .as_str()
+            .unwrap()
+            .contains(from_source["id"].as_str().unwrap())
+    );
     let reopen = Store::open(&db).unwrap();
     let saved = reopen.get_ticket(&h.hat, id).unwrap();
     assert_eq!(saved.next_action, "Persisted a draft");

@@ -87,7 +87,7 @@ pub(crate) fn discovery(runner_access: bool) -> Vec<Value> {
         capture,
         tool(
             "work_link_source",
-            "Register an existing external object as belonging to this assignment; this does not change remote authority.",
+            "Register an existing external object as belonging to this assignment; this does not change remote authority. If the response names an external_steward, the object belongs to another active ticket and this assignment is suspended: stop without further changes.",
             json!({"url":string,"request_key":key,"expected_version":ver}),
             &["url", "request_key", "expected_version"],
         ),
@@ -527,7 +527,16 @@ fn execute_local(store: &Store, identity: &SessionIdentity, name: &str, args: Va
             let t = bound(&tx, store, &c)?;
             ensure!(input.expected_version == t.version, "ticket_conflict");
             crate::work_rules::link_ticket(&tx, store, c.hat_id(), &t.id, &input.url)?;
-            json!({"linked":true,"ticket_id":t.id})
+            // Another active steward makes this ticket observe-only: the
+            // controller suspends the assignment and closes this session.
+            let steward: Option<String> = tx
+                .query_row(
+                    "SELECT steward FROM native_work_external_stewards WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 ORDER BY steward LIMIT 1",
+                    params![store.owner_id(), c.hat_id(), t.id],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            json!({"linked":true,"ticket_id":t.id,"external_steward":steward,"assignment_current":steward.is_none()})
         }
         _ => anyhow::bail!("invalid_arguments"),
     };

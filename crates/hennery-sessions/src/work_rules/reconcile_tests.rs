@@ -312,3 +312,74 @@ fn repository_access_failure_only_blocks_affected_ticket_and_retains_its_cursor(
         assert_eq!(source["issue"].is_null(), !failed);
     }
 }
+
+fn stewards(s: &Store, hat: &str, id: &str) -> Vec<String> {
+    let c = s.conn();
+    let mut q = c
+        .prepare("SELECT steward FROM native_work_external_stewards WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3")
+        .unwrap();
+    q.query_map(params![s.owner_id(), hat, id], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+fn owners(s: &Store, hat: &str, url: &str) -> Vec<String> {
+    let c = s.conn();
+    let mut q = c
+        .prepare("SELECT ticket_id FROM native_work_links WHERE owner_id=?1 AND hat_id=?2 AND url=?3 AND owns_object=1")
+        .unwrap();
+    q.query_map(params![s.owner_id(), hat, normalized(url).unwrap()], |r| r.get(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap()
+}
+
+#[test]
+fn a_finished_ticket_does_not_steward_its_linked_source() {
+    let (s, hat) = setup();
+    add_rule(&s, &hat, "r", "demo");
+    run(&s, &hat, "r", &[item(9, "a", None)]);
+    let url = item(9, "a", None).url;
+    let primary = s.ticket_page(&hat, "", 10).unwrap().tickets.pop().unwrap();
+    let watcher = s
+        .create_ticket(
+            &hat,
+            "operator",
+            &serde_json::from_value(json!({"request_key":"early","title":"Linked while primary ran","project":"demo"}))
+                .unwrap(),
+        )
+        .unwrap();
+    {
+        let mut c = s.conn();
+        let tx = c.transaction().unwrap();
+        link_ticket(&tx, &s, &hat, &watcher.id, &url).unwrap();
+        tx.commit().unwrap();
+    }
+    // A live primary keeps the linked ticket observe-only.
+    assert_eq!(stewards(&s, &hat, &watcher.id).len(), 1);
+    edit(&s, &primary, "cancelled", "finish-primary");
+    // Once the primary has finished it no longer stewards the object.
+    assert!(stewards(&s, &hat, &watcher.id).is_empty());
+
+    // A ticket linking the object after the primary finished takes ownership.
+    let late = s
+        .create_ticket(
+            &hat,
+            "operator",
+            &serde_json::from_value(json!({"request_key":"late","title":"Diagnose the source","project":"demo"}))
+                .unwrap(),
+        )
+        .unwrap();
+    {
+        let mut c = s.conn();
+        let tx = c.transaction().unwrap();
+        link_ticket(&tx, &s, &hat, &late.id, &url).unwrap();
+        tx.commit().unwrap();
+    }
+    assert_eq!(owners(&s, &hat, &url), vec![late.id.clone()]);
+    assert!(stewards(&s, &hat, &late.id).is_empty());
+    // The earlier linked ticket now observes the new, active owner.
+    assert!(stewards(&s, &hat, &watcher.id)[0].contains(&late.id));
+    assert!(detail(&s, &hat, &primary.id)["sources"][0]["url"].is_string());
+}
