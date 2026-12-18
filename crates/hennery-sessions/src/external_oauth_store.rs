@@ -20,7 +20,7 @@ pub(crate) const SCOPE: &str = "hennery:discover hennery:sessions:read";
 pub(crate) const TRANSCRIPT_SCOPE: &str = "hennery:sessions:transcript";
 pub(crate) const CONTROL_SCOPE: &str = "hennery:sessions:control";
 pub(crate) const DEFAULT_SCOPE: &str =
-    "hennery:discover hennery:sessions:read hennery:sessions:transcript hennery:sessions:control";
+    "hennery:discover hennery:sessions:read hennery:sessions:transcript hennery:sessions:control offline_access";
 pub(crate) fn secret(prefix: &str) -> String {
     format!("{prefix}{}", hex::encode(random_bytes::<32>()))
 }
@@ -276,7 +276,14 @@ impl Store {
             m.redirect_uris.iter().any(|r| redirect_matches(r, &a.redirect_uri)),
             "invalid_redirect_uri"
         );
-        let scope = a.scope.as_deref().unwrap_or(SCOPE);
+        // Request renewal by default only when the client supports it.
+        // Explicit scopes remain authoritative, including opting out of renewal.
+        let default_scope = if m.grant_types.iter().any(|g| g == "refresh_token") {
+            "hennery:discover hennery:sessions:read offline_access"
+        } else {
+            SCOPE
+        };
+        let scope = a.scope.as_deref().unwrap_or(default_scope);
         ensure!(scope.len() <= 256, "invalid_scope");
         let mut scopes = std::collections::BTreeSet::new();
         for s in scope.split_ascii_whitespace() {
@@ -645,6 +652,41 @@ mod tests {
     }
     const ISSUER: &str = "https://collector.example";
     const RESOURCE: &str = "https://collector.example/mcp/external/hennery";
+    #[test]
+    fn omitted_scope_requests_renewal_only_for_refresh_capable_clients() {
+        let w = World::new();
+        let mut m = w.client();
+        for refresh in [true, false] {
+            m.grant_types = if refresh {
+                vec!["authorization_code".into(), "refresh_token".into()]
+            } else {
+                vec!["authorization_code".into()]
+            };
+            let mut a = w.authorization(&m);
+            a.scope = None;
+            let id = w.store.begin_oauth(&a, &m, RESOURCE).unwrap();
+            let redirect = w.store.consent_oauth(&w.consent(&id), RESOURCE, ISSUER).unwrap();
+            let url = Url::parse(&redirect).unwrap();
+            let token = w
+                .store
+                .exchange_oauth(
+                    &TokenRequest {
+                        grant_type: "authorization_code".into(),
+                        client_id: a.client_id,
+                        resource: RESOURCE.into(),
+                        code: Some(url.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned()),
+                        redirect_uri: Some(a.redirect_uri),
+                        code_verifier: Some("a".repeat(43)),
+                        refresh_token: None,
+                        scope: None,
+                        client_secret: None,
+                    },
+                    RESOURCE,
+                )
+                .unwrap();
+            assert_eq!(token.refresh_token.is_some(), refresh);
+        }
+    }
     #[test]
     fn control_and_transcript_require_explicit_requested_consent_and_survive_token_refresh() {
         let w = World::new();
