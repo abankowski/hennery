@@ -803,7 +803,7 @@ pub(crate) async fn import(
     if let Some(steward) = steward
         && t.status == "queued"
     {
-        let reason = format!("Observe only. {steward} owns changes to a linked object.");
+        let reason = observe_only(&steward);
         match patch(
             &tx,
             &s.store,
@@ -824,6 +824,13 @@ pub(crate) async fn import(
     guard(&tx, Some(&t))?;
     tx.commit()?;
     Ok(t)
+}
+
+/// Matches every [`observe_only`] reason in SQL `LIKE`, so reconciliation can
+/// resume such a ticket once no steward remains.
+pub(crate) const OBSERVE_ONLY_PATTERN: &str = "Observe only. % owns changes to a linked object.";
+pub(crate) fn observe_only(steward: &str) -> String {
+    format!("Observe only. {steward} owns changes to a linked object.")
 }
 
 pub(crate) fn normalized(raw: &str) -> Result<String> {
@@ -848,17 +855,29 @@ pub(crate) fn link_ticket(
     let url = normalized(url)?;
     let target = store.get_ticket_in(tx, hat, ticket_id)?;
     let primary = object_ticket(tx, store, hat, &url)?;
-    let own = primary.as_deref().is_none_or(|id| id == ticket_id);
+    let mut own = primary.as_deref().is_none_or(|id| id == ticket_id);
     if let Some(primary) = primary.as_ref().filter(|_| !own) {
-        ensure!(
-            store.get_ticket_in(tx, hat, primary)?.project == target.project,
-            "source_conflict"
-        );
-        tx.execute("INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,?3,?4,1) ON CONFLICT DO NOTHING",
-            params![store.owner_id(),hat,url,primary])?;
+        let previous = store.get_ticket_in(tx, hat, primary)?;
+        ensure!(previous.project == target.project, "source_conflict");
+        // A finished ticket can never hand the object off, so the linking
+        // ticket takes ownership instead of waiting for it.
+        own = matches!(previous.status.as_str(), "done" | "cancelled");
+        tx.execute("INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",
+            params![store.owner_id(),hat,url,primary,!own])?;
+        if own {
+            tx.execute(
+                "UPDATE native_work_links SET owns_object=0 WHERE owner_id=?1 AND hat_id=?2 AND url=?3 AND owns_object=1",
+                params![store.owner_id(), hat, url],
+            )?;
+            let facts = json!({"source":url,"previous":primary,"steward":ticket_id});
+            // Only the finished ticket records the transfer: the linking
+            // ticket's version stays as its session last read it.
+            store.ticket_fact_in(tx, hat, primary, "controller", "Source ownership transferred", &facts)?;
+        }
     }
     tx.execute(
-        "INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",
+        "INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,?3,?4,?5)
+        ON CONFLICT(owner_id,hat_id,url,ticket_id) DO UPDATE SET owns_object=max(owns_object,excluded.owns_object)",
         params![store.owner_id(), hat, url, ticket_id, own],
     )?;
     Ok(())

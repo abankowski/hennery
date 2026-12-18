@@ -31,10 +31,7 @@ fn drain_wakes(tx: &Transaction<'_>, store: &crate::store::Store, r: &Saved) -> 
         let transition = match (ticket.status.as_str(), steward) {
             ("queued" | "waiting", _) if awaiting_handoff => Some(("blocked", handoff::QUESTION.into())),
             ("working", _) => continue,
-            ("queued", Some(steward)) => Some((
-                "waiting",
-                format!("Observe only. {steward} owns changes to a linked object."),
-            )),
+            ("queued", Some(steward)) => Some(("waiting", observe_only(&steward))),
             ("waiting", None) if matches_wait => Some(("queued", format!("Source changed. {detail}"))),
             _ => None,
         };

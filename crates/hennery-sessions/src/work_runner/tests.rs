@@ -480,3 +480,110 @@ fn project_inventory_includes_runner_only_and_deduplicates_ticket_projects() {
             .is_empty()
     );
 }
+
+#[test]
+fn a_ticket_suspended_for_a_steward_resumes_once_the_steward_has_finished() {
+    let f = Fixture::new();
+    let input = serde_json::from_value(json!({"title":"Own the pull request","project":"alpha","request_key":"owner"}))
+        .unwrap();
+    let primary = f.store.create_ticket(&f.hat, "operator", &input).unwrap();
+    f.assign();
+    let first = f.session();
+    let url = "https://github.com/acme/demo/pull/7";
+    for (ticket, owns) in [(&primary.id, 1), (&f.ticket.id, 0)] {
+        f.store
+            .conn()
+            .execute(
+                "INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,?3,?4,?5)",
+                params![f.store.owner_id(), f.hat, url, ticket, owns],
+            )
+            .unwrap();
+    }
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "waiting");
+    assert_eq!(f.ticket().next_action, STEWARD_WAIT);
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='closed' WHERE id=?1", [&first])
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    // The live steward keeps the linked ticket observe-only.
+    assert_eq!(f.ticket().status, "waiting");
+    let primary = f.store.get_ticket(&f.hat, &primary.id).unwrap();
+    f.store
+        .update_ticket(
+            &f.hat,
+            &primary.id,
+            "operator",
+            &UpdateTicket {
+                expected_version: primary.version,
+                request_key: "cancel-owner".into(),
+                status: Some("cancelled".into()),
+                next_action: Some("Superseded".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "queued");
+    assert_eq!(f.ticket().next_action, STEWARD_RELEASED);
+    f.assign();
+    assert_eq!(f.ticket().status, "working");
+    assert_eq!(f.count(), 2);
+}
+
+#[test]
+fn an_observe_only_ticket_resumes_when_its_owning_ticket_finishes() {
+    let f = Fixture::new();
+    let input = serde_json::from_value(json!({"title":"Own the pull request","project":"alpha","request_key":"owner"}))
+        .unwrap();
+    let primary = f.store.create_ticket(&f.hat, "operator", &input).unwrap();
+    let url = "https://github.com/acme/demo/pull/8";
+    for (ticket, owns) in [(&primary.id, 1), (&f.ticket.id, 0)] {
+        f.store
+            .conn()
+            .execute(
+                "INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,?3,?4,?5)",
+                params![f.store.owner_id(), f.hat, url, ticket, owns],
+            )
+            .unwrap();
+    }
+    let observing = format!(
+        "Observe only. Work ticket {} owns changes to a linked object.",
+        primary.id
+    );
+    let t = f.ticket();
+    f.store
+        .update_ticket(
+            &f.hat,
+            &t.id,
+            "source-observer",
+            &UpdateTicket {
+                expected_version: t.version,
+                request_key: "observe".into(),
+                status: Some("waiting".into()),
+                next_action: Some(observing.clone()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "waiting");
+    f.store
+        .update_ticket(
+            &f.hat,
+            &primary.id,
+            "operator",
+            &UpdateTicket {
+                expected_version: primary.version,
+                request_key: "cancel-owner".into(),
+                status: Some("cancelled".into()),
+                next_action: Some("Superseded".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    assert_eq!(f.ticket().status, "queued");
+    assert_eq!(f.ticket().next_action, STEWARD_RELEASED);
+}

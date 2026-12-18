@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+
+- Stop suspending a Work ticket that links a source owned by a finished ticket. The linking ticket takes ownership, tickets already waiting for or observing such a steward resume automatically, and `work_link_source` tells the session when another active ticket owns the object.
+
 ## 0.16.4
 
 - Advertise OAuth offline access and issue refresh tokens when a compatible MCP client omits scopes, so ChatGPT connections can renew after the access token expires.

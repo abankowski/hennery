@@ -46,7 +46,7 @@ For other systems, a rule can read an HTTPS JSON feed. Use an endpoint reachable
 }
 ```
 
-Use Unix seconds for creation time. Include a final revision for a completed object so its ticket can observe the outcome. Set `complete` to false if observations are missing. An `external_owner` string identifies another active steward. When the source releases that steward, use the ticket's handoff control to confirm which ticket should take over. Disabling discovery preserves observation of already accepted work. Feeds accept up to 2,000 items within a 2 MiB response. Failed reads leave the previous confirmed observation available and the rule reports a coverage problem.
+Use Unix seconds for creation time. Include a final revision for a completed object so its ticket can observe the outcome. Set `complete` to false if observations are missing. An `external_owner` string identifies another active steward. When the source releases that steward, use the ticket's handoff control to confirm which ticket should take over. A ticket that links an object owned by another active ticket only observes it until a handoff; an object owned by a done or cancelled ticket passes to the linking ticket automatically, and tickets waiting for such a finished owner resume. Disabling discovery preserves observation of already accepted work. Feeds accept up to 2,000 items within a 2 MiB response. Failed reads leave the previous confirmed observation available and the rule reports a coverage problem.
 
 The runner directory is a shared starting directory. For code changes the worker is instructed to use an isolated checkout and record its branch and path. Set concurrency to one for tools that require exclusive access to a shared resource.
 
