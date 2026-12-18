@@ -13,13 +13,15 @@ import {
   workLink,
   type Criterion,
   type Execution,
+  type OperatorInstruction,
   type Ticket,
   type TicketFields,
   type TicketStatus,
 } from '../../api/work'
 import { Button, Input, Select, Textarea } from '../../components/ui'
 import { useResource } from '../../hooks/useResource'
-import { Link } from '../../router'
+import { Link, navigate } from '../../router'
+import ConfirmDialog from '../../components/ConfirmDialog'
 import { useWorkMutation } from './useWorkMutation'
 import { ResultPanel, externalDelivery } from './Results'
 
@@ -352,6 +354,94 @@ function Criteria({
   )
 }
 
+function NextRoundInstructions({
+  hat,
+  ticket,
+  instructions,
+  accepted,
+}: {
+  hat: string
+  ticket: Ticket
+  instructions: OperatorInstruction[]
+  accepted: (t: Ticket) => void
+}) {
+  const action = useWorkMutation()
+  const [text, setText] = useState('')
+  const [startNow, setStartNow] = useState(false)
+  const [baseVersion, setBaseVersion] = useState<number | null>(null)
+  const canStart = ticket.status === 'waiting' || ticket.status === 'paused'
+  const stale = baseVersion !== null && baseVersion !== ticket.version
+  async function send(mode: 'append' | 'replace') {
+    const updated = await action.send<Ticket>('POST', execApi(hat, ticket.id) + '/instruction', {
+      expected_version: baseVersion ?? ticket.version,
+      mode,
+      text: text.trim(),
+      start_now: canStart && startNow,
+    })
+    if (updated) {
+      setText('')
+      setStartNow(false)
+      setBaseVersion(null)
+      accepted(updated)
+    }
+  }
+  return (
+    <section className="work-panel work-editor" aria-labelledby="next-round-heading">
+      <h3 id="next-round-heading">Instructions for the next round</h3>
+      {instructions.length > 0 ? (
+        <ol className="work-instructions">
+          {instructions.map((i) => (
+            <li key={i.version}>
+              <WorkMarkdown>{i.text}</WorkMarkdown>
+            </li>
+          ))}
+        </ol>
+      ) : (
+        <p className="work-meta">No instructions yet. The next session follows the ticket and its last checkpoint.</p>
+      )}
+      {action.error && (
+        <p className="form-error" role="alert">
+          {action.error}
+        </p>
+      )}
+      <Textarea
+        label="Instruction"
+        hint={
+          ticket.status === 'working'
+            ? 'The working session picks this up at its next report. Later sessions always receive it.'
+            : 'The next session receives this with the ticket.'
+        }
+        value={text}
+        onChange={(e) => {
+          setText(e.target.value)
+          if (baseVersion === null) setBaseVersion(ticket.version)
+        }}
+      />
+      {canStart && (
+        <label className="work-check">
+          <input type="checkbox" checked={startNow} onChange={(e) => setStartNow(e.target.checked)} />
+          Start the next round now
+        </label>
+      )}
+      {stale ? (
+        <div className="work-actions">
+          <p className="work-warning">The ticket changed while you were writing. Review it, then send again.</p>
+          <Button onClick={() => setBaseVersion(ticket.version)}>Keep my text</Button>
+        </div>
+      ) : (
+        <div className="work-actions">
+          <Button disabled={action.busy || !text.trim()} onClick={() => void send('append')}>
+            Add to next round
+          </Button>
+          <Button disabled={action.busy || !text.trim()} onClick={() => void send('replace')}>
+            Replace instructions
+          </Button>
+        </div>
+      )}
+    </section>
+  )
+}
+
 export function TicketDetail({
   hat,
   id,
@@ -399,6 +489,7 @@ export function TicketDetail({
   const [expiry, setExpiry] = useState('')
   const [notice, setNotice] = useState('')
   const [handoff, setHandoff] = useState<{ url: string; version: number; snapshot: string } | null>(null)
+  const [deleting, setDeleting] = useState<number | null>(null)
   const action = useWorkMutation()
   const { reload } = ticket
   const reloadExecution = execution.reload
@@ -461,6 +552,8 @@ export function TicketDetail({
   const current = attempts[0]
   const uncertain = Boolean(execution.data?.uncertain_effect)
   const previousAnswer = execution.data?.previous_answer
+  const sessionActive =
+    t.status === 'working' || ['reserved', 'starting', 'running', 'stopping'].includes(current?.phase ?? '')
   const resolvingPause = t.status === 'paused' && uncertain
   const question =
     t.status === 'blocked'
@@ -711,6 +804,14 @@ export function TicketDetail({
           )}
         </section>
       )}
+      {!['done', 'cancelled'].includes(t.status) && execution.data && (
+        <NextRoundInstructions
+          hat={hat}
+          ticket={t}
+          instructions={execution.data.instructions ?? []}
+          accepted={accepted}
+        />
+      )}
       {notice && <p role="status">{notice}</p>}
       <div className="work-actions">
         <Button onClick={() => setEdit(t)}>Edit ticket</Button>
@@ -739,7 +840,36 @@ export function TicketDetail({
             {t.archived ? 'Restore from archive' : 'Archive'}
           </Button>
         )}
+        <Button disabled={action.busy} onClick={() => setDeleting(t.version)}>
+          Delete ticket
+        </Button>
       </div>
+      {deleting !== null && (
+        <ConfirmDialog
+          title="Delete this ticket?"
+          confirm="Delete ticket"
+          danger
+          disabled={sessionActive}
+          action={async () => {
+            await client.request(
+              'DELETE',
+              execApi(hat, id) + '?' + new URLSearchParams({ expected_version: String(deleting) })
+            )
+            onChange()
+            navigate(workLink(hat))
+          }}
+          onClose={() => setDeleting(null)}
+        >
+          {sessionActive ? (
+            <p>A session is still working on this ticket. Pause it and wait until the session stops.</p>
+          ) : (
+            <p>
+              Remove <bdi>{t.title}</bdi> with its history, checkpoints and instructions. This cannot be undone.
+              Rules will not recreate a ticket for its linked source; linking that source again resumes tracking.
+            </p>
+          )}
+        </ConfirmDialog>
+      )}
       {transition && (
         <form
           className="work-panel work-editor"

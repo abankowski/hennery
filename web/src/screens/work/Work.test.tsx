@@ -472,3 +472,63 @@ it('reloads project inventory for the selected hat with a default fallback', asy
   expect(await screen.findByRole('option', { name: 'other-only' })).toBeVisible()
   expect(screen.queryByRole('option', { name: 'first-only' })).toBeNull()
 })
+it('adds and replaces instructions for the next round and can start a paused ticket', async () => {
+  const paused = { ...ticket, status: 'paused' as const, next_action: 'Hold' }
+  let current: Ticket = paused
+  let execution = { enabled: true, attempts: [], question: null, instructions: [] as object[] }
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: () => json(200, current),
+    ['GET ' + base + '/work/tickets/ticket-1/execution']: () => json(200, execution),
+    ['POST ' + base + '/work/tickets/ticket-1/instruction']: () => {
+      current = { ...paused, version: current.version + 1, status: 'queued' }
+      execution = {
+        ...execution,
+        instructions: [{ version: current.version, at: 1, mode: 'append', text: 'Use the staging database' }],
+      }
+      return json(200, current)
+    },
+  })
+  await screen.findByText('No instructions yet. The next session follows the ticket and its last checkpoint.')
+  await userEvent.type(screen.getByLabelText('Instruction'), 'Use the staging database')
+  await userEvent.click(screen.getByLabelText('Start the next round now'))
+  await userEvent.click(screen.getByRole('button', { name: 'Add to next round' }))
+  expect(await screen.findByText('Use the staging database')).toBeVisible()
+  expect(screen.getByLabelText('Instruction')).toHaveValue('')
+  await userEvent.type(screen.getByLabelText('Instruction'), 'Only write the report')
+  await userEvent.click(screen.getByRole('button', { name: 'Replace instructions' }))
+  await waitFor(() =>
+    expect(server.sent.filter((r) => r.path.endsWith('/instruction')).map((r) => r.body)).toEqual([
+      expect.objectContaining({
+        expected_version: 3,
+        mode: 'append',
+        text: 'Use the staging database',
+        start_now: true,
+        request_key: expect.any(String),
+      }),
+      expect.objectContaining({ expected_version: 4, mode: 'replace', text: 'Only write the report', start_now: false }),
+    ])
+  )
+})
+it('deletes a ticket after confirmation and refuses while a session works on it', async () => {
+  const working = { ...ticket, status: 'working' as const }
+  let current: Ticket = working
+  const server = open('ticket=ticket-1', {
+    ['GET ' + base + '/tickets/ticket-1']: () => json(200, current),
+    ['DELETE ' + base + '/work/tickets/ticket-1?expected_version=3']: json(200, { deleted: true, id: 'ticket-1' }),
+  })
+  await userEvent.click(await screen.findByRole('button', { name: 'Delete ticket' }))
+  const dialog = await screen.findByRole('dialog')
+  expect(dialog).toHaveTextContent('A session is still working on this ticket')
+  expect(screen.getAllByRole('button', { name: 'Delete ticket' }).at(-1)).toBeDisabled()
+  await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  current = { ...ticket, status: 'paused' }
+  await act(async () => {
+    window.dispatchEvent(new Event('focus'))
+  })
+  await screen.findByRole('button', { name: 'Resume' })
+  await userEvent.click(screen.getByRole('button', { name: 'Delete ticket' }))
+  expect(await screen.findByRole('dialog')).toHaveTextContent('This cannot be undone.')
+  await userEvent.click(screen.getAllByRole('button', { name: 'Delete ticket' }).at(-1)!)
+  await waitFor(() => expect(location.search).toBe('?hat=hat-b'))
+  expect(server.sent.some((r) => r.method === 'DELETE')).toBe(true)
+})

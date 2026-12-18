@@ -587,3 +587,192 @@ fn an_observe_only_ticket_resumes_when_its_owning_ticket_finishes() {
     assert_eq!(f.ticket().status, "queued");
     assert_eq!(f.ticket().next_action, STEWARD_RELEASED);
 }
+
+fn instruct(f: &Fixture, key: &str, mode: &str, text: &str, start_now: bool) -> Result<Ticket> {
+    api::instruct_ticket(
+        &f.store,
+        &f.hat,
+        &f.ticket.id,
+        api::Instruction {
+            expected_version: f.ticket().version,
+            request_key: key.into(),
+            mode: mode.into(),
+            text: text.into(),
+            start_now,
+        },
+    )
+}
+fn instructions(f: &Fixture) -> Vec<(String, String)> {
+    let mut c = f.store.conn();
+    let tx = c.transaction().unwrap();
+    f.store
+        .operator_instructions_in(&tx, &f.hat, &f.ticket.id)
+        .unwrap()
+        .into_iter()
+        .map(|v| (v["mode"].as_str().unwrap().into(), v["text"].as_str().unwrap().into()))
+        .collect()
+}
+
+#[test]
+fn operator_instructions_append_replace_and_survive_a_retry() {
+    let f = Fixture::new();
+    f.assign();
+    let before = f.ticket();
+    instruct(&f, "a1", "append", "Use the staging database", false).unwrap();
+    instruct(&f, "a2", "append", "Skip the migration step", false).unwrap();
+    assert_eq!(instructions(&f).len(), 2);
+    let replaced = instruct(&f, "r1", "replace", "Only write the report", false).unwrap();
+    // A retried request returns the recorded result without a second entry.
+    let retried = api::instruct_ticket(
+        &f.store,
+        &f.hat,
+        &f.ticket.id,
+        api::Instruction {
+            expected_version: replaced.version - 1,
+            request_key: "r1".into(),
+            mode: "replace".into(),
+            text: "Only write the report".into(),
+            start_now: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(retried.version, replaced.version);
+    instruct(&f, "a3", "append", "Send it to me first", false).unwrap();
+    assert_eq!(
+        instructions(&f),
+        vec![
+            ("replace".into(), "Only write the report".into()),
+            ("append".into(), "Send it to me first".into())
+        ]
+    );
+    // The working assignment is untouched; its next report rereads.
+    let t = f.ticket();
+    assert_eq!(t.status, "working");
+    assert_eq!(t.next_action, before.next_action);
+    assert_eq!(t.version, before.version + 4);
+    assert!(instruct(&f, "bad", "prepend", "x", false).is_err());
+}
+
+#[test]
+fn an_instruction_can_start_the_next_round_of_a_paused_ticket() {
+    let f = Fixture::new();
+    let t = f.ticket();
+    f.store
+        .update_ticket(
+            &f.hat,
+            &t.id,
+            "operator",
+            &UpdateTicket {
+                expected_version: t.version,
+                request_key: "pause".into(),
+                status: Some("paused".into()),
+                next_action: Some("Hold".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    let started = instruct(&f, "go", "append", "Use the new API key from the vault", true).unwrap();
+    assert_eq!(started.status, "queued");
+    f.assign();
+    assert_eq!(f.ticket().status, "working");
+    let done = f.ticket();
+    f.store
+        .update_ticket(
+            &f.hat,
+            &done.id,
+            "operator",
+            &UpdateTicket {
+                expected_version: done.version,
+                request_key: "cancel".into(),
+                status: Some("cancelled".into()),
+                next_action: Some("Stop".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        instruct(&f, "late", "append", "x", false).unwrap_err().to_string(),
+        "ticket_closed"
+    );
+}
+
+#[test]
+fn deleting_a_ticket_requires_no_active_session_children_or_dependents() {
+    let f = Fixture::new();
+    f.assign();
+    let session = f.session();
+    let version = f.ticket().version;
+    assert_eq!(
+        api::delete_ticket(&f.store, &f.hat, &f.ticket.id, version)
+            .unwrap_err()
+            .to_string(),
+        "ticket_active"
+    );
+    let child = f
+        .store
+        .create_ticket(
+            &f.hat,
+            "operator",
+            &serde_json::from_value(
+                json!({"title":"Child","project":"alpha","request_key":"child","parent_id":f.ticket.id}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    f.store
+        .conn()
+        .execute("UPDATE sessions SET lifecycle='closed' WHERE id=?1", [&session])
+        .unwrap();
+    f.store.reconcile_work(|_| true).unwrap();
+    let version = f.ticket().version;
+    assert_eq!(
+        api::delete_ticket(&f.store, &f.hat, &f.ticket.id, version)
+            .unwrap_err()
+            .to_string(),
+        "ticket_has_children"
+    );
+    api::delete_ticket(&f.store, &f.hat, &child.id, child.version).unwrap();
+    let dependent = f
+        .store
+        .create_ticket(
+            &f.hat,
+            "operator",
+            &serde_json::from_value(
+                json!({"title":"After","project":"alpha","request_key":"after","dependencies":[f.ticket.id]}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    assert_eq!(
+        api::delete_ticket(&f.store, &f.hat, &f.ticket.id, version)
+            .unwrap_err()
+            .to_string(),
+        "ticket_has_dependents"
+    );
+    api::delete_ticket(&f.store, &f.hat, &dependent.id, dependent.version).unwrap();
+    f.store
+        .conn()
+        .execute(
+            "INSERT INTO native_work_links(owner_id,hat_id,url,ticket_id,owns_object) VALUES(?1,?2,'https://github.com/acme/demo/pull/9',?3,1)",
+            params![f.store.owner_id(), f.hat, f.ticket.id],
+        )
+        .unwrap();
+    assert!(api::delete_ticket(&f.store, &f.hat, &f.ticket.id, version - 1).is_err());
+    api::delete_ticket(&f.store, &f.hat, &f.ticket.id, version).unwrap();
+    assert!(f.store.get_ticket(&f.hat, &f.ticket.id).is_err());
+    let c = f.store.conn();
+    let remembered: String = c
+        .query_row("SELECT url FROM work_deleted_sources", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(remembered, "https://github.com/acme/demo/pull/9");
+    for table in ["work_ticket_history", "work_attempts", "native_work_links"] {
+        let n: i64 = c
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE ticket_id=?1"),
+                [&f.ticket.id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0, "{table}");
+    }
+}

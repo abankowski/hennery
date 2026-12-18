@@ -32,7 +32,9 @@ pub fn router(state: AppState) -> Router {
             get(read_runner).put(write_runner.layer(middleware::from_fn(auth::require_step_up))),
         )
         .route("/api/hats/{hat}/work/tickets/{id}/execution", get(read_execution))
+        .route("/api/hats/{hat}/work/tickets/{id}", axum::routing::delete(delete))
         .route("/api/hats/{hat}/work/tickets/{id}/answer", post(answer))
+        .route("/api/hats/{hat}/work/tickets/{id}/instruction", post(instruct))
         .route(
             "/api/hats/{hat}/work/tickets/{id}/confirm-stop",
             post(confirm_stop.layer(middleware::from_fn(auth::require_step_up))),
@@ -56,7 +58,33 @@ pub(super) fn respond<T: serde::Serialize>(result: Result<T>) -> Response {
             | "observer_host_unavailable"
             | "tracked_repository"
             | "ticket_conflict"
+            | "ticket_request_conflict"
             | "conflict" => error(StatusCode::CONFLICT, "work_conflict", "Work changed; reload and review"),
+            "ticket_closed" => error(
+                StatusCode::CONFLICT,
+                "ticket_closed",
+                "Reopen the ticket before giving it instructions",
+            ),
+            "effect_uncertain" => error(
+                StatusCode::CONFLICT,
+                "effect_uncertain",
+                "The instruction was not saved: verify the previous external action before starting a round",
+            ),
+            "ticket_active" => error(
+                StatusCode::CONFLICT,
+                "ticket_active",
+                "A session is still working on this ticket. Pause it and wait for the session to stop",
+            ),
+            "ticket_has_children" => error(
+                StatusCode::CONFLICT,
+                "ticket_has_children",
+                "Move or delete its child tickets first",
+            ),
+            "ticket_has_dependents" => error(
+                StatusCode::CONFLICT,
+                "ticket_has_dependents",
+                "Other tickets depend on this ticket. Remove those dependencies first",
+            ),
             "runner_overlap" => error(
                 StatusCode::CONFLICT,
                 "runner_overlap",
@@ -250,7 +278,7 @@ async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(St
             None
         };
         Ok(
-            json!({"enabled":enabled,"previous_answer":previous,"attempts":attempts,"reason":reason,"runtime_question":runtime_question,"uncertain_effect":uncertain,"stop_verification":stop_verification,"question":(t.status=="blocked").then_some(t.next_action)}),
+            json!({"enabled":enabled,"instructions":state.store.operator_instructions_in(&tx,&hat,&id)?,"previous_answer":previous,"attempts":attempts,"reason":reason,"runtime_question":runtime_question,"uncertain_effect":uncertain,"stop_verification":stop_verification,"question":(t.status=="blocked").then_some(t.next_action)}),
         )
     })())
 }
@@ -397,4 +425,133 @@ async fn confirm_stop(
         tx.commit()?;
         Ok(saved)
     })())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Instruction {
+    pub(super) expected_version: i64,
+    pub(super) request_key: String,
+    pub(super) mode: String,
+    pub(super) text: String,
+    #[serde(default)]
+    pub(super) start_now: bool,
+}
+async fn instruct(
+    State(state): State<AppState>,
+    Path((hat, id)): Path<(String, String)>,
+    ApiJson(i): ApiJson<Instruction>,
+) -> Response {
+    respond(instruct_ticket(&state.store, &hat, &id, i))
+}
+
+/// Add to or replace the operator's instructions for the next round. With
+/// `start_now`, a waiting or paused ticket is queued so a round starts.
+pub(super) fn instruct_ticket(store: &crate::store::Store, hat: &str, id: &str, i: Instruction) -> Result<Ticket> {
+    let replace = match i.mode.as_str() {
+        "append" => false,
+        "replace" => true,
+        _ => anyhow::bail!("invalid"),
+    };
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let mut t = store.ticket_instruction_in(
+        &tx,
+        hat,
+        id,
+        &crate::tickets::OperatorInstruction {
+            key: &i.request_key,
+            expected_version: i.expected_version,
+            replace,
+            text: &i.text,
+        },
+    )?;
+    if i.start_now && matches!(t.status.as_str(), "waiting" | "paused") {
+        let uncertain: bool = tx.query_row(
+            "SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",
+            params![store.owner_id(), id],
+            |r| r.get(0),
+        )?;
+        ensure!(!uncertain, "effect_uncertain");
+        t = store.update_ticket_in(
+            &tx,
+            hat,
+            id,
+            "operator",
+            &UpdateTicket {
+                expected_version: t.version,
+                request_key: format!("{}-start", i.request_key),
+                status: Some("queued".into()),
+                next_action: Some("Continue with the operator's latest instructions".into()),
+                ..Default::default()
+            },
+        )?;
+    }
+    tx.commit()?;
+    Ok(t)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Deletion {
+    pub(super) expected_version: i64,
+}
+async fn delete(
+    State(state): State<AppState>,
+    Path((hat, id)): Path<(String, String)>,
+    Query(d): Query<Deletion>,
+) -> Response {
+    respond(delete_ticket(&state.store, &hat, &id, d.expected_version).map(|()| json!({"deleted":true,"id":id})))
+}
+
+/// Remove a ticket and everything recorded for it. Its owned source objects
+/// are remembered so rule discovery does not recreate the ticket.
+pub(super) fn delete_ticket(store: &crate::store::Store, hat: &str, id: &str, expected_version: i64) -> Result<()> {
+    let owner = store.owner_id();
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let t = store.get_ticket_in(&tx, hat, id)?;
+    ensure!(t.version == expected_version, "conflict");
+    let active: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND phase IN ('reserved','starting','running','stopping'))",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    ensure!(t.status != "working" && !active, "ticket_active");
+    let children: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND parent_id=?3)",
+        params![owner, hat, id],
+        |r| r.get(0),
+    )?;
+    ensure!(!children, "ticket_has_children");
+    let dependents: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_ticket_dependencies WHERE owner_id=?1 AND dependency_id=?2)",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    ensure!(!dependents, "ticket_has_dependents");
+    tx.execute(
+        "INSERT OR IGNORE INTO work_deleted_sources(owner_id,hat_id,url)
+         SELECT ?1,?2,url FROM native_work_links WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND owns_object=1",
+        params![owner, hat, id],
+    )?;
+    if let Some(source) = &t.source {
+        tx.execute(
+            "INSERT OR IGNORE INTO work_deleted_sources(owner_id,hat_id,url) VALUES(?1,?2,?3)",
+            params![
+                owner,
+                hat,
+                crate::work_rules::normalized(&source.url).unwrap_or_else(|_| source.url.clone())
+            ],
+        )?;
+    }
+    ensure!(
+        tx.execute(
+            "DELETE FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND id=?3",
+            params![owner, hat, id]
+        )? == 1,
+        "conflict"
+    );
+    tx.commit()?;
+    Ok(())
 }

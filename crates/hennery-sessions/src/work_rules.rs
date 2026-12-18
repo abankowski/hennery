@@ -854,6 +854,11 @@ pub(crate) fn link_ticket(
 ) -> Result<()> {
     let url = normalized(url)?;
     let target = store.get_ticket_in(tx, hat, ticket_id)?;
+    // An explicit link tracks the object again after its ticket was deleted.
+    tx.execute(
+        "DELETE FROM work_deleted_sources WHERE owner_id=?1 AND hat_id=?2 AND url=?3",
+        params![store.owner_id(), hat, url],
+    )?;
     let primary = object_ticket(tx, store, hat, &url)?;
     let mut own = primary.as_deref().is_none_or(|id| id == ticket_id);
     if let Some(primary) = primary.as_ref().filter(|_| !own) {

@@ -120,6 +120,16 @@ pub(super) fn decode(row: &rusqlite::Row<'_>) -> rusqlite::Result<Ticket> {
     Ok(t)
 }
 
+/// Operator direction for a ticket's next round (see
+/// [`Store::ticket_instruction_in`]).
+#[derive(Clone, Copy)]
+pub(crate) struct OperatorInstruction<'a> {
+    pub(crate) key: &'a str,
+    pub(crate) expected_version: i64,
+    pub(crate) replace: bool,
+    pub(crate) text: &'a str,
+}
+
 impl Store {
     fn ticket_receipt(
         &self,
@@ -538,6 +548,65 @@ impl Store {
         }
         self.remember_ticket(tx, actor, &input.request_key, &hash, &t)?;
         Ok(t)
+    }
+
+    /// Record operator direction for the ticket's next round. `replace`
+    /// supersedes every earlier instruction for the worker; history keeps
+    /// them. The version bump makes a running worker reread on its next
+    /// report.
+    pub(crate) fn ticket_instruction_in(
+        &self,
+        tx: &Transaction<'_>,
+        hat: &str,
+        id: &str,
+        i: &OperatorInstruction<'_>,
+    ) -> Result<Ticket> {
+        let OperatorInstruction {
+            key,
+            expected_version,
+            replace,
+            text,
+        } = *i;
+        const ACTOR: &str = "operator:instruction";
+        actor_key(ACTOR, key)?;
+        ensure!(bounded(text, 6000), INVALID);
+        let mode = if replace { "replace" } else { "append" };
+        let hash = digest("instruction", id, &(expected_version, mode, text))?;
+        if let Some(t) = self.ticket_receipt(tx, hat, ACTOR, key, &hash)? {
+            return Ok(t);
+        }
+        let mut t = self.get_ticket_in(tx, hat, id)?;
+        ensure!(t.version == expected_version, CONFLICT);
+        ensure!(!terminal(&t.status), "ticket_closed");
+        t.version += 1;
+        t.updated_at = timestamp();
+        let summary = if replace {
+            "Replaced instructions for the next round"
+        } else {
+            "Added an instruction for the next round"
+        };
+        self.persist_edit(tx, &t, ACTOR, summary, &json!({"instruction":text,"mode":mode}))?;
+        self.remember_ticket(tx, ACTOR, key, &hash, &t)?;
+        Ok(t)
+    }
+
+    /// The operator's instructions a worker must follow: the latest
+    /// replacement and everything added after it, oldest first.
+    pub(crate) fn operator_instructions_in(&self, tx: &Transaction<'_>, hat: &str, id: &str) -> Result<Vec<Value>> {
+        let mut q = tx.prepare(
+            "SELECT version,at,json_extract(changes,'$.mode'),json_extract(changes,'$.instruction') FROM work_ticket_history
+             WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor='operator:instruction'
+               AND version>=coalesce((SELECT max(version) FROM work_ticket_history WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3
+                 AND actor='operator:instruction' AND json_extract(changes,'$.mode')='replace'),0)
+             ORDER BY version DESC LIMIT 20",
+        )?;
+        let mut rows = q
+            .query_map(params![self.owner_id(), hat, id], |r| {
+                Ok(json!({"version":r.get::<_,i64>(0)?,"at":r.get::<_,i64>(1)?,"mode":r.get::<_,String>(2)?,"text":r.get::<_,String>(3)?}))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.reverse();
+        Ok(rows)
     }
 
     pub(crate) fn ticket_fact_in(

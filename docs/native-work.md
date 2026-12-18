@@ -16,6 +16,12 @@ The ticket links to its attempts. If a session ends before reporting completion,
 
 A waiting ticket records its condition and next check. A source change can wake it earlier. Ticket completion requires a result and evidence for the acceptance criteria. Open the result history to inspect the delivered text, an immutable session artifact revision or an external link. For an external result, record when its availability was confirmed. Later checks can mark a result unavailable, lost or expired. You can reopen a ticket for a correction and see the original delivery in its history.
 
+## Steer or remove a ticket
+
+Use **Instructions for the next round** on an open ticket to direct the worker without pausing it. **Add to next round** appends to the current instructions; **Replace instructions** supersedes all earlier ones. The next session receives them with the ticket and follows them over earlier next steps and checkpoints. A session that is already working picks them up at its next report. For a waiting or paused ticket, select **Start the next round now** to queue it immediately. The ticket history keeps every instruction.
+
+**Delete ticket** removes a ticket with its history, checkpoints and instructions. It is refused while a session is working on the ticket, or while child tickets or dependencies refer to it. A Work rule does not recreate a ticket for a source object whose ticket was deleted. Linking that object to a ticket again resumes tracking.
+
 ## Deliver and recover a result
 
 Put the deliverable text itself on the ticket, or supply the complete download URL for a published Hennery artifact revision. The collector verifies that the revision and its bytes are accessible in the ticket's hat. The file remains tied to its publishing session. For a linked GitHub result the collector can retain a recent authenticated observation of the exact object. To require an operator's browser check even for GitHub, select **Require me to verify access to external results** on the ticket. Other external URLs always require an operator access check. The card tracks each linked output separately. The operator can also record a known expiry.
