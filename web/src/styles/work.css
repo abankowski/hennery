@@ -309,3 +309,10 @@ details.work-panel {
 .work-facts dd > .work-markdown { white-space: normal; }
 .work-source-link { text-decoration: underline; overflow-wrap: anywhere; }
 .work-source-facts { margin-block: 0.5rem; }
+
+.work-instructions {
+  margin: 0;
+  padding-left: 1.25rem;
+  display: grid;
+  gap: 0.5rem;
+}

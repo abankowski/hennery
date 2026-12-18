@@ -5,6 +5,7 @@ mod results;
 pub use relationships::DependencyBlocker;
 pub use results::{Delivery, ResultCheck, ResultPage};
 mod store;
+pub(crate) use store::OperatorInstruction;
 
 pub use api::router;
 use serde::{Deserialize, Deserializer, Serialize};

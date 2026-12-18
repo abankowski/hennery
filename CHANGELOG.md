@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Give a Work ticket instructions for its next round: add to them or replace them, optionally starting a waiting or paused ticket. Workers receive them as `operator_instructions` and a working session picks them up at its next report.
+- Delete a Work ticket with its history. Rules do not recreate a ticket for a deleted source until it is linked again.
 - Stop suspending a Work ticket that links a source owned by a finished ticket. The linking ticket takes ownership, tickets already waiting for or observing such a steward resume automatically, and `work_link_source` tells the session when another active ticket owns the object.
 
 ## 0.16.4

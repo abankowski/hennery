@@ -161,6 +161,14 @@ pub(super) fn apply_coverage(
                 {
                     continue;
                 }
+                // The operator deleted this object's ticket: do not recreate it.
+                if tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM work_deleted_sources WHERE owner_id=?1 AND hat_id=?2 AND url=?3)",
+                    params![owner, r.hat, url],
+                    |row| row.get::<_, bool>(0),
+                )? {
+                    continue;
+                }
                 let key = format!("source-{}", digest(&json!([r.id, r.version, url]).to_string()));
                 store.create_ticket_in(&tx, &r.hat, "source-observer", &new_ticket(&r.rule, item, &key)?)?
             }

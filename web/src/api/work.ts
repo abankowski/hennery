@@ -47,7 +47,15 @@ export interface Attempt {
   next_check: number | null
   started_at: number
 }
+export interface OperatorInstruction {
+  version: number
+  at: number
+  mode: 'append' | 'replace'
+  text: string
+}
 export interface Execution {
+  /** The operator's direction the next round follows: the latest replacement and later additions. */
+  instructions?: OperatorInstruction[]
   previous_answer?: { version: number; answer: string } | null
   stop_verification?: { generation: number; session_id: string | null } | null
   uncertain_effect?: boolean

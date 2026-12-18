@@ -383,3 +383,45 @@ fn a_finished_ticket_does_not_steward_its_linked_source() {
     assert!(stewards(&s, &hat, &watcher.id)[0].contains(&late.id));
     assert!(detail(&s, &hat, &primary.id)["sources"][0]["url"].is_string());
 }
+
+#[test]
+fn rule_discovery_does_not_recreate_a_deleted_ticket_until_it_is_linked_again() {
+    let (s, hat) = setup();
+    add_rule(&s, &hat, "r", "demo");
+    run(&s, &hat, "r", &[item(11, "a", None)]);
+    let url = item(11, "a", None).url;
+    let t = s.ticket_page(&hat, "", 10).unwrap().tickets.pop().unwrap();
+    let t = s.get_ticket(&hat, &t.id).unwrap();
+    {
+        let owner = s.owner_id().to_owned();
+        let mut c = s.conn();
+        let tx = c.transaction().unwrap();
+        tx.execute(
+            "INSERT INTO work_deleted_sources(owner_id,hat_id,url) SELECT owner_id,hat_id,url FROM native_work_links WHERE owner_id=?1 AND ticket_id=?2 AND owns_object=1",
+            params![owner, t.id],
+        )
+        .unwrap();
+        tx.execute("DELETE FROM work_tickets WHERE id=?1", [&t.id]).unwrap();
+        tx.commit().unwrap();
+    }
+    run(&s, &hat, "r", &[item(11, "b", None)]);
+    assert!(s.ticket_page(&hat, "", 10).unwrap().tickets.is_empty());
+    let again = s
+        .create_ticket(
+            &hat,
+            "operator",
+            &serde_json::from_value(json!({"request_key":"again","title":"Track it again","project":"demo"})).unwrap(),
+        )
+        .unwrap();
+    {
+        let mut c = s.conn();
+        let tx = c.transaction().unwrap();
+        link_ticket(&tx, &s, &hat, &again.id, &url).unwrap();
+        tx.commit().unwrap();
+    }
+    let left: i64 = s
+        .conn()
+        .query_row("SELECT count(*) FROM work_deleted_sources", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(left, 0);
+}

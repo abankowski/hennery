@@ -514,6 +514,7 @@ END;",
     "ALTER TABLE work_runners ADD COLUMN quick_request_authority TEXT;",
     include_str!("work_config_proposals.sql"),
     include_str!("work_finished_stewards.sql"),
+    include_str!("work_ticket_deletion.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
