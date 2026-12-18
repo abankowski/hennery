@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+## 0.16.4
+
+- Advertise OAuth offline access and issue refresh tokens when a compatible MCP client omits scopes, so ChatGPT connections can renew after the access token expires.
 
 ## 0.16.3
 
