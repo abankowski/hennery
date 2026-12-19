@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+## 0.16.5
 
 - Give a Work ticket instructions for its next round: add to them or replace them, optionally starting a waiting or paused ticket. Workers receive them as `operator_instructions` and a working session picks them up at its next report.
 - Delete a Work ticket with its history. Rules do not recreate a ticket for a deleted source until it is linked again.
