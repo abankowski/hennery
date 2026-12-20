@@ -91,7 +91,7 @@ Proposed collector tables:
 - external_event_subscriptions: identity, grant, filter, destination, protected
   secret reference, generation, expiry, state and activation watermark.
 - external_event_deliveries: subscription, event, generation, state, attempts,
-  next_attempt_at, lease and last error; unique subscription/event/generation.
+  next_attempt_at, lease and last error; unique subscription/event; generation only fences workers, never event identity.
 - external_event_projection: durable source scan watermark for recovery/backfill.
 
 Insert projected facts in the same transaction as accepted source facts. Fan-out
@@ -99,12 +99,20 @@ may be asynchronous: scan durable rows in order and atomically insert matching
 deliveries and advance the watermark. Broadcast only accelerates this scan.
 Serialize creation watermark capture with source commits: future-only subscriptions
 start after that watermark. Facts arriving during callback verification remain
-eligible once verification succeeds; failed verification never activates delivery.
+eligible once verification succeeds. Enqueue matching deliveries even while verifying;
+only sending is blocked, so the global scan cannot skip them. Failed verification
+never activates delivery. Subscribe waits for bounded verification and returns the
+subscription only after success, otherwise a draft-compatible callback error.
+Retries recover the same pending identity and watermark. A lost successful response
+is recovered idempotently without another activation.
 
 Null cursor means future-only in v1; advertise no replay. Transport retries remain
 durable. A new subscription after downtime does not silently replay old activity.
 Fresh callback/secret versions invalidate old worker leases. Refresh with unchanged
-identity preserves queued delivery and event IDs. Final generation/authority checks
+identity preserves queued delivery and event IDs while the lease is active.
+After expiry, reject refresh of the expired ID; creating again establishes a new
+subscription incarnation and current watermark, without resurrecting the old queue.
+Final generation/authority checks
 precede sends; an already in-flight request may complete after cancellation.
 
 ## Webhook adapter
