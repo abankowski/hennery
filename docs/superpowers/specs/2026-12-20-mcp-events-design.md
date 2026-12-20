@@ -1,6 +1,8 @@
 # MCP Events: wake external conversations from Hennery
 
-Status: proposed design; no implementation or live integration verified.
+Status: implemented and independently reviewed locally. Automated protocol and
+state-machine tests pass; live Claude/ChatGPT conversation wake-up remains
+unverified. Operator setup and implementation limits: [MCP Events](../../mcp-events.md).
 
 ## Intent
 

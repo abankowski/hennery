@@ -35,8 +35,10 @@
 - [x] Implement durable projection and subscription transitions with bounded queues and retries, protected webhook credentials, supported Events transport adapters and redacted tracing.
 - [x] Run focused tests, existing external MCP/OAuth regressions, formatting and compilation; correct failures.
 - [x] Document client configuration, diagnostic fields, protocol revision and limitations; commit changes by explicit paths.
-- [ ] Independently review full change, fix important findings and rerun affected tests.
+- [x] Independently review full change, fix important findings and rerun affected tests.
 
 ## Execution ledger
 
 User authorized implementation, including additional Claude debug logging. Use subagent-driven implementation followed by independent review. Exact Claude beta delivery compatibility requires a real-client acceptance test; local tests prove protocol behavior only.
+
+Final review approved after correcting expired-incarnation quota admission and suspended/verifying retention gaps. Final external Rust regressions: 81/81; frontend consent: 19/19 and typecheck; existing HTTP/stdio integration: 8/8. Actual Claude/ChatGPT conversation wake-up remains unverified. Operator configuration and limitations: `docs/mcp-events.md`.
