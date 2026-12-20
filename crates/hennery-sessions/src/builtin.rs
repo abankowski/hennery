@@ -30,6 +30,7 @@ enum BuiltinKind {
     Delegation,
     Files,
     Peers,
+    Notifications,
 }
 #[derive(Clone)]
 struct BuiltinState {
@@ -45,6 +46,7 @@ pub fn router_with_limits(app: AppState, gateway: GatewayState, limits: Limits) 
         .route("/mcp/builtin/hennery", any(endpoint))
         .route("/mcp/builtin/files", any(endpoint))
         .route("/mcp/builtin/peers", any(endpoint))
+        .route("/mcp/builtin/notifications", any(endpoint))
         .with_state(BuiltinState {
             app,
             gateway,
@@ -86,6 +88,7 @@ async fn endpoint(
     let mut body = RequestBody::new(body, &headers);
     let files = uri.path() == "/mcp/builtin/files";
     let peers = uri.path() == "/mcp/builtin/peers";
+    let notifications = uri.path() == "/mcp/builtin/notifications";
     let mut permit = None;
     let origin = state.app.operator.public_url();
     let mut token_watch = None;
@@ -104,10 +107,10 @@ async fn endpoint(
             let cancelled = watch.token();
             let admitted = state.gateway.runtime.store.authenticate_session(token).ok().flatten();
             if let Some(identity) = admitted {
-                if files {
+                if files || notifications {
                     tokio::select! { biased;
                         () = cancelled.cancelled() => no_scope(),
-                        response = handle(&state, identity, method, &headers, &mut body, &mut permit, BuiltinKind::Files) => response,
+                        response = handle(&state, identity, method, &headers, &mut body, &mut permit, if notifications { BuiltinKind::Notifications } else { BuiltinKind::Files }) => response,
                     }
                 } else if peers {
                     grant_watch = state
@@ -285,7 +288,8 @@ async fn handle(
 ) -> Response {
     let files = matches!(kind, BuiltinKind::Files);
     let peers = matches!(kind, BuiltinKind::Peers);
-    let Some(revision) = (if files {
+    let notifications = matches!(kind, BuiltinKind::Notifications);
+    let Some(revision) = (if files || notifications {
         Some(0)
     } else if peers {
         identity.delivered_peer_revision()
@@ -294,7 +298,7 @@ async fn handle(
     }) else {
         return no_scope();
     };
-    let context = if files {
+    let context = if files || notifications {
         state.app.store.file_tool_context(&identity, false).ok().flatten()
     } else if peers {
         state.app.store.peer_context(&identity, revision, false).ok()
@@ -420,6 +424,9 @@ async fn handle(
                     "including sessions on other paired hosts. Sending requires peer write access. ",
                     "For native session creation and direct-child controls, use the built-in hennery server when enabled."
                 ),
+                BuiltinKind::Notifications => {
+                    "Use session_notify when an update in this session merits the operator's attention. Per-hat permission, notification privacy and muting apply; submission does not guarantee delivery."
+                }
                 BuiltinKind::Files => concat!(
                     "Native Hennery file tools use the attached session's file access. ",
                     "When the operator asks to receive a file, use artifact_publish to deliver the finished file as a session artifact. ",
@@ -430,7 +437,15 @@ async fn handle(
         }
         "ping" if no_params => json!({}),
         "tools/list" if no_params => {
-            if files {
+            if notifications {
+                crate::agent_notifications::tools(
+                    state
+                        .app
+                        .hosts
+                        .push_policy(context.hat_id())
+                        .is_ok_and(|p| p.agent_notifications),
+                )
+            } else if files {
                 crate::files::tools()
             } else if peers {
                 crate::peers::tools(
@@ -459,7 +474,7 @@ async fn handle(
                 return rpc_error(id, -32602, StatusCode::BAD_REQUEST);
             }
             let active = state.app.hub.is_ready(context.host_id())
-                && (if files {
+                && (if files || notifications {
                     state
                         .app
                         .store
@@ -487,7 +502,14 @@ async fn handle(
                 match tokio::time::timeout(
                     state.limits.answer_timeout.min(std::time::Duration::from_secs(30)),
                     async {
-                        if files {
+                        if notifications {
+                            crate::agent_notifications::execute(
+                                &state.app,
+                                &identity,
+                                &call.name,
+                                Value::Object(call.arguments),
+                            )
+                        } else if files {
                             crate::files::execute(&state.app, &identity, &call.name, Value::Object(call.arguments))
                                 .await
                         } else if peers {

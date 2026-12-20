@@ -1331,6 +1331,9 @@ pub struct PushSubscriptionItem {
 /// `PUT /api/push/policies/{hat_id}`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct PushPolicyRequest {
+    /// Allow agents in this hat to request push notifications. Default off.
+    #[serde(default)]
+    pub agent_notifications: bool,
     /// No notification for the hat's sessions.
     pub muted: bool,
     /// Include the agent's question title.
@@ -1343,6 +1346,9 @@ pub struct PushPolicyRequest {
 /// oldest hat first, and the answer to `PUT /api/push/policies/{hat_id}`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct PushPolicyItem {
+    /// Allow agents in this hat to request push notifications. Default off.
+    #[serde(default)]
+    pub agent_notifications: bool,
     pub hat_id: String,
     pub muted: bool,
     pub details: bool,

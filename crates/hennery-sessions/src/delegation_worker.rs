@@ -19,6 +19,7 @@ pub fn after_startup(state: &AppState) {
     let store = state.store.clone();
     state.push.set_guard(std::sync::Arc::new(move |notice| {
         store.delegation_push_current(notice).unwrap_or(false)
+            && store.agent_notification_current(notice).unwrap_or(false)
     }));
     // Host probes can take seconds each. Deadlines and push reconciliation
     // must keep their own bounded cadence while a dispatch page waits on I/O.

@@ -55,6 +55,7 @@ mod prompt_queue_head_tests {
         assert!(store.operator_dispatch_id("removed-session-head").unwrap().is_none());
     }
 }
+pub mod agent_notifications;
 mod hook_sets_api;
 mod peer_messages;
 mod peers;

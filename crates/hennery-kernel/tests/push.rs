@@ -317,6 +317,7 @@ fn every_hat_has_the_default_policy_until_one_is_set() {
     assert_eq!(policies[1].0, work.id);
 
     let quiet = PushPolicy {
+        agent_notifications: false,
         muted: true,
         details: false,
         generic_title: true,
@@ -325,6 +326,7 @@ fn every_hat_has_the_default_policy_until_one_is_set() {
     assert_eq!(hosts.push_policy(&work.id).unwrap(), quiet);
     assert_eq!(hosts.push_policies().unwrap()[1], (work.id.clone(), quiet));
     let open = PushPolicy {
+        agent_notifications: false,
         muted: false,
         details: true,
         generic_title: false,
@@ -584,4 +586,36 @@ fn a_new_subscription_prints_only_its_host() {
     let shown = format!("{:?}", new("https://fcm.googleapis.com/fcm/send/capability"));
     assert!(shown.contains("fcm.googleapis.com"), "{shown}");
     assert!(!shown.contains("capability") && !shown.contains(AUTH), "{shown}");
+}
+
+#[test]
+fn agent_notifications_are_opt_in_and_scoped_to_the_hat() {
+    let (hosts, _dir) = registry();
+    let HatChange::Done(work) = hosts.create_hat("Agent notices", None, NOW).unwrap() else {
+        panic!()
+    };
+    assert!(!hosts.push_policy(&work.id).unwrap().agent_notifications);
+    let enabled = PushPolicy {
+        agent_notifications: true,
+        ..Default::default()
+    };
+    assert!(hosts.set_push_policy(&work.id, enabled).unwrap());
+    assert_eq!(hosts.push_policy(&work.id).unwrap(), enabled);
+    assert!(
+        hosts
+            .push_policies()
+            .unwrap()
+            .iter()
+            .any(|(id, p)| id == &work.id && p.agent_notifications)
+    );
+    assert!(
+        hosts
+            .push_policies()
+            .unwrap()
+            .iter()
+            .filter(|(id, _)| id != &work.id)
+            .all(|(_, p)| !p.agent_notifications)
+    );
+    hosts.set_push_policy(&work.id, PushPolicy::default()).unwrap();
+    assert!(!hosts.push_policy(&work.id).unwrap().agent_notifications);
 }

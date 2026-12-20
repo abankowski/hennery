@@ -114,7 +114,7 @@ export default function NotificationSettings({ push, sessions }: { push: boolean
         })}>Remove <Text>{row.device_label}</Text></button>
       </li>)}</ul>
     </section>}
-    {sessions && <section className="card" aria-labelledby="privacy-heading"><h2 id="privacy-heading">Notification privacy by hat</h2><p>These settings apply to every push device for this hat. Question details are agent text and may contain secrets. A generic title with details still reveals that text.</p>
+    {sessions && <section className="card" aria-labelledby="privacy-heading"><h2 id="privacy-heading">Notification privacy by hat</h2><p>These settings apply to every push device for this hat. Question and notification details are agent text and may contain secrets. A generic title with details still reveals that text.</p>
       {privacy.error && <p role="alert">Unable to load notification privacy. <Text>{privacy.error}</Text> <button className="btn btn-ghost" onClick={privacy.reload}>Retry privacy</button></p>}
       {!privacy.data && !privacy.error && <p role="status">Loading notification privacy…</p>}
       {(privacy.data?.policies ?? []).map(policy => <Policy key={policy.hat_id} policy={policy} name={privacy.data?.hats.find(h => h.id === policy.hat_id)?.name ?? 'Unavailable hat'} onRemove={privacy.reload} />)}
@@ -126,15 +126,15 @@ export default function NotificationSettings({ push, sessions }: { push: boolean
 function Policy({ policy, name, onRemove }: { policy: PushPolicyItem; name: string; onRemove: () => void }) {
   const client = useClient(), [value, setValue] = useState(policy), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
   return <fieldset className="card" disabled={busy}><legend><Text>{name}</Text></legend>
-    {(['muted', 'generic_title', 'details'] as const).map((key, i) => <label className="policy-control" key={key}>
-      <input type="checkbox" checked={value[key]} onChange={(e) => setValue({ ...value, [key]: e.target.checked })} />{['Mute', 'Use a generic title', 'Include question details'][i]}
+    {(['muted', 'generic_title', 'details', 'agent_notifications'] as const).map((key, i) => <label className="policy-control" key={key}>
+      <input type="checkbox" checked={value[key]} onChange={(e) => setValue({ ...value, [key]: e.target.checked })} />{['Mute', 'Use a generic title', 'Include notification details', 'Allow agents to send notifications'][i]}
     </label>)}
     <p>Preview: {value.muted ? 'No notification' : value.generic_title ? 'hennery needs your answer' : 'Example project needs your answer'}{!value.muted && value.details && ' — Example question text (may contain secrets)'}</p>
     {error && <p role="alert"><Text>{error}</Text></p>}
     <button className="btn btn-ghost" onClick={() => {
       setBusy(true); setError(null)
-      const { muted, details, generic_title } = value
-      void savePolicy(client, policy.hat_id, { muted, details, generic_title }).then(setValue, (err: unknown) => {
+      const { muted, details, generic_title, agent_notifications } = value
+      void savePolicy(client, policy.hat_id, { muted, details, generic_title, agent_notifications }).then(setValue, (err: unknown) => {
         if (err instanceof ApiFailure && err.status === 404) onRemove()
         else setError(messageOf(err))
       }).finally(() => setBusy(false))

@@ -279,6 +279,7 @@ pub async fn execute(
 }
 pub fn error_code(error: &anyhow::Error) -> &'static str {
     const CODES: &[&str] = &[
+        "notifications_disabled",
         "files_unsupported",
         "file_unavailable",
         "file_too_large",
@@ -335,6 +336,9 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
 /// submitted content. These remain MCP tool results so a parent can retry.
 pub fn error_message(error: &anyhow::Error) -> String {
     let runtime_reason = match error_code(error) {
+        "notifications_disabled" => {
+            Some("agent notifications are disabled for this hat; the operator can enable them in notification settings")
+        }
         "auth_required" => {
             Some("the selected runtime is not signed in on the parent’s host; sign in there and retry this child spawn")
         }

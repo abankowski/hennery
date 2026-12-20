@@ -145,6 +145,15 @@ from that app. Push notifications open the session's question card, where you
 can answer after signing in if needed. There are **no lock-screen replies**;
 permission requests still require the operator's answer in hennery.
 
+Agents can request a push with `hennery_notifications.session_notify({"message":"Background build finished"})`.
+Enable **Allow agents to send notifications** separately for each hat under
+**Settings → Notification privacy by hat**; it is off by default and independent
+of delegation and automatic notifications. Muting and notification privacy still
+apply: enable **Include notification details** to show the agent's message.
+Clicking opens the sending session. Submission does not guarantee delivery.
+Newly attached sessions receive the notification server; existing sessions that
+already have it can use changed permissions after refreshing tool discovery.
+
 ## Verify a release installer before running it
 
 This procedure targets the 0.13.0 stable release. You need trusted, already installed

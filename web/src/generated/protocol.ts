@@ -1804,6 +1804,10 @@ signed_out: boolean, };
  */
 export type PushPolicyRequest = {
 /**
+ * Allow agents in this hat to request push notifications. Default off.
+ */
+agent_notifications: boolean,
+/**
  * No notification for the hat's sessions.
  */
 muted: boolean,
@@ -1820,7 +1824,11 @@ generic_title: boolean, };
  * One hat's push policy: an entry of `GET /api/push/policies`, one per hat,
  * oldest hat first, and the answer to `PUT /api/push/policies/{hat_id}`.
  */
-export type PushPolicyItem = { hat_id: string, muted: boolean, details: boolean, generic_title: boolean, };
+export type PushPolicyItem = {
+/**
+ * Allow agents in this hat to request push notifications. Default off.
+ */
+agent_notifications: boolean, hat_id: string, muted: boolean, details: boolean, generic_title: boolean, };
 
 /**
  * `GET /api/settings` (kernel spec §8).
