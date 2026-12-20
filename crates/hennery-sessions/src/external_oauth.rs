@@ -190,7 +190,7 @@ async fn resource_metadata(State(state): State<AppState>) -> Response {
         return unavailable();
     };
     private(Json(
-        json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control"],"bearer_methods_supported":["header"],"resource_name":"Hennery external sessions"}),
+        json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control","hennery:events:subscribe"],"bearer_methods_supported":["header"],"resource_name":"Hennery external sessions"}),
     ))
 }
 async fn server_metadata(State(state): State<AppState>) -> Response {
@@ -198,7 +198,7 @@ async fn server_metadata(State(state): State<AppState>) -> Response {
         return unavailable();
     };
     private(Json(
-        json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/oauth/external/authorize"),"token_endpoint":format!("{issuer}/oauth/external/token"),"registration_endpoint":format!("{issuer}/oauth/external/register"),"revocation_endpoint":format!("{issuer}/oauth/external/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"revocation_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control","offline_access"],"client_id_metadata_document_supported":true,"authorization_response_iss_parameter_supported":true}),
+        json!({"issuer":issuer,"authorization_endpoint":format!("{issuer}/oauth/external/authorize"),"token_endpoint":format!("{issuer}/oauth/external/token"),"registration_endpoint":format!("{issuer}/oauth/external/register"),"revocation_endpoint":format!("{issuer}/oauth/external/revoke"),"response_types_supported":["code"],"grant_types_supported":["authorization_code","refresh_token"],"token_endpoint_auth_methods_supported":["none"],"revocation_endpoint_auth_methods_supported":["none"],"code_challenge_methods_supported":["S256"],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control","hennery:events:subscribe","offline_access"],"client_id_metadata_document_supported":true,"authorization_response_iss_parameter_supported":true}),
     ))
 }
 async fn body(req: Request) -> Result<axum::body::Bytes, Box<Response>> {

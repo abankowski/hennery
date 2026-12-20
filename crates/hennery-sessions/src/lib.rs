@@ -11,7 +11,6 @@ pub mod delegation_api;
 pub mod delegation_attention;
 pub mod delegation_control;
 pub mod delegation_delivery;
-mod external_events;
 pub mod delegation_delivery_dispatch;
 pub mod delegation_dispatch;
 mod delegation_failures;
@@ -24,7 +23,12 @@ mod external_attachments;
 pub mod external_clients;
 pub mod external_control;
 mod external_control_store;
+mod external_events;
+mod external_events_diagnostics;
+mod external_events_http;
+pub mod external_events_webhook;
 pub mod external_mcp;
+mod external_mcp_profile;
 pub mod external_oauth;
 mod external_oauth_store;
 mod external_steering;
@@ -91,6 +95,7 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub external_events: Arc<std::sync::OnceLock<external_events_webhook::Runtime>>,
     pub(crate) external_admission: Arc<hennery_kernel::server::Admission>,
     pub(crate) external_oauth: Arc<external_oauth::Runtime>,
     pub(crate) external_commands: Arc<external_control::Runtime>,
@@ -136,6 +141,7 @@ impl AppState {
         let hub = Arc::new(hub::Hub::new());
         store.set_idle_hub(&hub);
         Self {
+            external_events: Arc::default(),
             external_admission: Arc::new(hennery_kernel::server::Admission::new(16, 4)),
             external_oauth: Arc::new(external_oauth::Runtime::new()),
             external_commands: Arc::default(),
@@ -225,6 +231,7 @@ pub async fn serve_all(
 pub fn router(state: AppState) -> Router {
     api::router(state.clone())
         .merge(external_mcp::router(state.clone()))
+        .merge(external_events_diagnostics::router(state.clone()))
         .merge(external_oauth::router(state.clone()))
         .merge(delegation_api::router(state.clone()))
         .merge(builtin::policy_router(state.clone()))

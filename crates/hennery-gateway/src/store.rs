@@ -1161,15 +1161,29 @@ impl GatewayStore {
     /// Whether any credential is stored: then a missing master key is an
     /// error, never a new key (`key::load_or_create`).
     pub fn has_ciphertext(&self) -> Result<bool> {
-        // A stdio server's sealed values too (plan 8a's hand-off to 8e).
-        Ok(self.conn().query_row(
+        let conn = self.conn();
+        let gateway: bool = conn.query_row(
             "SELECT EXISTS (SELECT 1 FROM gw_credentials WHERE owner_id = ?1)
                  OR EXISTS (SELECT 1 FROM gw_stdio_servers WHERE owner_id = ?1 AND env_ciphertext IS NOT NULL)
                  OR EXISTS (SELECT 1 FROM gw_oauth_clients WHERE owner_id = ?1
                                 AND (client_secret_ciphertext IS NOT NULL OR pending_secret_ciphertext IS NOT NULL))",
             [&self.owner],
             |r| r.get(0),
-        )?)
+        )?;
+        if gateway {
+            return Ok(true);
+        }
+        // Collector modules may share this master key. The gateway also opens
+        // standalone databases, so their optional tables are not migrations here.
+        let events: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_event_subscriptions')",
+            [],
+            |r| r.get(0),
+        )?;
+        if !events {
+            return Ok(false);
+        }
+        Ok(conn.query_row("SELECT EXISTS(SELECT 1 FROM external_event_subscriptions WHERE owner_id=?1 AND (destination IS NOT NULL OR secret IS NOT NULL))",[&self.owner],|r|r.get(0))?)
     }
 
     /// That `key` opens the newest stored credential, so a wrong key stops
@@ -1208,6 +1222,31 @@ impl GatewayStore {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
+        let events: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_event_subscriptions')",
+            [],
+            |r| r.get(0),
+        )?;
+        if events {
+            let mut statement = conn.prepare("SELECT id,key_version,destination,secret FROM external_event_subscriptions WHERE owner_id=?1 AND (destination IS NOT NULL OR secret IS NOT NULL)")?;
+            for row in statement.query_map([&self.owner], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, u32>(1)?,
+                    r.get::<_, Option<Vec<u8>>>(2)?,
+                    r.get::<_, Option<Vec<u8>>>(3)?,
+                ))
+            })? {
+                let (id, version, destination, secret) = row?;
+                for (field, blob) in [("events.destination", destination), ("events.secret", secret)] {
+                    if let Some(blob) = blob {
+                        crypto::open(key, &id, field, version, &blob).map(drop).context(
+                            "the master key does not open stored Events credentials; restore the original master key",
+                        )?;
+                    }
+                }
+            }
+        }
         drop(conn);
         let refused = |id: &str| {
             format!(

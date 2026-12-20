@@ -1356,9 +1356,15 @@ async fn start_gateway(
         egress.clone(),
         std::sync::Arc::new(state.push.clone()),
     )?;
+    hennery_sessions::external_events_webhook::configure(
+        state,
+        gateway.runtime.key.clone(),
+        gateway.runtime.egress.clone(),
+    )?;
     state.store.set_session_mcp(std::sync::Arc::new(
         hennery_gateway::session::GatewayMcp::for_collector(&gateway),
     ));
+    hennery_sessions::external_events_webhook::start(state.clone());
     gateway.runtime.recover_plugins().await?;
     gateway.runtime.ensure_plugin_worker();
     gateway.runtime.announce_startup()?;

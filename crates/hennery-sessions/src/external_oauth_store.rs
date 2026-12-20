@@ -18,9 +18,9 @@ pub(crate) const READ_SCOPE: &str = "hennery:sessions:read";
 pub(crate) const DISCOVER_SCOPE: &str = "hennery:discover";
 pub(crate) const SCOPE: &str = "hennery:discover hennery:sessions:read";
 pub(crate) const TRANSCRIPT_SCOPE: &str = "hennery:sessions:transcript";
+pub(crate) const EVENTS_SCOPE: &str = "hennery:events:subscribe";
 pub(crate) const CONTROL_SCOPE: &str = "hennery:sessions:control";
-pub(crate) const DEFAULT_SCOPE: &str =
-    "hennery:discover hennery:sessions:read hennery:sessions:transcript hennery:sessions:control";
+pub(crate) const DEFAULT_SCOPE: &str = "hennery:discover hennery:sessions:read hennery:sessions:transcript hennery:sessions:control hennery:events:subscribe";
 pub(crate) fn secret(prefix: &str) -> String {
     format!("{prefix}{}", hex::encode(random_bytes::<32>()))
 }
@@ -154,6 +154,8 @@ pub(crate) struct Consent {
     #[serde(default)]
     pub read_metadata: bool,
     #[serde(default)]
+    pub read_events: bool,
+    #[serde(default)]
     pub read_transcript: bool,
     #[serde(default)]
     pub control_sessions: bool,
@@ -283,7 +285,7 @@ impl Store {
             ensure!(
                 matches!(
                     s,
-                    DISCOVER_SCOPE | READ_SCOPE | TRANSCRIPT_SCOPE | CONTROL_SCOPE | "offline_access"
+                    DISCOVER_SCOPE | READ_SCOPE | TRANSCRIPT_SCOPE | CONTROL_SCOPE | EVENTS_SCOPE | "offline_access"
                 ),
                 "invalid_scope"
             );
@@ -348,6 +350,7 @@ impl Store {
         for (selected, scope) in [
             (c.read_transcript, TRANSCRIPT_SCOPE),
             (c.control_sessions, CONTROL_SCOPE),
+            (c.read_events, EVENTS_SCOPE),
         ] {
             ensure!(
                 !selected || p.scope.split_ascii_whitespace().any(|s| s == scope),
@@ -360,6 +363,7 @@ impl Store {
             hat_id: c.hat_id.clone(),
             roots: c.roots.clone(),
             read_metadata: c.read_metadata,
+            read_events: c.read_events,
             read_transcript: c.read_transcript,
             control_sessions: c.control_sessions,
             existing_sessions: c.existing_sessions,
@@ -385,6 +389,9 @@ impl Store {
         }
         if c.control_sessions {
             scopes.push(CONTROL_SCOPE);
+        }
+        if c.read_events {
+            scopes.push(EVENTS_SCOPE);
         }
         if p.scope.split_ascii_whitespace().any(|s| s == "offline_access") {
             scopes.push("offline_access");
@@ -592,6 +599,7 @@ mod tests {
                     root: "/project".into(),
                 }],
                 read_metadata: true,
+                read_events: false,
                 read_transcript: false,
                 control_sessions: false,
                 existing_sessions: false,
@@ -1163,5 +1171,62 @@ mod tests {
         assert!(w.store.external_clients().unwrap()[0].existing_sessions);
         // Keep the fixture's actual paired-host store alive throughout the checks.
         assert!(w.host.host("host").unwrap().is_some());
+    }
+    #[test]
+    fn events_scope_requires_requested_explicit_consent_and_outlives_access_rotation() {
+        let w = World::new();
+        let m = w.client();
+        let mut a = w.authorization(&m);
+        let id = w.store.begin_oauth(&a, &m, RESOURCE).unwrap();
+        let mut c = w.consent(&id);
+        c.read_events = true;
+        assert_eq!(
+            w.store.consent_oauth(&c, RESOURCE, ISSUER).unwrap_err().to_string(),
+            "invalid_scope"
+        );
+        a.scope = Some(format!("{SCOPE} {EVENTS_SCOPE} offline_access"));
+        let id = w.store.begin_oauth(&a, &m, RESOURCE).unwrap();
+        c = w.consent(&id);
+        c.read_events = true;
+        let redirect = Url::parse(&w.store.consent_oauth(&c, RESOURCE, ISSUER).unwrap()).unwrap();
+        let request = TokenRequest {
+            grant_type: "authorization_code".into(),
+            client_id: a.client_id.clone(),
+            resource: RESOURCE.into(),
+            code: Some(redirect.query_pairs().find(|(k, _)| k == "code").unwrap().1.to_string()),
+            redirect_uri: Some(a.redirect_uri),
+            code_verifier: Some("a".repeat(43)),
+            refresh_token: None,
+            scope: None,
+            client_secret: None,
+        };
+        let token = w.store.exchange_oauth(&request, RESOURCE).unwrap();
+        assert!(token.scope.split_ascii_whitespace().any(|s| s == EVENTS_SCOPE));
+        let identity = w
+            .store
+            .authenticate_external_resource(&token.access_token, RESOURCE)
+            .unwrap()
+            .unwrap();
+        assert!(identity.client.read_events);
+        w.store
+            .conn()
+            .execute(
+                "UPDATE external_oauth_tokens SET access_expires_at=0 WHERE owner_id=?1 AND grant_id=?2",
+                params![w.store.owner_id(), identity.client.client_id],
+            )
+            .unwrap();
+        assert!(
+            w.store
+                .external_events_identity(&identity.client.client_id, identity.client.revision)
+                .unwrap()
+                .is_some()
+        );
+        w.store.revoke_external_client(&identity.client.client_id).unwrap();
+        assert!(
+            w.store
+                .external_events_identity(&identity.client.client_id, identity.client.revision)
+                .unwrap()
+                .is_none()
+        );
     }
 }

@@ -677,3 +677,36 @@ fn a_connections_debug_shows_only_its_urls_origin() {
     );
     assert_eq!(hennery_gateway::model::url_for_logs("not a url"), "<not a url>");
 }
+
+#[test]
+fn event_credentials_prevent_missing_key_regeneration_and_reject_wrong_keys() {
+    let w = World::new();
+    // Gateway-only databases have no Events table. In a collector DB the
+    // session module owns this table, independently of gateway migrations.
+    assert!(!w.store.has_ciphertext().unwrap());
+    let conn = w.sql();
+    conn.execute_batch("CREATE TABLE external_event_subscriptions(owner_id TEXT,id TEXT,key_version INTEGER,destination BLOB,secret BLOB)").unwrap();
+    let destination = hennery_gateway::crypto::seal(
+        &w.key,
+        "sub",
+        "events.destination",
+        b"https://example.com/private-callback",
+    );
+    let secret = hennery_gateway::crypto::seal(&w.key, "sub", "events.secret", b"whsec_private");
+    conn.execute(
+        "INSERT INTO external_event_subscriptions VALUES(?1,'sub',?2,?3,?4)",
+        rusqlite::params![w.store.owner_id(), w.key.version(), destination, secret],
+    )
+    .unwrap();
+    assert!(w.store.has_ciphertext().unwrap());
+    w.store.check_key(&w.key).unwrap();
+    assert!(w.store.check_key(&MasterKey::from_bytes([9; 32])).is_err());
+    let absent = tempfile::tempdir().unwrap();
+    let source = hennery_gateway::key::KeySource::from_vars(absent.path(), None, None).unwrap();
+    assert!(hennery_gateway::key::load_or_create(&source, w.store.has_ciphertext().unwrap()).is_err());
+    assert!(!absent.path().join("master.key").exists());
+    conn.execute("UPDATE external_event_subscriptions SET owner_id='another-owner'", [])
+        .unwrap();
+    assert!(!w.store.has_ciphertext().unwrap());
+    w.store.check_key(&MasterKey::from_bytes([9; 32])).unwrap();
+}

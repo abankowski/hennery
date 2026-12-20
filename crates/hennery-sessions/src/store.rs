@@ -506,7 +506,9 @@ END;",
        DELETE FROM acp_view_entities WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
        DELETE FROM acp_view_refs WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
      END;",
+    include_str!("external_events_consent.sql"),
     include_str!("external_events.sql"),
+    include_str!("external_events_queue.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
