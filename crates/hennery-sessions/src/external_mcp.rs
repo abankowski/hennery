@@ -285,7 +285,7 @@ async fn endpoint(
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let profile = match crate::external_mcp_profile::validate(&protocol_headers, &request) {
         Ok(profile) => profile,
-        Err(response) => return response,
+        Err(response) => return *response,
     };
     if state.store.external_roots(&identity).is_err() {
         return crate::external_oauth::challenge(&state);

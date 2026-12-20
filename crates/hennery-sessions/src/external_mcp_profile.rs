@@ -15,7 +15,7 @@ pub(crate) enum Profile {
     Modern,
 }
 
-fn fixed_error(request: &Value, code: i32, reason: &'static str, data: Value) -> Response {
+fn fixed_error(request: &Value, code: i32, reason: &'static str, data: Value) -> Box<Response> {
     let trace = uuid::Uuid::now_v7().to_string();
     let field = match data.get("header").and_then(Value::as_str) {
         Some("MCP-Protocol-Version") => "protocol_version",
@@ -32,7 +32,7 @@ fn fixed_error(request: &Value, code: i32, reason: &'static str, data: Value) ->
     response
         .headers_mut()
         .insert("cache-control", HeaderValue::from_static("no-store"));
-    response
+    Box::new(response)
 }
 fn header<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
     let mut values = headers.get_all(name).iter();
@@ -53,7 +53,7 @@ fn decoded_name(value: &str) -> Option<String> {
 }
 /// Legacy clients keep their existing initialization path. Presence of version
 /// metadata, or a non-legacy version header, selects strict modern validation.
-pub(crate) fn validate(headers: &HeaderMap, request: &Value) -> Result<Profile, Response> {
+pub(crate) fn validate(headers: &HeaderMap, request: &Value) -> Result<Profile, Box<Response>> {
     let meta = request.pointer("/params/_meta");
     let body_version = meta.and_then(|m| m.get("io.modelcontextprotocol/protocolVersion"));
     let version = header(headers, "mcp-protocol-version");
@@ -118,13 +118,12 @@ pub(crate) fn validate(headers: &HeaderMap, request: &Value) -> Result<Profile, 
     {
         return Err(fixed_error(request, -32602, "invalid_client_capabilities", json!({})));
     }
-    if let Some(info) = meta.and_then(|m| m.get("io.modelcontextprotocol/clientInfo")) {
-        if !info.is_object()
+    if let Some(info) = meta.and_then(|m| m.get("io.modelcontextprotocol/clientInfo"))
+        && (!info.is_object()
             || !info.get("name").is_some_and(Value::is_string)
-            || !info.get("version").is_some_and(Value::is_string)
-        {
-            return Err(fixed_error(request, -32602, "invalid_client_info", json!({})));
-        }
+            || !info.get("version").is_some_and(Value::is_string))
+    {
+        return Err(fixed_error(request, -32602, "invalid_client_info", json!({})));
     }
     let key = match request.get("method").and_then(Value::as_str) {
         Some("tools/call" | "prompts/get") => Some("name"),

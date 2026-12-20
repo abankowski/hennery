@@ -14,6 +14,11 @@ file. Its mapping records that declaration and the canonical MPL-2.0 text from
 a pinned SPDX licence-list revision. The KBKDF mapping uses its own repository's
 licence texts and the same revision's explicit repository-wide licensing statement.
 
+The locked `standardwebhooks@1.0.1` crate declares MIT and omits the licence
+text from its published archive. Its mapping uses `libraries/LICENSE` from
+the exact upstream commit recorded in the crate's `.cargo_vcs_info.json`; the
+repository-root Apache licence is not the licence for this Rust library.
+
 `supply.py` uses these texts only where the package has no licence file of its
 own. A dependency bump requires reviewing its upstream source and updating the
 mapping; no moving upstream URL is fetched by a candidate build. Unknown
