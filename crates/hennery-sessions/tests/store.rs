@@ -3276,12 +3276,8 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
             "events.destination",
             b"https://example.com/delete-fixture",
         );
-        let secret = hennery_gateway::crypto::seal(
-            &key,
-            &subscription,
-            "events.secret",
-            b"whsec_AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
-        );
+        let secret =
+            hennery_gateway::crypto::seal(&key, &subscription, "events.secret", b"synthetic cleanup fixture bytes");
         conn.execute("INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,key_version,destination,secret,generation,expires_at,state,activation_watermark,scan_watermark) SELECT owner_id,?2,'delete-external',1,?2,id,'hennery.turn.ended',1,?3,?4,1,9999999999,'active',0,0 FROM sessions WHERE id=?1",rusqlite::params![session,subscription,destination,secret]).unwrap();
         assert_eq!(conn.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,next_attempt_at) SELECT owner_id,?2,sequence,1,0 FROM external_event_facts WHERE session_id=?1 AND name='hennery.turn.ended'",rusqlite::params![session,subscription]).unwrap(),1);
     }
