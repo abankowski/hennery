@@ -1,6 +1,8 @@
 # Changelog
 
 ## Unreleased
+
+- Preserve the requested ACP protocol after live configuration changes, including MCP configuration and subsequent resumes.
 ## 0.16.5
 
 - Give a Work ticket instructions for its next round: add to them or replace them, optionally starting a waiting or paused ticket. Workers receive them as `operator_instructions` and a working session picks them up at its next report.

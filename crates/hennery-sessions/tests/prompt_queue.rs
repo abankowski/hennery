@@ -2397,3 +2397,32 @@ async fn worker_resumes_operator_input_when_startup_catalog_omits_saved_settings
     assert_eq!(w.store.operator_prompt_queue("session").unwrap()[0].state, "queued");
     state.shutdown.cancel();
 }
+
+#[test]
+fn v2_park_resume_preserves_preference_after_complete_config_applied() {
+    use hennery_proto::frames::AcpProtocolPreference as P;
+    for (switch, preference) in [(false, P::V2), (true, P::V2), (false, P::V2V1), (true, P::V2V1)] {
+        let w = World::new();
+        w.emit(SessionBody::SessionParked { reason: ParkReason::Idle });
+        let hat = w.store.find_session("session").unwrap().unwrap().hat_id;
+        w.store.request_resume_using_protocol("session", &hat, preference).unwrap();
+        let wanted = SessionConfig { protocol: preference, model: Some("fixture-model".into()), ..Default::default() };
+        w.store.expect_initial_configuration("session", &wanted).unwrap();
+        let actual = SessionConfig { model: wanted.model.clone(), ..Default::default() };
+        let mut indexed = config_snapshot(&actual, 0, 1, ConfigCompleteness::Complete);
+        indexed.acp_protocol = Some(2);
+        w.emit(SessionBody::SessionStarted { request_id: "v2-start".into(), agent_session_id: "agent-session".into(), indexed, agent_home: None });
+        if switch {
+            w.emit(SessionBody::ConfigApplied { request_id: "switch".into(), indexed: config_snapshot(&actual, 0, 2, ConfigCompleteness::Complete) });
+        }
+        w.emit(SessionBody::SessionParked { reason: ParkReason::Idle });
+        let before = w.store.find_session_item("session").unwrap().unwrap();
+        assert_eq!(before.acp_protocol, Some(2));
+        assert_eq!(before.acp_fallback, None);
+        let hat = w.store.find_session("session").unwrap().unwrap().hat_id;
+        let reopened = Store::open(&w.dir.path().join("hennery.db")).unwrap();
+        let hennery_sessions::store::ResumeRequest::Starting { config, agent_session_id, .. } = reopened.request_resume("session", &hat).unwrap() else { panic!("expected resume") };
+        assert_eq!(agent_session_id, "agent-session");
+        assert_eq!(config.protocol, preference);
+    }
+}
