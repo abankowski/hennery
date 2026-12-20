@@ -236,7 +236,22 @@ pub(crate) async fn subscribe(state: &AppState, identity: &ExternalIdentity, val
     let now = unix_now();
     let expiry = (now + (input.ttl_ms.unwrap_or(86_400_000).min(86_400_000) / 1000).max(1) as i64)
         .min(identity.client.expires_at);
-    let (id, generation, active) = {
+    let verification_key = sha256_hex(
+        json!([identity.client.client_id, input.delivery.url])
+            .to_string()
+            .as_bytes(),
+    );
+    let (id, generation, active, cached) = {
+        // A rejected registration must leave the in-flight challenge's generation intact.
+        let mut cache = runtime.verification.lock().unwrap();
+        cache.retain(|_, (expiry, _)| *expiry > now);
+        let cached = if let Some((_, verified)) = cache.get(&verification_key) {
+            ensure!(*verified, "challenge_rate_limit");
+            true
+        } else {
+            ensure!(cache.len() < 1000, "subscription_limit");
+            false
+        };
         let mut conn = state.store.conn();
         let tx = conn.transaction()?;
         ensure!(
@@ -301,24 +316,10 @@ pub(crate) async fn subscribe(state: &AppState, identity: &ExternalIdentity, val
    params![state.store.owner_id(),id,identity.client.client_id,identity.client.revision,hash,input.arguments.session_id,input.name,runtime.key.version(),crypto::seal(&runtime.key,&id,"events.destination",input.delivery.url.as_bytes()),crypto::seal(&runtime.key,&id,"events.secret",secret.as_bytes()),generation,expiry,watermark])?;
         tx.execute("UPDATE external_event_deliveries SET generation=?3,state=CASE WHEN state='leased' OR (state='failed' AND last_error='http_4xx') THEN 'pending' ELSE state END WHERE owner_id=?1 AND subscription_id=?2",params![state.store.owner_id(),id,generation])?;
         tx.commit()?;
-        (id, generation, active)
-    };
-    let verification_key = sha256_hex(
-        json!([identity.client.client_id, input.delivery.url])
-            .to_string()
-            .as_bytes(),
-    );
-    let cached = {
-        let mut cache = runtime.verification.lock().unwrap();
-        cache.retain(|_, (expiry, _)| *expiry > now);
-        if let Some((_, verified)) = cache.get(&verification_key) {
-            ensure!(*verified, "challenge_rate_limit");
-            true
-        } else {
-            ensure!(cache.len() < 1000, "subscription_limit");
+        if !cached {
             cache.insert(verification_key.clone(), (now + 30, false));
-            false
         }
+        (id, generation, active, cached)
     };
     if !active && !cached {
         tracing::info!(target:"hennery_events",subscription_id=%id,generation,lifecycle="verification_started","Events callback verification started");
@@ -599,6 +600,9 @@ mod delivery_tests {
         )
         .unwrap();
         let secret = format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode([7u8; 32]));
+        let input = json!({"name":"hennery.turn.ended","arguments":{"session_id":"s"},"delivery":{"mode":"webhook","url":"https://example.com/secret-path","secret":secret},"cursor":null});
+        let duplicate = input.clone();
+        let duplicate_identity = state.store.authenticate_external(&token).unwrap().unwrap();
         let requests = Arc::new(std::sync::Mutex::new(Vec::<Value>::new()));
         let capture = requests.clone();
         let verify_secret = secret.clone();
@@ -614,6 +618,13 @@ mod delivery_tests {
             let value: Value = serde_json::from_slice(body).unwrap();
             capture.lock().unwrap().push(value.clone());
             if value["type"] == "verification" {
+                use futures::FutureExt;
+                let duplicate_error = subscribe(&during_challenge, &duplicate_identity, duplicate.clone())
+                    .now_or_never()
+                    .expect("duplicate must be rejected before attempting transport")
+                    .unwrap_err();
+                assert_eq!(duplicate_error.to_string(), "challenge_rate_limit");
+
                 let mut conn = during_challenge.store.conn();
                 let tx = conn.transaction().unwrap();
                 super::super::external_events::record_in(
@@ -639,7 +650,6 @@ mod delivery_tests {
                 Ok(Vec::new())
             }
         }));
-        let input = json!({"name":"hennery.turn.ended","arguments":{"session_id":"s"},"delivery":{"mode":"webhook","url":"https://example.com/secret-path","secret":secret},"cursor":null});
         // An independent owner's fence must not advance when this owner subscribes.
         state
             .store
