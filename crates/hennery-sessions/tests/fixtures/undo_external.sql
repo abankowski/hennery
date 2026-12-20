@@ -1,3 +1,10 @@
+-- Rewind outbound Events before rebuilding any historical external/session schema.
+DROP TRIGGER external_event_revoke;
+DROP TRIGGER external_event_delete;
+DROP TABLE external_event_deliveries;
+DROP TABLE external_event_subscriptions;
+DROP TABLE external_event_facts;
+DROP TABLE external_event_generation_counter;
 -- Rewind plug-in paging indexes (v52) before historical fixtures.
 DROP INDEX events_plugin_candidates;
 DROP INDEX events_plugin_operator_input;
