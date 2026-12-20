@@ -506,6 +506,7 @@ END;",
        DELETE FROM acp_view_entities WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
        DELETE FROM acp_view_refs WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
      END;",
+    include_str!("external_events.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
@@ -1048,6 +1049,7 @@ pub(crate) fn collector_event(
         ts: ts.to_string(),
     };
     crate::delegation_delivery::record_in(tx, owner, &event)?;
+    crate::external_events::record_in(tx, owner, &event)?;
     Ok(event)
 }
 
@@ -5056,6 +5058,7 @@ impl Store {
             self.ingest_delegation_in(&tx, session_id, body)?;
             for event in &created {
                 crate::delegation_delivery::record_in(&tx, &self.owner, event)?;
+                crate::external_events::record_in(&tx, &self.owner, event)?;
             }
         }
         for event in &mut created {
