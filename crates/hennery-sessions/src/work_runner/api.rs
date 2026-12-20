@@ -1,0 +1,557 @@
+use super::{Attempt, Runner, runner_in};
+use crate::{
+    AppState,
+    api::{error, internal},
+    tickets::{Ticket, UpdateTicket},
+};
+use anyhow::{Result, ensure};
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    handler::Handler,
+    http::StatusCode,
+    middleware,
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+use hennery_kernel::{
+    auth,
+    json::ApiJson,
+    operator::{Authenticated, STEP_UP_SECS},
+    secret::unix_now,
+};
+use rusqlite::{OptionalExtension, params};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+pub fn router(state: AppState) -> Router {
+    let routes = Router::new()
+        .route("/api/hats/{hat}/work/projects", get(read_projects))
+        .route(
+            "/api/hats/{hat}/work/runner",
+            get(read_runner).put(write_runner.layer(middleware::from_fn(auth::require_step_up))),
+        )
+        .route("/api/hats/{hat}/work/tickets/{id}/execution", get(read_execution))
+        .route("/api/hats/{hat}/work/tickets/{id}", axum::routing::delete(delete))
+        .route("/api/hats/{hat}/work/tickets/{id}/answer", post(answer))
+        .route("/api/hats/{hat}/work/tickets/{id}/instruction", post(instruct))
+        .route(
+            "/api/hats/{hat}/work/tickets/{id}/confirm-stop",
+            post(confirm_stop.layer(middleware::from_fn(auth::require_step_up))),
+        )
+        .merge(super::config::routes())
+        .layer(DefaultBodyLimit::max(32 * 1024));
+    auth::operator_only(routes, state.operator.clone()).with_state(state)
+}
+
+pub(super) fn respond<T: serde::Serialize>(result: Result<T>) -> Response {
+    match result {
+        Ok(v) => Json(v).into_response(),
+        Err(e) => match e.to_string().as_str() {
+            "not_found" | "ticket_not_found" => error(StatusCode::NOT_FOUND, "not_found", "No such ticket or project"),
+            "step_up" => auth::step_up_required(),
+            "invalid" | "invalid_rule" | "invalid_url" | "invalid_ticket" => {
+                error(StatusCode::BAD_REQUEST, "invalid", "Invalid work request")
+            }
+            "version_conflict"
+            | "source_conflict"
+            | "observer_host_unavailable"
+            | "tracked_repository"
+            | "ticket_conflict"
+            | "ticket_request_conflict"
+            | "conflict" => error(StatusCode::CONFLICT, "work_conflict", "Work changed; reload and review"),
+            "ticket_closed" => error(
+                StatusCode::CONFLICT,
+                "ticket_closed",
+                "Reopen the ticket before giving it instructions",
+            ),
+            "effect_uncertain" => error(
+                StatusCode::CONFLICT,
+                "effect_uncertain",
+                "The instruction was not saved: verify the previous external action before starting a round",
+            ),
+            "ticket_active" => error(
+                StatusCode::CONFLICT,
+                "ticket_active",
+                "A session is still working on this ticket. Pause it and wait for the session to stop",
+            ),
+            "ticket_has_children" => error(
+                StatusCode::CONFLICT,
+                "ticket_has_children",
+                "Move or delete its child tickets first",
+            ),
+            "ticket_has_dependents" => error(
+                StatusCode::CONFLICT,
+                "ticket_has_dependents",
+                "Other tickets depend on this ticket. Remove those dependencies first",
+            ),
+            "runner_overlap" => error(
+                StatusCode::CONFLICT,
+                "runner_overlap",
+                "This host, agent and directory already run a different project",
+            ),
+            "source_hat" => error(
+                StatusCode::CONFLICT,
+                "hat_mismatch",
+                "Runner directory does not belong to this hat",
+            ),
+            _ => internal(e),
+        },
+    }
+}
+
+#[derive(Deserialize)]
+struct Project {
+    project: String,
+}
+async fn read_projects(State(state): State<AppState>, Path(hat): Path<String>) -> Response {
+    respond((|| {
+        let mut c = state.store.conn();
+        let tx = c.transaction()?;
+        Ok(json!({"projects": super::projects_in(&tx, state.store.owner_id(), &hat)?}))
+    })())
+}
+async fn read_runner(State(state): State<AppState>, Path(hat): Path<String>, Query(q): Query<Project>) -> Response {
+    respond((|| {
+        let mut c = state.store.conn();
+        let tx = c.transaction()?;
+        runner_in(&tx, state.store.owner_id(), &hat, &q.project)
+    })())
+}
+async fn write_runner(
+    State(state): State<AppState>,
+    Path(hat): Path<String>,
+    Query(q): Query<Project>,
+    Extension(authenticated): Extension<Authenticated>,
+    ApiJson(r): ApiJson<Runner>,
+) -> Response {
+    respond((|| {
+        let mut c = state.store.conn();
+        let tx = c.transaction()?;
+        require_fresh(&tx, state.store.owner_id(), &authenticated)?;
+        let saved = save_runner_in(&tx, state.store.owner_id(), &hat, &q.project, r)?;
+        tx.commit()?;
+        Ok(saved)
+    })())
+}
+
+pub(super) fn require_fresh(tx: &rusqlite::Transaction<'_>, o: &str, authenticated: &Authenticated) -> Result<()> {
+    let now = unix_now();
+    ensure!(authenticated.owner_id==o && tx.query_row("SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE owner_id=?1 AND id_hash=?2 AND expires_at>?3 AND last_step_up_at>?4)",params![o,authenticated.session_id,now,now-STEP_UP_SECS],|r|r.get::<_,bool>(0))?,"step_up");
+    Ok(())
+}
+
+pub(super) fn save_runner_in(
+    tx: &rusqlite::Transaction<'_>,
+    o: &str,
+    hat: &str,
+    project: &str,
+    mut r: Runner,
+) -> Result<Runner> {
+    ensure!(
+        !project.trim().is_empty()
+            && project.len() <= 1024
+            && !r.agent.trim().is_empty()
+            && r.agent.len() <= 128
+            && !r.host_id.is_empty()
+            && r.host_id.len() <= 128
+            && hennery_kernel::hats::is_canonical(&r.cwd)
+            && r.cwd.len() <= 4096
+            && (1..=8).contains(&r.concurrency),
+        "invalid"
+    );
+    ensure!(tx.query_row("SELECT EXISTS(SELECT 1 FROM hats h WHERE owner_id=?1 AND id=?2 AND NOT EXISTS(SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=h.id))",params![o,hat],|r|r.get::<_,bool>(0))?,"not_found");
+    if r.enabled {
+        ensure!(
+            crate::delegation_runtime::same_hat_in(tx, o, &r.host_id, hat, &r.cwd)?,
+            "source_hat"
+        );
+        ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM work_runners WHERE owner_id=?1 AND hat_id=?2 AND project<>?3 AND host_id=?4 AND agent=?5 AND cwd=?6 AND enabled=1)",
+                params![o,hat,project,r.host_id,r.agent,r.cwd],|r|r.get::<_,bool>(0))?,"runner_overlap");
+    }
+    let previous = runner_in(tx, o, hat, project)?;
+    ensure!(previous.as_ref().map_or(0, |p| p.revision) == r.revision, "conflict");
+    if let Some(value) = r.quick_request_authority.as_mut() {
+        *value = value.trim().to_owned();
+        ensure!(value.len() <= 2000 && !value.contains('\0'), "invalid");
+    }
+    if r.quick_request_authority.is_none() {
+        r.quick_request_authority = previous.as_ref().and_then(|p| p.quick_request_authority.clone());
+    }
+    r.quick_request_authority = r.quick_request_authority.filter(|a| !a.is_empty());
+    if previous
+        .is_some_and(|p| p.enabled && (!r.enabled || p.host_id != r.host_id || p.agent != r.agent || p.cwd != r.cwd))
+    {
+        tx.execute(
+            "DELETE FROM work_session_grants WHERE owner_id=?1 AND hat_id=?2 AND project=?3",
+            params![o, hat, project],
+        )?;
+        tx.execute("UPDATE work_attempts SET phase='stopping' WHERE owner_id=?1 AND phase IN ('starting','running') AND ticket_id IN (SELECT id FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND project=?3)",params![o,hat,project])?;
+    }
+    tx.execute("INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency,quick_request_authority) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9)
+            ON CONFLICT(owner_id,hat_id,project) DO UPDATE SET host_id=excluded.host_id,agent=excluded.agent,cwd=excluded.cwd,enabled=excluded.enabled,concurrency=excluded.concurrency,quick_request_authority=excluded.quick_request_authority,revision=revision+1",
+            params![o,hat,project,r.host_id,r.agent,r.cwd,r.enabled,r.concurrency,r.quick_request_authority])?;
+    r.revision += 1;
+    Ok(r)
+}
+
+/// Operator-authored answers are immutable history entries. Select a meaningful reply
+/// for the operator to review without treating a punctuation-only nudge as scope.
+fn previous_answer(
+    tx: &rusqlite::Transaction<'_>,
+    owner: &str,
+    hat: &str,
+    ticket: &str,
+    version: Option<i64>,
+) -> Result<Option<(i64, String)>> {
+    let mut stmt = tx.prepare(
+        "SELECT version,json_extract(changes,'$.next_action') FROM work_ticket_history
+         WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND actor='operator:answer'
+           AND (?4 IS NULL OR version=?4) ORDER BY version DESC",
+    )?;
+    let answers = stmt.query_map(params![owner, hat, ticket, version], |r| {
+        Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?))
+    })?;
+    for row in answers {
+        let (version, recorded) = row?;
+        if let Some(text) = recorded.as_deref().and_then(|s| s.strip_prefix("Operator response: "))
+            && text.chars().any(char::is_alphanumeric)
+        {
+            return Ok(Some((version, text.to_owned())));
+        }
+    }
+    Ok(None)
+}
+
+async fn read_execution(State(state): State<AppState>, Path((hat, id)): Path<(String, String)>) -> Response {
+    respond((|| -> Result<Value> {
+        let mut c = state.store.conn();
+        let tx = c.transaction()?;
+        let t = state.store.get_ticket_in(&tx, &hat, &id)?;
+        let runner = runner_in(&tx, state.store.owner_id(), &hat, &t.project)?;
+        let attempts = {
+            let mut s=tx.prepare("SELECT generation,session_id,phase,checkpoint,coalesce(next_check,retry_after),started_at,host_id,agent,cwd FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 100")?;
+            s.query_map(params![state.store.owner_id(), id], |r| {
+                Ok(Attempt {
+                    generation: r.get(0)?,
+                    session_id: r.get(1)?,
+                    phase: r.get(2)?,
+                    checkpoint: r.get(3)?,
+                    next_check: r.get(4)?,
+                    started_at: r.get(5)?,
+                    host_id: r.get(6)?,
+                    agent: r.get(7)?,
+                    cwd: r.get(8)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let stop_verification=tx.query_row("SELECT generation,session_id FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND phase='stopping' AND stopping_since<=unixepoch()-180",
+            params![state.store.owner_id(),id],|r|Ok(json!({"generation":r.get::<_,i64>(0)?,"session_id":r.get::<_,Option<String>>(1)?}))).optional()?;
+        let runtime_question=tx.query_row("SELECT a.session_id,p.pending_id,p.kind FROM work_attempts a JOIN pending p ON p.session_id=a.session_id AND p.state='open' AND p.owner_id=a.owner_id
+            WHERE a.ticket_id=?1 AND a.owner_id=?2 AND a.phase IN ('starting','running') ORDER BY p.opened_event_id,p.pending_id LIMIT 1",params![id,state.store.owner_id()],|r|Ok(json!({"session_id":r.get::<_,String>(0)?,"pending_id":r.get::<_,String>(1)?,"kind":r.get::<_,String>(2)?}))).optional()?;
+        let uncertain:bool=tx.query_row("SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",params![state.store.owner_id(),id],|r|r.get(0))?;
+        let enabled = runner.as_ref().is_some_and(|r| r.enabled);
+        let previous = if t.status == "blocked"
+            && enabled
+            && !uncertain
+            && stop_verification.is_none()
+            && runtime_question.is_none()
+        {
+            previous_answer(&tx, state.store.owner_id(), &hat, &id, None)?
+                .map(|(version, answer)| json!({"version":version,"answer":answer}))
+        } else {
+            None
+        };
+        let reason = if !matches!(t.status.as_str(), "queued" | "working" | "waiting") {
+            None
+        } else if !enabled {
+            Some("Project runner is disabled")
+        } else if let Some(r) = &runner {
+            if !state.hub.is_ready(&r.host_id){Some("Waiting for the configured host to reconnect")}
+                else if !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_unpaused_tickets WHERE id=?1 AND owner_id=?2)",params![id,state.store.owner_id()],|row|row.get::<_,bool>(0))?{Some("Waiting for prerequisites, a parent, or a verified external handoff")}
+                else if t.status=="queued" && attempts.first().is_some_and(|a|a.next_check.is_some_and(|time|time>unix_now())){Some("Recovery retry is scheduled")}
+                else if t.status=="queued" && attempts.first().is_some_and(|a|matches!(a.phase.as_str(),"starting"|"running"|"stopping")){Some("Waiting for the previous session to stop")}
+                else if t.status=="queued" && tx.query_row("SELECT count(*) FROM work_attempts a JOIN work_tickets t ON t.id=a.ticket_id AND t.owner_id=a.owner_id WHERE t.owner_id=?1 AND t.hat_id=?2 AND t.project=?3 AND a.phase IN ('starting','running','stopping')",params![state.store.owner_id(),hat,t.project],|row|row.get::<_,i64>(0))?>=i64::from(r.concurrency){Some("Project runner concurrency limit reached")}
+                else {None}
+        } else {
+            None
+        };
+        Ok(
+            json!({"enabled":enabled,"instructions":state.store.operator_instructions_in(&tx,&hat,&id)?,"previous_answer":previous,"attempts":attempts,"reason":reason,"runtime_question":runtime_question,"uncertain_effect":uncertain,"stop_verification":stop_verification,"question":(t.status=="blocked").then_some(t.next_action)}),
+        )
+    })())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Answer {
+    expected_version: i64,
+    answer: Option<String>,
+    previous_answer_version: Option<i64>,
+    request_key: String,
+    effect_resolution: Option<String>,
+}
+async fn answer(
+    State(state): State<AppState>,
+    Path((hat, id)): Path<(String, String)>,
+    ApiJson(a): ApiJson<Answer>,
+) -> Response {
+    respond(answer_ticket(&state.store, &hat, &id, a))
+}
+
+pub(super) fn answer_ticket(store: &crate::store::Store, hat: &str, id: &str, a: Answer) -> Result<Ticket> {
+    let actor = match (&a.answer, a.previous_answer_version) {
+        (Some(answer), None) if !answer.trim().is_empty() && answer.len() <= 6000 => "operator:answer",
+        (None, Some(version)) if version > 0 && a.effect_resolution.is_none() => "operator:resume",
+        _ => anyhow::bail!("invalid"),
+    };
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let t = store.get_ticket_in(&tx, hat, id)?;
+    let replay:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM work_ticket_receipts WHERE owner_id=?1 AND hat_id=?2 AND actor=?4 AND request_key=?3)",params![store.owner_id(),hat,a.request_key,actor],|r|r.get(0))?;
+    ensure!(replay || !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?2 AND ticket_id=?1 AND runtime_pending IS NOT NULL AND phase IN ('starting','running'))",params![id,store.owner_id()],|r|r.get::<_,bool>(0))?,"conflict");
+    let uncertain:bool=tx.query_row("SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",params![store.owner_id(),id],|r|r.get(0))?;
+    ensure!(replay || !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND phase='stopping' AND stopping_since<=unixepoch()-180)",params![store.owner_id(),id],|r|r.get::<_,bool>(0))?,"conflict");
+    let resolution = match a.effect_resolution.as_deref() {
+        Some("verified_applied") => Some("Verified that the prior operation succeeded. Use the existing result."),
+        Some("verified_not_applied") => Some("Verified that the prior operation did not take effect."),
+        Some("verified_safe_retry") => Some("Verified that repeating the same operation has a single effect."),
+        None => None,
+        _ => anyhow::bail!("invalid"),
+    };
+    ensure!(replay || resolution.is_some() == uncertain, "conflict");
+    ensure!(
+        replay || (t.status == "blocked" || uncertain && t.status == "paused") && t.version == a.expected_version,
+        "conflict"
+    );
+    let next_action = if let Some(version) = a.previous_answer_version {
+        ensure!(
+            replay || runner_in(&tx, store.owner_id(), hat, &t.project)?.is_some_and(|r| r.enabled),
+            "conflict"
+        );
+        ensure!(replay || !tx.query_row("SELECT EXISTS(SELECT 1 FROM work_attempts a JOIN pending p ON p.session_id=a.session_id AND p.owner_id=a.owner_id
+            WHERE a.owner_id=?1 AND a.ticket_id=?2 AND a.phase IN ('starting','running','stopping') AND p.state='open')",
+            params![store.owner_id(),id], |r|r.get::<_,bool>(0))?, "conflict");
+        let (_, text) = previous_answer(&tx, store.owner_id(), hat, id, Some(version))?
+            .ok_or_else(|| anyhow::anyhow!("conflict"))?;
+        format!("Resume with operator answer from version {version}: {text}")
+    } else {
+        format!(
+            "Operator response: {}{}",
+            resolution.map_or(String::new(), |r| format!("{r} ")),
+            a.answer.unwrap_or_default()
+        )
+    };
+    let res = store.update_ticket_in(
+        &tx,
+        hat,
+        id,
+        actor,
+        &UpdateTicket {
+            expected_version: a.expected_version,
+            request_key: a.request_key,
+            status: Some("queued".into()),
+            next_action: Some(next_action),
+            ..Default::default()
+        },
+    )?;
+    if !replay {
+        tx.execute("UPDATE work_attempts SET budget=0,question=NULL,retry_after=NULL,effect_pending=0 WHERE owner_id=?2 AND ticket_id=?1 AND generation=(SELECT max(generation) FROM work_attempts WHERE owner_id=?2 AND ticket_id=?1)",params![id,store.owner_id()])?;
+    }
+    tx.commit()?;
+    Ok(res)
+}
+
+#[derive(Deserialize, serde::Serialize)]
+#[serde(deny_unknown_fields)]
+struct StopConfirmation {
+    expected_version: i64,
+    generation: i64,
+    confirmed: bool,
+    evidence: String,
+    request_key: String,
+}
+async fn confirm_stop(
+    State(state): State<AppState>,
+    Path((hat, id)): Path<(String, String)>,
+    Extension(authenticated): Extension<Authenticated>,
+    ApiJson(req): ApiJson<StopConfirmation>,
+) -> Response {
+    respond((|| -> Result<Ticket> {
+        ensure!(
+            req.confirmed
+                && !req.evidence.trim().is_empty()
+                && req.evidence.len() <= 5000
+                && !req.request_key.trim().is_empty()
+                && req.request_key.len() <= 128,
+            "invalid"
+        );
+        let store = &state.store;
+        let owner = store.owner_id();
+        let now = unix_now();
+        let mut conn = store.conn();
+        let tx = conn.transaction()?;
+        ensure!(authenticated.owner_id==owner && tx.query_row("SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE owner_id=?1 AND id_hash=?2 AND expires_at>?3 AND last_step_up_at>?4)",params![owner,authenticated.session_id,now,now-STEP_UP_SECS],|r|r.get::<_,bool>(0))?,"step_up");
+        let t = store.get_ticket_in(&tx, &hat, &id)?;
+        let payload = serde_json::to_string(&req)?;
+        if let Some((old,response))=tx.query_row("SELECT request,response FROM work_stop_verifications WHERE owner_id=?1 AND ticket_id=?2 AND request_key=?3",params![owner,id,req.request_key],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?))).optional()? {
+            ensure!(old==payload,"conflict");return Ok(serde_json::from_str(&response)?)
+        }
+        ensure!(t.version == req.expected_version, "conflict");
+        let (session,uncertain):(Option<String>,bool)=tx.query_row("SELECT session_id,effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND generation=?3 AND phase='stopping' AND stopping_since<=?4",params![owner,id,req.generation,now-180],|r|Ok((r.get(0)?,r.get(1)?))).optional()?.ok_or_else(||anyhow::anyhow!("conflict"))?;
+        tx.execute("UPDATE work_attempts SET phase='stopped',runtime_pending=NULL,changed_at=?4 WHERE owner_id=?1 AND ticket_id=?2 AND generation=?3",params![owner,id,req.generation,now])?;
+        tx.execute("UPDATE sessions SET close_requested=1 WHERE owner_id=?1 AND id=?2 AND close_requested=0 AND lifecycle IN ('starting','active','parked')",params![owner,session])?;
+        let mut saved = store.ticket_fact_in(
+            &tx,
+            &hat,
+            &id,
+            "operator",
+            "Verified previous session has stopped",
+            &json!({"generation":req.generation,"session_id":session,"evidence":req.evidence}),
+        )?;
+        if saved.status == "blocked" && saved.next_action == super::STOP_QUESTION {
+            let (status, next) = if uncertain {
+                ("blocked", "Verify the previous external effect before retrying")
+            } else {
+                (
+                    "queued",
+                    "Previous session stop verified. Recover the recorded checkpoint",
+                )
+            };
+            saved = super::change(store, &tx, &saved, status, next)?;
+        }
+        tx.execute("INSERT INTO work_stop_verifications(owner_id,ticket_id,request_key,request,response) VALUES(?1,?2,?3,?4,?5)",params![owner,id,req.request_key,payload,serde_json::to_string(&saved)?])?;
+        tx.commit()?;
+        Ok(saved)
+    })())
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Instruction {
+    pub(super) expected_version: i64,
+    pub(super) request_key: String,
+    pub(super) mode: String,
+    pub(super) text: String,
+    #[serde(default)]
+    pub(super) start_now: bool,
+}
+async fn instruct(
+    State(state): State<AppState>,
+    Path((hat, id)): Path<(String, String)>,
+    ApiJson(i): ApiJson<Instruction>,
+) -> Response {
+    respond(instruct_ticket(&state.store, &hat, &id, i))
+}
+
+/// Add to or replace the operator's instructions for the next round. With
+/// `start_now`, a waiting or paused ticket is queued so a round starts.
+pub(super) fn instruct_ticket(store: &crate::store::Store, hat: &str, id: &str, i: Instruction) -> Result<Ticket> {
+    let replace = match i.mode.as_str() {
+        "append" => false,
+        "replace" => true,
+        _ => anyhow::bail!("invalid"),
+    };
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let mut t = store.ticket_instruction_in(
+        &tx,
+        hat,
+        id,
+        &crate::tickets::OperatorInstruction {
+            key: &i.request_key,
+            expected_version: i.expected_version,
+            replace,
+            text: &i.text,
+        },
+    )?;
+    if i.start_now && matches!(t.status.as_str(), "waiting" | "paused") {
+        let uncertain: bool = tx.query_row(
+            "SELECT coalesce((SELECT effect_pending FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 ORDER BY generation DESC LIMIT 1),0)",
+            params![store.owner_id(), id],
+            |r| r.get(0),
+        )?;
+        ensure!(!uncertain, "effect_uncertain");
+        t = store.update_ticket_in(
+            &tx,
+            hat,
+            id,
+            "operator",
+            &UpdateTicket {
+                expected_version: t.version,
+                request_key: format!("{}-start", i.request_key),
+                status: Some("queued".into()),
+                next_action: Some("Continue with the operator's latest instructions".into()),
+                ..Default::default()
+            },
+        )?;
+    }
+    tx.commit()?;
+    Ok(t)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Deletion {
+    pub(super) expected_version: i64,
+}
+async fn delete(
+    State(state): State<AppState>,
+    Path((hat, id)): Path<(String, String)>,
+    Query(d): Query<Deletion>,
+) -> Response {
+    respond(delete_ticket(&state.store, &hat, &id, d.expected_version).map(|()| json!({"deleted":true,"id":id})))
+}
+
+/// Remove a ticket and everything recorded for it. Its owned source objects
+/// are remembered so rule discovery does not recreate the ticket.
+pub(super) fn delete_ticket(store: &crate::store::Store, hat: &str, id: &str, expected_version: i64) -> Result<()> {
+    let owner = store.owner_id();
+    let mut c = store.conn();
+    let tx = c.transaction()?;
+    let t = store.get_ticket_in(&tx, hat, id)?;
+    ensure!(t.version == expected_version, "conflict");
+    let active: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_attempts WHERE owner_id=?1 AND ticket_id=?2 AND phase IN ('reserved','starting','running','stopping'))",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    ensure!(t.status != "working" && !active, "ticket_active");
+    let children: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND parent_id=?3)",
+        params![owner, hat, id],
+        |r| r.get(0),
+    )?;
+    ensure!(!children, "ticket_has_children");
+    let dependents: bool = tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM work_ticket_dependencies WHERE owner_id=?1 AND dependency_id=?2)",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    ensure!(!dependents, "ticket_has_dependents");
+    tx.execute(
+        "INSERT OR IGNORE INTO work_deleted_sources(owner_id,hat_id,url)
+         SELECT ?1,?2,url FROM native_work_links WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND owns_object=1",
+        params![owner, hat, id],
+    )?;
+    if let Some(source) = &t.source {
+        tx.execute(
+            "INSERT OR IGNORE INTO work_deleted_sources(owner_id,hat_id,url) VALUES(?1,?2,?3)",
+            params![
+                owner,
+                hat,
+                crate::work_rules::normalized(&source.url).unwrap_or_else(|_| source.url.clone())
+            ],
+        )?;
+    }
+    ensure!(
+        tx.execute(
+            "DELETE FROM work_tickets WHERE owner_id=?1 AND hat_id=?2 AND id=?3",
+            params![owner, hat, id]
+        )? == 1,
+        "conflict"
+    );
+    tx.commit()?;
+    Ok(())
+}

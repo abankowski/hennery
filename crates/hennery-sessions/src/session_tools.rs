@@ -267,7 +267,16 @@ pub async fn execute(
             args.cursor.as_deref(),
             args.limit.unwrap_or(25),
         )?)?),
-        ToolCall::Close(args) => Ok(serde_json::to_value(state.store.queue_child_close(
+        ToolCall::Close(args) => Ok(serde_json::to_value(state.store.queue_child_close_with_archive(
+            identity,
+            revision,
+            &args.operation_key,
+            &digest,
+            &args.child_id,
+            args.archive,
+            &state.hub,
+        )?)?),
+        ToolCall::Archive(args) => Ok(serde_json::to_value(state.store.archive_child(
             identity,
             revision,
             &args.operation_key,
@@ -280,12 +289,30 @@ pub async fn execute(
 pub fn error_code(error: &anyhow::Error) -> &'static str {
     const CODES: &[&str] = &[
         "notifications_disabled",
+        "ticket_conflict",
+        "ticket_not_found",
+        "invalid_ticket",
+        "ticket_evidence_required",
+        "ticket_result_unavailable",
+        "ticket_children_open",
+        "work_assignment_changed",
+        "work_effect_unresolved",
+        "work_request_text",
+        "work_request_url",
+        "work_source_uncertain",
+        "invalid_intake",
+        "source_unavailable",
+        "observer_unavailable",
+        "source_conflict",
+        "version_conflict",
+        "work_proposal_limit",
         "files_unsupported",
         "file_unavailable",
         "file_too_large",
         "artifact_revision_conflict",
         "request_conflict",
         "session_changed",
+        "session_not_closed",
         "host_offline",
         crate::mcp_source::UNSUPPORTED,
         crate::api::HOOK_SETS_UNSUPPORTED,
@@ -339,6 +366,29 @@ pub fn error_message(error: &anyhow::Error) -> String {
         "notifications_disabled" => {
             Some("agent notifications are disabled for this hat; the operator can enable them in notification settings")
         }
+        "work_source_uncertain" => Some(
+            "Verify source access and ownership before starting a non-repeatable effect. Schedule a work_report wait or ask the operator.",
+        ),
+        "work_request_text" => {
+            Some("Capture requires a current operator turn with a text request of at most 32768 bytes.")
+        }
+        "work_request_url" => Some("Use the exact source URL in the current operator request."),
+        "work_effect_unresolved" => {
+            Some("Resolve the previous operation with verified evidence or ask the operator before continuing.")
+        }
+        "work_assignment_changed" => {
+            Some("This session has no current assignment for this action. Stop and re-read work_current.")
+        }
+        "ticket_result_unavailable" => Some(
+            "Deliver readable text or a same-hat artifact revision. For an external result, wait for a current GitHub observation or ask the operator to open the result and confirm completion on the ticket.",
+        ),
+        "ticket_conflict" => Some("Re-read work_current and apply the change to its current version."),
+        "source_unavailable" => {
+            Some("The source could not be verified. Recheck access and retry with the same request key.")
+        }
+        "source_conflict" => Some(
+            "The source is already claimed or its configured finish or authority is ambiguous. Ask the operator to resolve it.",
+        ),
         "auth_required" => {
             Some("the selected runtime is not signed in on the parent’s host; sign in there and retry this child spawn")
         }

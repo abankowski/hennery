@@ -190,7 +190,7 @@ async fn resource_metadata(State(state): State<AppState>) -> Response {
         return unavailable();
     };
     private(Json(
-        json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control"],"bearer_methods_supported":["header"],"resource_name":"Hennery external sessions"}),
+        json!({"resource":resource,"authorization_servers":[issuer],"scopes_supported":["hennery:discover","hennery:sessions:read","hennery:sessions:transcript","hennery:sessions:control","offline_access"],"bearer_methods_supported":["header"],"resource_name":"Hennery external sessions"}),
     ))
 }
 async fn server_metadata(State(state): State<AppState>) -> Response {
@@ -448,7 +448,19 @@ async fn token(State(state): State<AppState>, addr: ClientAddress, req: Request)
     };
     match state.store.exchange_oauth(&input, &resource) {
         Ok(value) => private(Json(value)),
-        Err(e) => error(&e.to_string()),
+        Err(e) => {
+            // Log only a fixed error category, never request fields or database errors.
+            let reason = match e.to_string().as_str() {
+                "invalid_client" => "invalid_client",
+                "invalid_target" => "invalid_target",
+                "invalid_grant" => "invalid_grant",
+                "invalid_scope" => "invalid_scope",
+                "unsupported_grant_type" => "unsupported_grant_type",
+                _ => "server_error",
+            };
+            tracing::warn!(reason, "external OAuth token exchange rejected");
+            error(&e.to_string())
+        }
     }
 }
 #[derive(Deserialize)]

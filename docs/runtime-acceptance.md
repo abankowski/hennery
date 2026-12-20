@@ -91,3 +91,74 @@ This PR supplies the driver, not host provisioning or a live three-host result.
 Each owner must run it where the intended provider credentials are available.
 Run its offline regressions with `nix develop .#release -c python3 -m unittest
 discover -s packaging/tests -p test_runtime_acceptance.py`.
+
+## Strict Claude v2 steering supplement
+
+`packaging/steering_acceptance.py` is an operator-only supplement for the exact
+managed Claude 0.115.1 native strategy. It exercises the adapter wire contract;
+it does not certify the deployed host, install adapters, or recover workers.
+No configured acceptance automation was found in the repository workflows or
+local user services during the 2026-12-13 audit. This does not establish the
+state of other hats or hosts.
+
+Inspect without credentials, downloads or provider calls:
+
+```sh
+nix develop -c python3 packaging/steering_acceptance.py plan
+nix develop -c python3 -m unittest discover -s packaging/tests -p test_steering_acceptance.py
+```
+
+Only Marcin or separately approved automation runs the following from a clean
+checkout of the candidate SHA (the SHA is recorded in the report). Supply the
+candidate's already installed managed Node and Claude adapter, and an explicit
+local disposable auth JSON. The runner copies that auth only into a temporary
+private home; it never uses the production home. Paths below are placeholders:
+
+```sh
+nix develop -c python3 packaging/steering_acceptance.py run \
+  --allow-real-agents \
+  --node /private/candidate-runtime/node/bin/node \
+  --adapter /private/candidate-runtime/claude/node_modules/@agentclientprotocol/claude-agent-acp/dist/index.js \
+  --claude-auth /private/disposable-auth/claude.json \
+  --output .superpowers/steering-candidate
+```
+
+The fixed suite requires protocol 2, the exact identity without an advertised
+extension, confirmed bypassPermissions, an active streaming response, steering
+acknowledgement and marker before idle, cancelled idle after cancellation, and
+a new idle prompt. A separate Manual (`default`) session must hold a Write
+permission open for two seconds without acknowledging the steer, then deliver
+the marker after permission denial, without creating the file. Both sessions
+close explicitly. Any timeout, unexpected permission, missing marker or mode
+clamp fails; there are no retries. A model declining the Write before requesting
+permission is a failed qualification, not evidence that deferral works.
+
+The new private output directory retains only a compact report with source and
+input digests, Node version and outcome. Raw wire and provider output are not
+retained. A failed/running report never qualifies anything. Keep the report in
+the operator's private evidence workflow. This supplement does not replace the
+three-platform runtime suite above or claim cryptographic runtime attestation.
+
+Also run the candidate's offline host driver and actor cases (no credentials):
+
+```sh
+nix develop -c env CARGO_BUILD_JOBS=2 cargo test -p hennery-host --lib acp_driver::tests
+nix develop -c env CARGO_BUILD_JOBS=2 cargo test -p hennery-testkit --test host_v2
+```
+
+Before deployment, the operator still needs a scratch managed-host canary from
+the same candidate: confirmed `acp_protocol=2`, no fallback, confirmed
+bypassPermissions, active-turn steering receipt, resulting marker and a single
+logical TurnEnded. A queued prompt is not evidence of steering. Send steering
+against the active turn id and retain the durable request/result correlation.
+Then verify cancel, idle steering returning PromptRequired, and explicit close.
+Do not run this against the watcher or create a replacement worker as a probe.
+No live deployment or controller recovery is authorized by a successful report.
+
+Native `Injected` means receipt of a `messageId`, not proof of model execution.
+Permission deferral is supported; interruption of permission UI is not required.
+The host refuses a stale/idle turn before sending. Native ACP cannot provide the
+extension's atomic `idleBehavior: promptRequired` across a racing remote idle;
+the exact-version strategy deliberately supports delivery across that boundary.
+Advertised `_session/steering` retains precedence. Unknown identities and strict
+v2 feature gaps still fail closed.

@@ -42,6 +42,7 @@ const TOOLS: &[&str] = &[
     "session_status",
     "session_list",
     "session_close",
+    "session_archive",
 ];
 
 fn valid_tool_schemas(tools: &Value) -> bool {

@@ -1,6 +1,62 @@
 # Changelog
 
 ## Unreleased
+## 0.16.5
+
+- Give a Work ticket instructions for its next round: add to them or replace them, optionally starting a waiting or paused ticket. Workers receive them as `operator_instructions` and a working session picks them up at its next report.
+- Delete a Work ticket with its history. Rules do not recreate a ticket for a deleted source until it is linked again.
+- Stop suspending a Work ticket that links a source owned by a finished ticket. The linking ticket takes ownership, tickets already waiting for or observing such a steward resume automatically, and `work_link_source` tells the session when another active ticket owns the object.
+
+## 0.16.4
+
+- Advertise OAuth offline access and issue refresh tokens when a compatible MCP client omits scopes, so ChatGPT connections can renew after the access token expires.
+
+## 0.16.3
+
+- Keep the session header and composer in place when scrolling a conversation on mobile.
+- Prioritize running sessions and active background work within each session-list sort mode.
+- Add credential-free diagnostics for external MCP OAuth token issuance, refresh rejection and grant revocation.
+
+## 0.16.2
+
+- List runner-only projects in Work settings and allow operators to select an existing project or create a new one.
+- Update the managed Claude Agent SDK to 0.3.351.
+
+- Render Work agent questions, results, evidence and checkpoints with safe Markdown, readable spacing and mobile wrapping.
+- Format imported descriptions and rule instructions, and show linked pull request review, checks, threads and commit separately.
+- Guide Work agents to use concise paragraphs, lists, links and code without a fixed template.
+
+## 0.16.1
+
+- Show progress while previewing edited Work rules and reduce GitHub request load during pull request discovery.
+
+## 0.16.0
+
+- Observe pull requests across multiple repositories in one Work rule using the GitHub CLI on a paired host.
+- Start work from a plain-language request, ticket name or pull request number and let the assigned session look up its source.
+
+## 0.15.0
+
+- Track work across sessions with project tickets, acceptance criteria, subtasks, labels, milestones and a board for each hat.
+- Resume parked work, surface operator questions and react to pull request or HTTPS feed updates through project rules.
+
+- Expose negotiated `acp_protocol` and `acp_fallback` in external MCP session list/get metadata.
+
+## 0.14.1
+
+- Keep the mobile session view inside the viewport while preserving scrollable sign-in screens.
+- Give queued attachments a separate 64 MiB budget and clear stale attachment size errors.
+
+## 0.14.0
+
+- Close and archive sessions from the UI or scoped MCP tools, retaining history and preventing resume after confirmed close.
+- Authorize operator-created workspaces outside configured roots while preserving delegated workspace and cleanup boundaries.
+- Render native ACP subagent activity and inter-session messages with stable identities, safe content and bounded streaming.
+
+## 0.13.1
+
+- Recognize managed Claude ACP 0.115.1 native steering for strict ACP v2 sessions, preserving permission modes and unknown-version rejection.
+- Add isolated operator steering qualification instructions and offline checks.
 
 ## 0.13.0
 

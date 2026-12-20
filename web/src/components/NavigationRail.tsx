@@ -13,7 +13,7 @@ import { recentStatus } from '../lib/recentStatus'
 import { DEFAULT_ACCENT, HEX } from '../lib/accent'
 import { isMac } from '../lib/commands'
 import { useMediaQuery } from '../hooks/useMediaQuery'
-export const NAV_ICON: Record<View, IconName> = { 'needs-you': 'hand-raised', sessions: 'rectangle-stack', new: 'plus', defaults: 'adjustments-horizontal', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'puzzle-piece', hats: 'rectangle-stack', settings: 'adjustments-horizontal', more: 'ellipsis-horizontal' }
+export const NAV_ICON: Record<View, IconName> = { work: 'rectangle-stack', 'needs-you': 'hand-raised', sessions: 'rectangle-stack', new: 'plus', defaults: 'adjustments-horizontal', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'puzzle-piece', hats: 'rectangle-stack', settings: 'adjustments-horizontal', more: 'ellipsis-horizontal' }
 export default function NavigationRail({ views, current, collapsed, toggle }: { views: readonly View[]; current: View | null; collapsed: boolean; toggle: () => void }) {
   const scope = useSessionScope()
   const narrowRail = useMediaQuery('(min-width: 768px) and (max-width: 1023px)')
@@ -28,7 +28,7 @@ export default function NavigationRail({ views, current, collapsed, toggle }: { 
     <div className="rail-head"><span className="brand-name" title="hennery">hennery</span><button type="button" className="rail-collapse" aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'} onClick={toggle}><Icon name={collapsed ? 'chevron-double-right' : 'chevron-double-left'} size={18} /></button></div>
     <CommandEntry compact={collapsed} />
     <nav className="rail-nav" aria-label="Main navigation">
-      <div>{views.filter(view => ['needs-you', 'sessions', 'new'].includes(view)).map(navigation)}</div>
+      <div>{views.filter(view => ['needs-you', 'sessions', 'work', 'new'].includes(view)).map(navigation)}</div>
       {scope && <section className="rail-recent" aria-labelledby="rail-recent-heading">
         <div className="recent-heading nav-label"><h2 id="rail-recent-heading" aria-label="Recent sessions">Recent</h2><span title="Jump back to the previous session"><kbd>`</kbd> back</span></div>
         {recent.length === 0 && <p className="recent-empty nav-label">Sessions appear as you visit them.</p>}
@@ -54,7 +54,7 @@ export default function NavigationRail({ views, current, collapsed, toggle }: { 
         const count = `${loaded.length} ${loaded.length === 1 ? 'session' : 'sessions'}${scope.list.hasMore || scope.list.loading ? ' shown' : ''}`
         return <Link key={hat.id} to={`/sessions?hat=${encodeURIComponent(hat.id)}`} className={'rail-hat' + (scope.hat === hat.id ? ' on' : '')} aria-label={hat.name} title={`${hat.name} · ${count} · ${waiting} need you`}><HatChip colour={hat.colour}><span className="nav-label"><bdi>{hat.name}</bdi></span></HatChip><span className="nav-label hat-loaded">{count}</span>{waiting > 0 && <span className="hat-attention" aria-label={`${waiting} shown sessions need you`}>●</span>}</Link>
       })}</div>}
-      <div><div className="nav-label nav-section-label">Configure</div>{views.filter(view => !['more', 'needs-you', 'sessions', 'new'].includes(view)).map(navigation)}</div>
+      <div><div className="nav-label nav-section-label">Configure</div>{views.filter(view => !['more', 'needs-you', 'sessions', 'work', 'new'].includes(view)).map(navigation)}</div>
     </nav>
     <div className="rail-foot"><VersionInfo /><span className="owner-mark">O<span className="nav-label">Owner</span></span>{scope && <span className="host-fraction" title="Online / owned non-revoked hosts">{hosts ? `${hosts.filter(h => h.connected).length}/${hosts.length} hosts online` : 'Hosts unknown'}</span>}<AppearanceButton compact={compactFooter} />{current !== 'settings' && current !== 'more' && <SignOut compact={compactFooter} />}</div>
   </aside>

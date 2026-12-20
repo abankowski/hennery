@@ -506,6 +506,15 @@ END;",
        DELETE FROM acp_view_entities WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
        DELETE FROM acp_view_refs WHERE owner_id=NEW.owner_id AND session_id=NEW.id;
      END;",
+    "ALTER TABLE sessions ADD COLUMN archive_requested INTEGER NOT NULL DEFAULT 0 CHECK(archive_requested IN (0,1));",
+    include_str!("tickets.sql"),
+    include_str!("work_controller.sql"),
+    include_str!("native_work_rules.sql"),
+    include_str!("work_repository_coverage.sql"),
+    "ALTER TABLE work_runners ADD COLUMN quick_request_authority TEXT;",
+    include_str!("work_config_proposals.sql"),
+    include_str!("work_finished_stewards.sql"),
+    include_str!("work_ticket_deletion.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
@@ -1300,8 +1309,28 @@ fn close_session_in(tx: &Transaction<'_>, owner: &str, session_id: &str) -> Resu
             [session_id, owner],
         )?;
     }
+    events.extend(archive_closed_in(tx, owner, session_id)?);
     crate::delegation_attention::reconcile_closed_attention(tx, owner)?;
     Ok(events)
+}
+
+/// Consume durable archive intent only after a definitive close.
+pub(crate) fn archive_closed_in(tx: &Transaction<'_>, owner: &str, session_id: &str) -> Result<Option<EventDto>> {
+    let changed = tx.execute(
+        "UPDATE sessions SET lifecycle='archived', archive_requested=0 WHERE owner_id = ?1 AND id=?2 AND lifecycle='closed' AND archive_requested=1",
+        params![owner, session_id],
+    )?;
+    if changed == 0 {
+        return Ok(None);
+    }
+    Ok(Some(collector_event(
+        tx,
+        owner,
+        session_id,
+        "session_archived",
+        json!({}),
+        &now(),
+    )?))
 }
 
 /// Store the catalogue snapshot a fact's extracts carry (ACP core §3.2,
@@ -2865,7 +2894,7 @@ impl Store {
         let Some((kind, state, option_ids, host_id, queued)) = row else {
             return Ok(AnswerSubmission::NotFound);
         };
-        if state != "open" {
+        if state != "open" || !self.work_answer_allowed_in(tx, session_id, pending_id)? {
             return Ok(AnswerSubmission::NotOpen);
         }
         if queued {
@@ -2925,6 +2954,9 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (request_id, session_id, pending_id, answer) = row?;
+            if !self.work_answer_allowed_in(&conn, &session_id, &pending_id)? {
+                continue;
+            }
             out.push(answer_frame(
                 request_id,
                 &session_id,
@@ -3446,6 +3478,7 @@ impl Store {
                 _ => return Ok(Deletion::Refused(lifecycle)),
             }
         }
+        self.detach_deleted_work_in(&tx, session_id, &hat_id, unconfirmed)?;
         crate::files::queue_cleanup_in(&tx, &self.owner, session_id, &host_id)?;
         let hashes: BTreeSet<String> = {
             let mut stmt = tx.prepare(
@@ -3569,7 +3602,7 @@ impl Store {
                  git_dirty = NULL, git_worktree = NULL, base_commit = NULL, model = NULL, mode = NULL,
                  config_axes = NULL, agent_session_id = NULL, failure_reason = NULL, hat_rule_id = NULL,
                  background_state = NULL, background_info = NULL, acp_protocol = NULL, acp_fallback = NULL,
-                 open_turn_id = NULL, activity = NULL, presumed_parked = 0, close_requested = 0, agent_home = NULL,
+                 open_turn_id = NULL, activity = NULL, presumed_parked = 0, close_requested = 0, archive_requested = 0, agent_home = NULL,
                  mcp_delivery_mode = NULL, mcp_delivery_servers = NULL, mcp_delivery_at = NULL,
                  mcp_source_requested = NULL, mcp_source_applied = NULL,
                  usage_context = NULL, usage_cost = NULL, usage_totals = NULL,
@@ -3735,9 +3768,21 @@ impl Store {
     pub fn record_close_request(&self, session_id: &str) -> Result<EventDto> {
         self.record_close_authorized(session_id, None)
     }
+    /// Record close and its optional archive intent atomically before delivery.
+    pub fn record_close_request_with_archive(&self, session_id: &str, archive: bool) -> Result<EventDto> {
+        self.record_close_with_archive_authorized(session_id, archive, None)
+    }
     pub(crate) fn record_close_authorized(
         &self,
         session_id: &str,
+        external: Option<&crate::external_control::Command>,
+    ) -> Result<EventDto> {
+        self.record_close_with_archive_authorized(session_id, false, external)
+    }
+    pub(crate) fn record_close_with_archive_authorized(
+        &self,
+        session_id: &str,
+        archive: bool,
         external: Option<&crate::external_control::Command>,
     ) -> Result<EventDto> {
         let mut conn = self.conn();
@@ -3745,10 +3790,15 @@ impl Store {
         if let Some(command) = external {
             self.external_guard_in(&tx, command, None)?;
         }
-        tx.execute(
-            "UPDATE sessions SET close_requested = 1 WHERE id = ?1 AND lifecycle <> 'deleted' AND owner_id = ?2",
-            [session_id, &self.owner],
-        )?;
+        if archive {
+            let changed = tx.execute("UPDATE sessions SET close_requested=1, archive_requested=1 WHERE owner_id = ?1 AND id=?2 AND lifecycle='active'", params![self.owner_id(),session_id])?;
+            anyhow::ensure!(changed == 1, "attachment_changed");
+        } else {
+            tx.execute(
+                "UPDATE sessions SET close_requested = 1 WHERE id = ?1 AND lifecycle <> 'deleted' AND owner_id = ?2",
+                [session_id, &self.owner],
+            )?;
+        }
         let event = collector_event(
             &tx,
             &self.owner,
@@ -3782,6 +3832,15 @@ impl Store {
         external: Option<&crate::external_control::Command>,
         expected: Option<&Unattached>,
     ) -> Result<Vec<EventDto>> {
+        self.close_now_with_archive_authorized(session_id, false, external, expected)
+    }
+    pub(crate) fn close_now_with_archive_authorized(
+        &self,
+        session_id: &str,
+        archive: bool,
+        external: Option<&crate::external_control::Command>,
+        expected: Option<&Unattached>,
+    ) -> Result<Vec<EventDto>> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         if let Some(command) = external {
@@ -3791,8 +3850,20 @@ impl Store {
                 anyhow::ensure!(same, "attachment_changed");
             }
         }
+        if archive {
+            if let Some(expected) = expected {
+                let same: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions WHERE owner_id = ?1 AND id=?2 AND lifecycle=?3 AND presumed_parked=?4)", params![self.owner_id(),session_id,expected.lifecycle,expected.presumed_parked], |r|r.get(0))?;
+                anyhow::ensure!(same, "attachment_changed");
+            }
+            tx.execute("UPDATE sessions SET archive_requested=1 WHERE owner_id = ?1 AND id=?2 AND lifecycle NOT IN ('deleted','archived')", params![self.owner_id(),session_id])?;
+        }
         let mcp = self.mcp();
         let (events, cut) = close_in(&tx, &self.owner, mcp.as_ref(), session_id)?;
+        if let Some(command) = external
+            && let Some(event) = events.iter().rev().find(|event| event.kind == "session_archived")
+        {
+            self.external_intent_in(&tx, command, event.event_id)?;
+        }
         commit_then_cut(tx, mcp.as_ref(), cut)?;
         Ok(events)
     }
@@ -3958,7 +4029,7 @@ impl Store {
         )?);
         tx.execute(
             "UPDATE sessions SET lifecycle = 'starting', activity = NULL, failure_reason = NULL,
-                 close_requested = 0, open_turn_id = NULL, presumed_parked = 0, prompt_queue_held = 0
+                 close_requested = 0, archive_requested = 0, open_turn_id = NULL, presumed_parked = 0, prompt_queue_held = 0
              WHERE id = ?1 AND owner_id = ?2",
             [session_id, &self.owner],
         )?;
@@ -4244,6 +4315,7 @@ impl Store {
                  WHERE id = ?1 AND owner_id = ?2",
                 [&id, &self.owner],
             )?;
+            events.extend(archive_closed_in(&tx, &self.owner, &id)?);
         }
         // A revoked host never connects again: what it was left to remove
         // stays listed, final (plan 9d O10).
@@ -5058,6 +5130,7 @@ impl Store {
                 crate::delegation_delivery::record_in(&tx, &self.owner, event)?;
             }
         }
+        created.extend(archive_closed_in(&tx, &self.owner, session_id)?);
         for event in &mut created {
             crate::acp_view::project(&tx, &self.owner, event)?;
         }
@@ -5208,6 +5281,17 @@ impl Store {
                 ("closed" | "archived" | "deleted", Some(_)) => out.close.push(id),
                 _ => {}
             }
+        }
+        let archive_ids: Vec<String> = {
+            let mut query = tx.prepare(
+                "SELECT id FROM sessions WHERE owner_id = ?1 AND lifecycle='closed' AND archive_requested=1",
+            )?;
+            query
+                .query_map([self.owner_id()], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for id in archive_ids {
+            out.events.extend(archive_closed_in(&tx, &self.owner, &id)?);
         }
         self.settle_delegation_in(&tx)?;
         commit_then_cut(tx, mcp.as_ref(), cut)?;

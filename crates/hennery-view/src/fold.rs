@@ -20,7 +20,7 @@ use crate::cap::{
     NOTE_MAX_BYTES, PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES, append, clip, cut, json_text,
 };
 use crate::item::{Body, Item, Marker, MarkerKind, PlanEntry, Question, Text, ToolCall, Unrecognised};
-use crate::{question, tool};
+use crate::{native, question, tool};
 use hennery_proto::frames::{PendingKind, PendingReason};
 use hennery_proto::rest::{EventDto, PendingState, StoredBlock};
 use serde_json::Value;
@@ -160,6 +160,16 @@ pub fn weight(item: &Item) -> usize {
             Body::Message(text) | Body::Thinking(text) => text.text.len(),
             Body::PluginContext { startup } => serde_json::to_vec(startup).map_or(8192, |b| b.len()),
             Body::ToolCall(call) => tool::weight(call),
+            Body::SessionMessage(message) => native::message_weight(message),
+            Body::Subagent(child) => {
+                child.session_id.len()
+                    + opt(&child.title)
+                    + opt(&child.description)
+                    + child
+                        .state
+                        .as_ref()
+                        .map_or(0, |state| state.state.len() + opt(&state.stop_reason) + 8)
+            }
             Body::Terminal {
                 terminal_id,
                 command,
@@ -399,6 +409,7 @@ impl Fold {
             !matches!(
                 serde_json::from_value::<hennery_proto::plugin::InputOrigin>(value.clone()),
                 Ok(hennery_proto::plugin::InputOrigin::Operator {}
+                    | hennery_proto::plugin::InputOrigin::Work { .. }
                     | hennery_proto::plugin::InputOrigin::ExternalClient { .. }
                     | hennery_proto::plugin::InputOrigin::Parent { .. }
                     | hennery_proto::plugin::InputOrigin::ChildReport { .. })
@@ -576,6 +587,10 @@ impl Fold {
                     }
                 }
             }
+            "subagent_update" => self.native_entity(event, update, true, false),
+            "session_message" | "session_message_chunk" => {
+                self.native_entity(event, update, false, kind == "session_message_chunk")
+            }
             "terminal_update" | "terminal_output_chunk" => self.terminal(event, update),
             "tool_call" | "tool_call_update" | "tool_call_content_chunk" => {
                 let Some(call_id) =
@@ -720,6 +735,24 @@ impl Fold {
 
     fn entity_id(&self, event: &EventDto, kind: &str, wire_id: &str) -> String {
         let v2 = event.body.pointer("/indexed/acp_protocol").and_then(Value::as_u64) == Some(2);
+        if matches!(kind, "subagent" | "session_message") {
+            use sha2::{Digest, Sha256};
+            let lineage = event
+                .body
+                .pointer("/payload/sessionId")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            let derived: String = Sha256::digest(lineage.as_bytes())
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect();
+            let prefix = event
+                .body
+                .get("_view_entity_prefix")
+                .and_then(Value::as_str)
+                .unwrap_or(&derived);
+            return format!("acp:{prefix}:{kind}:{wire_id}");
+        }
         if v2 || kind == "terminal" {
             let prefix = event
                 .body
@@ -771,6 +804,8 @@ impl Fold {
             "tool_call" | "tool_call_update" | "tool_call_content_chunk" => ("tool", "toolCallId"),
             "agent_message" | "agent_message_chunk" => ("message", "messageId"),
             "agent_thought" | "agent_thought_chunk" => ("thought", "messageId"),
+            "subagent_update" => ("subagent", "sessionId"),
+            "session_message" | "session_message_chunk" => ("session_message", "messageId"),
             _ => return None,
         };
         let id = self.entity_id(event, kind, str_at(update, field)?);
@@ -778,6 +813,39 @@ impl Fold {
             self.items.get(&id)?.clone(),
             self.terminal_bytes.get(&id).cloned().unwrap_or_default(),
         ))
+    }
+
+    fn native_entity(&mut self, event: &EventDto, update: &Value, child: bool, chunk: bool) {
+        let kind = if child { "subagent" } else { "session_message" };
+        let field = if child { "sessionId" } else { "messageId" };
+        let Some(wire_id) = str_at(update, field).filter(|id| !id.is_empty() && id.len() <= ID_MAX_BYTES) else {
+            return self.unrecognised(event, kind);
+        };
+        if !native::valid(update, child, chunk) {
+            return self.unrecognised(event, kind);
+        }
+        let id = self.entity_id(event, kind, wire_id);
+        if self.items.get(&id).is_none() {
+            let body = if child {
+                Body::Subagent(crate::item::NativeSubagent {
+                    session_id: wire_id.into(),
+                    ..Default::default()
+                })
+            } else {
+                Body::SessionMessage(crate::item::SessionMessage {
+                    message_id: wire_id.into(),
+                    ..Default::default()
+                })
+            };
+            if !self.create(event, id.clone(), body, false) {
+                return;
+            }
+        }
+        self.change(event, &id, |body| match body {
+            Body::Subagent(value) => native::subagent(value, update),
+            Body::SessionMessage(value) => native::message(value, update, chunk),
+            _ => false,
+        });
     }
 
     fn terminal(&mut self, event: &EventDto, update: &Value) {

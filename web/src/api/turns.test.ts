@@ -31,6 +31,14 @@ describe('turn routes', () => {
     expect(JSON.parse(String(t.fetch.mock.calls[0][1]?.body))).toEqual({ protocol })
   })
 
+  it('preserves empty close bodies and carries optional archive intent', async () => {
+    const t = routed(() => json({}))
+    await close(t.client, 'a/b')
+    await close(t.client, 'a/b', undefined, true)
+    expect(t.fetch.mock.calls[0][1]?.body).toBeUndefined()
+    expect(JSON.parse(String(t.fetch.mock.calls[1][1]?.body))).toEqual({ archive: true })
+  })
+
   it('parks, closes and deletes a session, its id encoded', async () => {
     const t = routed(() => json({ session_id: 'a/b?c', lifecycle: 'parked' }, 202))
     await park(t.client, 'a/b?c')

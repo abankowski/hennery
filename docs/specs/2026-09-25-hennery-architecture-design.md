@@ -76,8 +76,7 @@ Later (the design must not preclude them — see §15): observed sessions,
 Changes tab, worktree per session, workflows, config explorer, LLM
 auto-naming.
 
-Never part of hennery: the predecessor's chat-app orchestrator, task hub and
-similar personal automation.
+Native Work (operator amendment, 2026-12-16) owns durable, hat-scoped tasks across session attempts. The [domain specification](2026-12-16-native-work-domain.md) defines intake, execution, recovery and the operator board. Personal chat-app automation remains outside the product.
 
 ### 1.2.1 Optional memory amendment (2026-10-14)
 

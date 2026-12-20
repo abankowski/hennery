@@ -81,8 +81,9 @@ class PullRequestCheck(unittest.TestCase):
         with self.assertRaisesRegex(watcher.WatchError, 'No core CI run'):
             self.check()
         self.runs = [self.run, self.run | {'id': 13, 'pull_requests': []}]
-        with self.assertRaisesRegex(watcher.WatchError, 'does not identify this PR'):
-            self.check()
+        with patch.object(watcher, 'fork_pr_base', side_effect=watcher.WatchError('does not identify this PR')):
+            with self.assertRaisesRegex(watcher.WatchError, 'does not identify this PR'):
+                self.check()
 
     def test_refuses_a_run_for_an_earlier_base(self):
         self.run['pull_requests'] = [self.pr | {'base': {'ref': 'main', 'sha': 'c' * 40}}]
@@ -392,3 +393,97 @@ assert receipt.read_text() == key
                                                  checkpoint), 'operation-1')
         self.assertEqual(requests[0], requests[1])
         self.assertEqual(requests[0], requests[2])
+
+class ForkEvidence(PullRequestCheck):
+    def test_nonempty_contradictory_association_cannot_use_recovery(self):
+        self.run['pull_requests'] = [self.pr | {'head': {'sha': 'c' * 40}}]
+        with patch.object(watcher, 'fork_pr_base', side_effect=AssertionError('must not recover')):
+            with self.assertRaisesRegex(watcher.WatchError, 'contradicts'):
+                self.check()
+
+    def test_duplicate_associations_fail_closed(self):
+        self.run['pull_requests'] *= 2
+        with self.assertRaises(watcher.WatchError):
+            self.check()
+
+    def test_attempt_change_invalidates_checkout_evidence(self):
+        current = {'outcome': 'success', 'runs': [{'run_attempt': 3, 'jobs': self.jobs}]}
+        with patch.object(watcher, 'snapshot', return_value=current):
+            with self.assertRaisesRegex(watcher.WatchError, 'attempt changed'):
+                self.fallback()
+
+    def setUp(self):
+        super().setUp()
+        self.pr['head'].update(ref='feature', repo={'full_name': 'fork/repo'})
+        self.run.update(path='.github/workflows/ci.yml', repository={'full_name': 'owner/repo'},
+                        head_repository={'full_name': 'fork/repo'}, head_branch='feature', check_suite_id=90)
+        self.merge = 'd' * 40
+        self.parents = [BASE, SHA]
+        self.ref_head = SHA
+        self.blobs = ['f' * 40, 'f' * 40]
+        context = {'name': 'result', 'checkSuite': {'databaseId': 90,
+                   'workflowRun': {'databaseId': 12, 'event': 'pull_request'}}}
+        self.contexts = {'pageInfo': {'hasNextPage': False}, 'nodes': [context]}
+        self.graph = {'headRefOid': SHA, 'baseRefName': 'main', 'commits': {'nodes': [
+            {'commit': {'oid': SHA, 'statusCheckRollup': {'contexts': self.contexts}}}]}}
+        self.log = '[command]/usr/bin/git log -1 --format=%H\nchecks\tstep\t2026-12-15T00:00:00Z ' + self.merge + '\n'
+
+    def request(self, repo, route):
+        if route == 'git/ref/pull/7/head':
+            return [{'object': {'sha': self.ref_head}}]
+        if route == 'git/ref/pull/7/merge':
+            return [{'object': {'sha': self.merge}}]
+        if route == 'git/commits/' + self.merge:
+            return [{'parents': [{'sha': sha} for sha in self.parents]}]
+        if route.startswith('contents/'):
+            return [{'sha': self.blobs[0 if route.endswith(BASE) else 1]}]
+        return super().request(repo, route)
+
+    def text(self, args):
+        if args[0] == 'api':
+            return json.dumps({'data': {'repository': {'pullRequest': self.graph}}})
+        return self.log
+
+    def fallback(self):
+        self.run['pull_requests'] = []
+        self.jobs.append({'id': 2, 'name': 'checks', 'status': 'completed', 'conclusion': 'success'})
+        with patch.object(watcher, 'github_text', side_effect=self.text):
+            return self.check()
+
+    def test_exact_fork_proof_succeeds(self):
+        self.assertEqual(self.fallback()['outcome'], 'success')
+
+    def test_identity_mismatches_fail_closed(self):
+        import copy
+        mutations = [
+            lambda: self.run.update(repository={'full_name': 'other/repo'}),
+            lambda: self.run.update(head_repository={'full_name': 'other/repo'}),
+            lambda: self.run.update(path='.github/workflows/other.yml'),
+            lambda: self.run.update(head_branch='other'),
+            lambda: self.pr['head'].pop('ref'),
+            lambda: self.pr['head'].pop('repo'),
+            lambda: self.graph.update(headRefOid='e' * 40),
+            lambda: self.graph.update(baseRefName='other'),
+            lambda: self.contexts['pageInfo'].update(hasNextPage=True),
+            lambda: self.contexts['nodes'].append(copy.deepcopy(self.contexts['nodes'][0])),
+            lambda: self.contexts['nodes'][0]['checkSuite'].update(databaseId=91),
+            lambda: self.contexts['nodes'][0]['checkSuite']['workflowRun'].update(event='push'),
+            lambda: self.contexts['nodes'][0]['checkSuite']['workflowRun'].update(databaseId=13),
+            lambda: self.parents.reverse(),
+            lambda: self.parents.__setitem__(0, 'e' * 40),
+            lambda: setattr(self, 'ref_head', 'e' * 40),
+            lambda: self.blobs.__setitem__(1, 'changed'),
+            lambda: setattr(self, 'blobs', ['', '']),
+            lambda: setattr(self, 'log', self.log.replace(self.merge, 'e' * 40)),
+            lambda: setattr(self, 'log', self.log + self.log),
+            lambda: self.jobs[0].update(conclusion='failure'),
+        ]
+        for index, mutate in enumerate(mutations):
+            with self.subTest(index=index):
+                self.setUp()
+                mutate()
+                try:
+                    outcome = self.fallback()['outcome']
+                except watcher.WatchError:
+                    continue
+                self.assertNotEqual(outcome, 'success')

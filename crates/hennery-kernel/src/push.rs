@@ -460,7 +460,7 @@ fn checked(new: &NewSubscription<'_>, now: i64) -> Result<Checked, String> {
 /// columns only `endpoint` is unique, and only another owner's row can hold
 /// it by then. Any other constraint is an error, not a conflict.
 fn is_taken(err: &rusqlite::Error) -> bool {
-    matches!(err, rusqlite::Error::SqliteFailure(e, _) if e.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
+    matches!(err, rusqlite::Error::SqliteFailure(e, _) if e.extended_code.get() == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE)
 }
 
 fn stored(tx: &Transaction<'_>, owner: &str, id: &str) -> Result<Subscription> {

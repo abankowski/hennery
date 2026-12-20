@@ -3231,12 +3231,40 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
             .publish_artifact(session, "h1", "hat-1", &request, "report.png", bytes, None)
             .unwrap();
     }
+    conn.execute(
+        "INSERT INTO work_runners(owner_id,hat_id,project,host_id,agent,cwd,enabled,concurrency)
+        SELECT owner_id,hat_id,'delete-test',host_id,agent,cwd,1,2 FROM sessions WHERE id='s1'",
+        [],
+    )
+    .unwrap();
+    let mut tickets = Vec::new();
+    for session in ["s1", "s2"] {
+        let hat = store.find_session(session).unwrap().unwrap().hat_id;
+        let actor = format!("session:{session}");
+        let ticket=store.create_ticket(&hat,&actor,&serde_json::from_value(json!({"title":"Keep the independently owned report","project":"delete-test","request_key":"capture"})).unwrap()).unwrap();
+        store.update_ticket(&hat,&ticket.id,"controller",&serde_json::from_value(json!({"status":"working","request_key":format!("assign-{session}"),"expected_version":ticket.version})).unwrap()).unwrap();
+        conn.execute(
+            "INSERT INTO work_config_session_grants(owner_id,session_id) SELECT owner_id,id FROM sessions WHERE id=?1",
+            [session],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO work_config_proposals(owner_id,hat_id,session_id,id,project,kind,config,request_key,request_hash,turn_id) SELECT owner_id,hat_id,id,'draft-'||id,'delete-test','runner',json_object('cwd','/private'),'request','digest','turn-'||id FROM sessions WHERE id=?1",[session]).unwrap();
+        conn.execute("INSERT INTO work_session_grants(owner_id,hat_id,project,session_id) SELECT owner_id,hat_id,'delete-test',id FROM sessions WHERE id=?1",[session]).unwrap();
+        conn.execute("INSERT INTO work_agent_receipts(owner_id,session_id,request_key,request,response) SELECT owner_id,id,'req','private session request','private response' FROM sessions WHERE id=?1",[session]).unwrap();
+        conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget,checkpoint,effect_pending) SELECT owner_id,?2,1,id,host_id,agent,cwd,'running',1,'private checkpoint',1 FROM sessions WHERE id=?1",rusqlite::params![session,ticket.id]).unwrap();
+        tickets.push((hat, ticket.id));
+    }
     store.close_now("s1").unwrap();
     let s1_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s1");
     let s2_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s2");
     let before = rows_of(&conn, "s1", &events, &turns, &hashes, &s1_uploads);
     let walked: Vec<&str> = before.iter().map(|(t, _)| t.as_str()).collect();
     for table in [
+        "work_agent_receipts",
+        "work_config_proposals",
+        "work_config_session_grants",
+        "work_session_grants",
+        "work_attempts",
         "acp_view_entities",
         "acp_view_refs",
         "answer_queue",
@@ -3298,6 +3326,24 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
 
     let event = delete(&store, "s1");
     assert_eq!((event.kind.as_str(), &event.body), ("session_deleted", &json!({})));
+    let (hat, deleted_ticket) = &tickets[0];
+    let held = store.get_ticket(hat, deleted_ticket).unwrap();
+    assert_eq!(held.status, "blocked");
+    assert_eq!(held.title, "Keep the independently owned report");
+    assert!(
+        held.history
+            .iter()
+            .any(|entry| entry.summary == "Assignment session deleted")
+    );
+    assert!(held.history.iter().all(|entry| entry.actor != "session:s1"));
+    let preserved:bool=conn.query_row("SELECT session_id IS NULL AND phase='stopped' AND checkpoint='' AND agent='' AND cwd='' AND host_id='' AND effect_pending=1 FROM work_attempts WHERE ticket_id=?1",[deleted_ticket],|r|r.get(0)).unwrap();
+    assert!(
+        preserved,
+        "retain effect uncertainty without a session reference or private checkpoint"
+    );
+    let other = store.get_ticket(&tickets[1].0, &tickets[1].1).unwrap();
+    assert_eq!(other.status, "working");
+    assert!(other.history.iter().any(|entry| entry.actor == "session:s2"));
     let after = rows_of(&conn, "s1", &events, &turns, &hashes, &s1_uploads);
     for (table, n) in &after {
         let left = match table.as_str() {
@@ -4093,4 +4139,89 @@ fn refused_resume_does_not_change_the_saved_protocol() {
         ResumeRequest::HatMismatch(_)
     ));
     assert_eq!(store.find_session("s1").unwrap().unwrap().config.protocol, P::V1);
+}
+
+#[test]
+fn archive_intent_waits_for_close_and_is_consumed_once() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    store.record_close_request_with_archive("s1", true).unwrap();
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "active");
+    let events = store.ingest("s1", 2, &SessionBody::SessionClosed).unwrap();
+    assert!(events.iter().any(|e| e.kind == "session_archived"));
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+    assert!(store.archive_workspace_session("s1").unwrap().is_none());
+    assert!(store.close_now("s1").unwrap().is_empty());
+}
+
+#[test]
+fn archive_intent_is_consumed_by_unattached_close() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    store.record_close_request_with_archive("s1", true).unwrap();
+    assert!(
+        store
+            .close_now("s1")
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "session_archived")
+    );
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+    assert!(
+        matches!(store.request_resume("s1", "hat-1").unwrap(), hennery_sessions::store::ResumeRequest::Busy(lifecycle) if lifecycle == "archived")
+    );
+}
+
+#[test]
+fn archive_intent_survives_reopen_and_reconciliation() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("archive.sqlite");
+    {
+        let store = Store::open(&path).unwrap();
+        started(&store);
+        store.record_close_request_with_archive("s1", true).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let result = store.reconcile_host("h1", &[]).unwrap();
+    assert!(result.events.iter().any(|e| e.kind == "session_archived"));
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+}
+
+#[test]
+fn ordinary_close_stays_resumable_without_archive_intent() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    store.close_now("s1").unwrap();
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "closed");
+    assert!(
+        !store
+            .events("s1", 0, 100)
+            .unwrap()
+            .iter()
+            .any(|e| e.kind == "session_archived")
+    );
+    assert!(matches!(
+        store.request_resume("s1", "hat-1").unwrap(),
+        hennery_sessions::store::ResumeRequest::Starting { .. }
+    ));
+}
+
+#[test]
+fn archived_sessions_do_not_emit_another_archive_fact_on_late_close() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    assert!(store.archive_workspace_session("s1").unwrap().is_none());
+    store.close_now("s1").unwrap();
+    assert!(store.archive_workspace_session("s1").unwrap().is_some());
+    assert!(store.ingest("s1", 2, &SessionBody::SessionClosed).unwrap().is_empty());
+    assert_eq!(store.find_session("s1").unwrap().unwrap().lifecycle, "archived");
+    assert_eq!(
+        store
+            .events("s1", 0, 100)
+            .unwrap()
+            .iter()
+            .filter(|e| e.kind == "session_archived")
+            .count(),
+        1
+    );
 }

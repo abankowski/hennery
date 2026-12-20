@@ -772,7 +772,7 @@ describe('the list stream, as the list shows it', () => {
     await waitFor(() => expect(names(region)).toEqual(['a', 'Renamed']))
   })
 
-  it('keeps order, DOM identity and untouched row renders stable through streaming activity', async () => {
+  it('prioritizes running families while keeping DOM identity and untouched row renders stable', async () => {
     const parent = summary('parent', { title: 'Coordinator', created_at: '2026-10-01T09:00:00Z', family: { revision: 1, children: [{ session_id: 'child', agent: 'claude' }, { session_id: 'child', agent: 'claude' }, { session_id: 'closed', agent: 'claude' }], child_counts: { total: 2, active: 1, waiting: 0 }, attention: 0 } })
     const child = summary('child', { title: 'Worker', created_at: '2026-10-01T11:00:00Z', family: { revision: 1, parent: { session_id: 'parent', agent: 'claude' }, children: [], child_counts: { total: 0, active: 0, waiting: 0 }, attention: 0 } })
     const quiet = summary('quiet', { title: 'Untouched', created_at: '2026-10-01T10:00:00Z' })
@@ -788,8 +788,9 @@ describe('the list stream, as the list shows it', () => {
         const activity = n % 2 ? 'running' : 'idle'
         act(() => s.streams[0].event('session_upsert', { ...child, activity, last_event_at: new Date(Date.UTC(2026, 9, 2, 11, 0, n)).toISOString() }, `e1:${n + 2}`))
         await waitFor(() => expect(within(before[2].closest('tr')!).getByRole('img', { name: activity === 'running' ? 'Running' : 'Idle' })).toBeInTheDocument())
-        expect(names(region)).toEqual(['Untouched', 'Coordinator', 'Worker'])
-        links().forEach((link, index) => expect(link).toBe(before[index]))
+        expect(names(region)).toEqual(activity === 'running' ? ['Coordinator', 'Worker', 'Untouched'] : ['Untouched', 'Coordinator', 'Worker'])
+        const expectedLinks = activity === 'running' ? [before[1], before[2], before[0]] : before
+        links().forEach((link, index) => expect(link).toBe(expectedLinks[index]))
       }
       expect(renders.mock.calls.filter(([s]) => 'session_id' in s && s.session_id === 'quiet')).toHaveLength(0)
       expect(within(region).getByText('↳ 1 child')).toBeInTheDocument()
@@ -1065,8 +1066,8 @@ it('shows running and waiting group summaries, repository labels and one visual 
   const region = await list()
   await waitFor(() => expect(names(region)).toHaveLength(2))
   expect(region.querySelector('.grp-count')).toHaveTextContent('1 need you · 1 running · 2 total')
-  expect([...region.querySelectorAll('.project-name')].map(el => el.textContent)).toEqual(['sub2', 'sub1'])
-  expect([...region.querySelectorAll('.project-summary')].map(el => el.textContent)).toEqual(['1 session', '1 running · 1 session'])
+  expect([...region.querySelectorAll('.project-name')].map(el => el.textContent)).toEqual(['sub1', 'sub2'])
+  expect([...region.querySelectorAll('.project-summary')].map(el => el.textContent)).toEqual(['1 running · 1 session', '1 session'])
   expect(region.querySelectorAll('.session-columns')).toHaveLength(1)
 })
 

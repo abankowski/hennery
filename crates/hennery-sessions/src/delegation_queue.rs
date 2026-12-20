@@ -14,6 +14,8 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 pub const MAX_QUEUE: i64 = 32;
 pub const MAX_QUEUE_BYTES: i64 = 1024 * 1024;
+/// Decoded attachments have a separate budget: four maximum-size prompts.
+pub const MAX_QUEUE_ATTACHMENT_BYTES: i64 = 4 * crate::content::MAX_IMAGES_TOTAL as i64;
 
 /// Validated launch values retained together through atomic allocation.
 pub struct DelegatedLaunch<'a> {
@@ -236,13 +238,7 @@ impl Store {
         } = input;
         ensure!(text.len() <= 65536, "invalid_arguments");
         let text = hennery_kernel::redact::text(text).unwrap_or_else(|| text.to_owned());
-        let (count,bytes):(i64,i64)=tx.query_row("SELECT COUNT(*), COALESCE(SUM(length(CAST(payload AS BLOB)) + image_bytes),0)
-            FROM session_dispatch_queue WHERE owner_id = ?1 AND target_id = ?2 AND state IN ('queued','waiting_config','awaiting_reconciliation','steering','uncertain')",
-            params![self.owner_id(),child],|r|Ok((r.get(0)?,r.get(1)?)))?;
-        ensure!(
-            count < MAX_QUEUE && bytes + text.len() as i64 <= MAX_QUEUE_BYTES,
-            "queue_full"
-        );
+        crate::prompt_queue::bounds(tx, self.owner_id(), child, "", text.len() as i64, 0)?;
         let operation = operation.map(str::to_owned).unwrap_or_else(uuid);
         tx.execute(
             "INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state)

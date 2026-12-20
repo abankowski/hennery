@@ -1,0 +1,59 @@
+# Running work across sessions
+
+Open **Work** in a hat to see its tickets. Enter a task name, ticket key, PR number or plain instructions in **Quick request** and choose **Add to Work**. Work saves the full request and opens the ticket. An enabled project runner can pick it up, look up its source and work to verified delivery. By default, submitting a PR through Quick request authorizes addressing review feedback, fixing CI and merging once required approvals and checks are current and conversations are resolved. Include narrower instructions such as “review only” when you want a different finish. Repository protections apply. With execution disabled the ticket stays queued. Use **New ticket** for a description, acceptance criteria, steps, labels or a milestone. A step is a checklist entry. A child has its own ticket, attempts, criteria and history. Use a dependency when one ticket needs a separate ticket's result.
+
+## Enable execution for a project
+
+In a session in the hat, describe the runner, discovery rules or ticket categories you want to configure. The session needs the native Work MCP server. The session’s MCP delivery report shows what the host supplied at its last start or resume. The session can inspect current settings and propose changes. For example, ask it to use the current host and directory, watch several repositories through the host GitHub CLI, or change the default finish and permitted actions for Quick request. Each new Quick request shows the current project authority and saves it on the ticket. Existing tickets retain the instructions under which they started. The conversation shows the hat, project and proposed values. Choose **Apply Work settings** there to authorize the change, or **Dismiss proposal**. Changes proposed together for the same project can be applied in a single confirmation. Applying uses your operator account and can ask you to authenticate again.
+
+In **Project rules**, choose the project and configure its runner. Select the paired host, agent and working directory that belong to this hat. Set the number of sessions that may run concurrently, enable the runner and save. Changing runner authority requires fresh operator authentication. The collector stores the configuration. It can dispatch work while your browser is closed.
+
+When you approve an enabled runner proposed by this conversation, the session can immediately capture tickets if its host, agent and working directory match. Other sessions receive ticket tools when they start or resume in the configured runner directory. The Work board also accepts tickets through **Quick request**. Ask it to capture an instruction as a ticket, optionally including the source URL in your message. The tool returns the ticket ID. Hennery retains the original request when it imports source details. A session executing a ticket can enrich it from the request, save checkpoints, check off steps and create children. Put the result you expect in the request, including whether the worker may change a remote system. The worker's runtime credentials determine which external operations it can perform.
+
+## Follow an assignment
+
+The ticket links to its attempts. If a session ends before reporting completion, the collector reconciles the recorded session state with the assignment. A successor reads the ticket and its checkpoints. If the worker has recorded the start of an external action whose outcome is unknown, the ticket asks for verification before retry. Use **Needs you** to answer questions. If a ticket asks again and the displayed previous answer still applies, choose **Resume with previous answer**. Hennery records which answer you reused and queues the ticket again. Pausing the ticket or disabling a project runner suspends new execution. Keep the collector and a compatible host available for automatic progress.
+
+A waiting ticket records its condition and next check. A source change can wake it earlier. Ticket completion requires a result and evidence for the acceptance criteria. Open the result history to inspect the delivered text, an immutable session artifact revision or an external link. For an external result, record when its availability was confirmed. Later checks can mark a result unavailable, lost or expired. You can reopen a ticket for a correction and see the original delivery in its history.
+
+## Steer or remove a ticket
+
+Use **Instructions for the next round** on an open ticket to direct the worker without pausing it. **Add to next round** appends to the current instructions; **Replace instructions** supersedes all earlier ones. The next session receives them with the ticket and follows them over earlier next steps and checkpoints. A session that is already working picks them up at its next report. For a waiting or paused ticket, select **Start the next round now** to queue it immediately. The ticket history keeps every instruction.
+
+**Delete ticket** removes a ticket with its history, checkpoints and instructions. It is refused while a session is working on the ticket, or while child tickets or dependencies refer to it. A Work rule does not recreate a ticket for a source object whose ticket was deleted. Linking that object to a ticket again resumes tracking.
+
+## Deliver and recover a result
+
+Put the deliverable text itself on the ticket, or supply the complete download URL for a published Hennery artifact revision. The collector verifies that the revision and its bytes are accessible in the ticket's hat. The file remains tied to its publishing session. For a linked GitHub result the collector can retain a recent authenticated observation of the exact object. To require an operator's browser check even for GitHub, select **Require me to verify access to external results** on the ticket. Other external URLs always require an operator access check. The card tracks each linked output separately. The operator can also record a known expiry.
+
+Use **Check availability** on the ticket to inspect the recorded result again. For an external URL the card shows the last reported access check. **Update result** records a new check or a recovered deliverable on the completed ticket. Each record keeps its own criteria and evidence. Recovery leaves the ticket closed and starts no external action. **Reopen** resumes work when a criterion still needs attention.
+
+## Observe existing work
+
+Use **Take over existing work** for a single source. You can attach several distinct source objects to one ticket. To discover work automatically, add a project rule. Specify the source, optional author, finish condition, granted authority and whether to include existing items. Preview the matches before enabling the rule. The coverage indicator and last successful check show when Hennery could observe the source.
+
+For GitHub enter up to 32 repositories in **Repositories**, one `owner/repo` per line. A rule applies the same author filter, finish condition and permitted actions to every listed repository. Choose **GitHub CLI on a host** and select a paired **Observer host** whose default hat matches this project. The host needs `gh` signed in with read access to the repositories, reviews and checks. Its credential stays on the host. An offline host or missing access appears in the rule’s coverage status. You can also choose **Collector read token**. Existing token-based rules keep using their saved credentials until you change the access method. Hennery periodically queries open ready-for-review pull requests and continues following previously observed ones through closure. The observer also checks recent closures to recover work that opened and closed between scans. State, changes to review threads, the head commit and checks feed the ticket. An authority such as “address feedback and repair failing CI” or “merge when the required approvals and checks are current” tells the worker which actions the operator authorized. The observer uses the selected access method for reads. The worker needs its own runtime access to perform authorized changes.
+
+For other systems, a rule can read an HTTPS JSON feed. Use an endpoint reachable from the collector through its public egress policy. A rule credential, if supplied, is sent to that endpoint as a bearer token. Supply a stable HTTPS object URL per item and a revision that changes for every relevant change. The following example describes a document undergoing review.
+
+```json
+{
+  "complete": true,
+  "items": [{
+    "url": "https://example.org/documents/42",
+    "title": "Publish the revised handbook",
+    "description": "Address editorial feedback and obtain approval.",
+    "author": "editor",
+    "created_at": 1797379200,
+    "criteria": ["Approval is recorded"],
+    "revision": "review-7",
+    "observation": "Two editorial comments await a response."
+  }]
+}
+```
+
+Use Unix seconds for creation time. Include a final revision for a completed object so its ticket can observe the outcome. Set `complete` to false if observations are missing. An `external_owner` string identifies another active steward. When the source releases that steward, use the ticket's handoff control to confirm which ticket should take over. A ticket that links an object owned by another active ticket only observes it until a handoff; an object owned by a done or cancelled ticket passes to the linking ticket automatically, and tickets waiting for such a finished owner resume. Disabling discovery preserves observation of already accepted work. Feeds accept up to 2,000 items within a 2 MiB response. Failed reads leave the previous confirmed observation available and the rule reports a coverage problem.
+
+The runner directory is a shared starting directory. For code changes the worker is instructed to use an isolated checkout and record its branch and path. Set concurrency to one for tools that require exclusive access to a shared resource.
+
+The collector reconciles execution every five seconds. Source checks are normally scheduled two minutes apart. Concurrent scans, provider rate limits and outages can extend this interval. Use the timestamps and coverage shown on the rule to determine what Hennery has actually observed.

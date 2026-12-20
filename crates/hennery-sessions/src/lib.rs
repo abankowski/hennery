@@ -72,10 +72,14 @@ mod standalone;
 pub mod startup;
 pub mod store;
 pub mod sweep;
+pub mod tickets;
 pub mod tool_args;
 pub mod unseen;
 pub mod view;
 pub mod work;
+mod work_notices;
+pub mod work_rules;
+pub mod work_runner;
 pub mod workspaces;
 pub mod ws;
 mod ws_transport;
@@ -91,6 +95,8 @@ use tokio_util::sync::CancellationToken;
 
 #[derive(Clone)]
 pub struct AppState {
+    pub(crate) delegation_started: Arc<std::sync::atomic::AtomicBool>,
+    pub work_observer: Option<Arc<hennery_gateway::runtime::Runtime>>,
     pub(crate) external_admission: Arc<hennery_kernel::server::Admission>,
     pub(crate) external_oauth: Arc<external_oauth::Runtime>,
     pub(crate) external_commands: Arc<external_control::Runtime>,
@@ -136,6 +142,8 @@ impl AppState {
         let hub = Arc::new(hub::Hub::new());
         store.set_idle_hub(&hub);
         Self {
+            delegation_started: Arc::default(),
+            work_observer: None,
             external_admission: Arc::new(hennery_kernel::server::Admission::new(16, 4)),
             external_oauth: Arc::new(external_oauth::Runtime::new()),
             external_commands: Arc::default(),
@@ -203,6 +211,7 @@ pub async fn serve_on(listeners: Vec<tokio::net::TcpListener>, state: AppState) 
     external_control::after_startup(&state);
     offline::after_startup(&state);
     sweep::after_startup(&state);
+    work_runner::start(&state);
     serve_all(listeners, router(state.clone()), state.shutdown.clone()).await
 }
 
@@ -230,6 +239,8 @@ pub fn router(state: AppState) -> Router {
         .merge(builtin::policy_router(state.clone()))
         .merge(hosts::router(state.clone()))
         .merge(hats::router(state.clone()))
+        .merge(tickets::router(state.clone()))
+        .merge(work_rules::router(state.clone()))
         .merge(session_defaults_api::router(state.clone()))
         .merge(skills_api::router(state.clone()))
         .merge(hook_sets_api::router(state.clone()))
@@ -237,6 +248,7 @@ pub fn router(state: AppState) -> Router {
         .merge(projects::router(state.clone()))
         .merge(files::router(state.clone()))
         .merge(push::router(state.clone()))
+        .merge(work_runner::router(state.clone()))
         .merge(view::router(state.clone()))
         .merge(plugin_api::router(state.clone()))
         .merge(hennery_kernel::auth_api::router(state.operator.clone()))

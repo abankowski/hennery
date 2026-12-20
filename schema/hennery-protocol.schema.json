@@ -130,6 +130,23 @@
       ],
       "type": "object"
     },
+    "ArchiveArgs": {
+      "additionalProperties": false,
+      "description": "Archive a closed direct child, retaining history and preventing resume.",
+      "properties": {
+        "child_id": {
+          "type": "string"
+        },
+        "operation_key": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "operation_key",
+        "child_id"
+      ],
+      "type": "object"
+    },
     "ArtifactListArgs": {
       "additionalProperties": false,
       "properties": {
@@ -472,7 +489,8 @@
       "oneOf": [
         {
           "enum": [
-            "workspaces"
+            "workspaces",
+            "work_github_read"
           ],
           "type": "string"
         },
@@ -804,8 +822,11 @@
     },
     "CloseArgs": {
       "additionalProperties": false,
-      "description": "Close one direct child. Does not delete sessions or clean files.",
+      "description": "Close one direct child. Archiving retains history, prevents resume and may clean up a managed workspace.",
       "properties": {
+        "archive": {
+          "type": "boolean"
+        },
         "child_id": {
           "type": "string"
         },
@@ -1582,6 +1603,29 @@
             "type",
             "request_id",
             "session_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Request a fixed GitHub read with host-local authentication.",
+          "properties": {
+            "read": {
+              "$ref": "#/$defs/WorkGithubRead"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "work_github_read",
+              "type": "string"
+            },
+            "variables": true
+          },
+          "required": [
+            "type",
+            "request_id",
+            "read",
+            "variables"
           ],
           "type": "object"
         },
@@ -3360,6 +3404,25 @@
           "type": "object"
         },
         {
+          "description": "Read-only GitHub observation from this paired host.",
+          "properties": {
+            "request_id": {
+              "type": "string"
+            },
+            "result": true,
+            "type": {
+              "const": "work_github_result",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The answer to `browse_directory` (ACP core §3.3, §7): the\nsubdirectories of `path`. A probe reply, like `projects`.",
           "properties": {
             "entries": {
@@ -3861,6 +3924,28 @@
           },
           "required": [
             "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "generation": {
+              "format": "int64",
+              "type": "integer"
+            },
+            "kind": {
+              "const": "work",
+              "type": "string"
+            },
+            "ticket_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind",
+            "ticket_id",
+            "generation"
           ],
           "type": "object"
         },
@@ -8793,6 +8878,117 @@
         "public_key"
       ],
       "type": "object"
+    },
+    "WorkGithubRead": {
+      "oneOf": [
+        {
+          "properties": {
+            "inventory": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "open",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "inventory": {
+              "default": false,
+              "type": "boolean"
+            },
+            "kind": {
+              "const": "closed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "pull",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "threads",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "tracked",
+              "type": "string"
+            },
+            "numbers": {
+              "items": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "type": "array"
+            }
+          },
+          "required": [
+            "kind",
+            "numbers"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "kind": {
+              "const": "issue",
+              "type": "string"
+            },
+            "number": {
+              "format": "uint64",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "kind",
+            "number"
+          ],
+          "type": "object"
+        }
+      ]
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

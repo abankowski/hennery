@@ -40,7 +40,7 @@ export function operationWords(state: string): string {
   return labels.get(state) ?? 'Operation status unavailable'
 }
 export function operationName(tool: string): string {
-  return new Map([['session_spawn', 'Start child'], ['session_send', 'Message'], ['session_close', 'Close'], ['session_answer', 'Answer'], ['operator_prompt', 'Your message']]).get(tool) ?? 'Session operation'
+  return new Map([['session_spawn', 'Start child'], ['session_send', 'Message'], ['session_close', 'Close'], ['session_archive', 'Archive'], ['session_answer', 'Answer'], ['operator_prompt', 'Your message']]).get(tool) ?? 'Session operation'
 }
 
 export default function FamilyPanel({ id, summary, hosts, resync, onPage }: Props) {

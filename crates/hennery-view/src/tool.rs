@@ -75,7 +75,7 @@ pub fn output(update: &Value) -> Option<String> {
 }
 
 /// One block of a tool call's `content`, and whether a cap cut it.
-fn content_block(block: &Value) -> (ToolContent, bool) {
+pub(crate) fn content_block(block: &Value) -> (ToolContent, bool) {
     let other = || {
         let (raw, cut_off) = json_text(block, RAW_MAX_BYTES);
         (ToolContent::Other { raw }, cut_off)
@@ -287,23 +287,27 @@ pub fn weight(call: &ToolCall) -> usize {
         + opt(&call.output)
         + opt(&call.fabricated)
         + call.locations.iter().map(|l| l.path.len() + 16).sum::<usize>()
-        + call
-            .content
-            .iter()
-            .map(|block| {
-                16 + match block {
-                    ToolContent::Text { text } => text.len(),
-                    ToolContent::Diff {
-                        path,
-                        old_text,
-                        new_text,
-                    } => path.len() + opt(old_text) + new_text.len(),
-                    ToolContent::Image { mime_type, data } => mime_type.len() + opt(data),
-                    ToolContent::Terminal { terminal_id } => terminal_id.len(),
-                    ToolContent::Other { raw } => raw.len(),
-                }
-            })
-            .sum::<usize>()
+        + content_weight(&call.content)
+}
+
+pub(crate) fn content_weight(content: &[ToolContent]) -> usize {
+    let opt = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+    content
+        .iter()
+        .map(|block| {
+            16 + match block {
+                ToolContent::Text { text } => text.len(),
+                ToolContent::Diff {
+                    path,
+                    old_text,
+                    new_text,
+                } => path.len() + opt(old_text) + new_text.len(),
+                ToolContent::Image { mime_type, data } => mime_type.len() + opt(data),
+                ToolContent::Terminal { terminal_id } => terminal_id.len(),
+                ToolContent::Other { raw } => raw.len(),
+            }
+        })
+        .sum()
 }
 
 #[cfg(test)]

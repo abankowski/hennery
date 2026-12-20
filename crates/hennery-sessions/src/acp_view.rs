@@ -18,6 +18,8 @@ fn identity(event: &EventDto) -> Option<(String, String)> {
         "tool_call" | "tool_call_update" | "tool_call_content_chunk" => ("tool", "toolCallId"),
         "agent_message" | "agent_message_chunk" => ("message", "messageId"),
         "agent_thought" | "agent_thought_chunk" => ("thought", "messageId"),
+        "subagent_update" => ("subagent", "sessionId"),
+        "session_message" | "session_message_chunk" => ("session_message", "messageId"),
         _ => return None,
     };
     let wire_id = update[field].as_str().filter(|v| !v.is_empty() && v.len() <= 256)?;
@@ -192,6 +194,74 @@ mod tests {
         let terminal = serde_json::to_value(terminal).unwrap();
         assert_eq!(terminal["command"], "sleep 8");
         assert_eq!(terminal["exit_code"], 0);
+    }
+
+    #[test]
+    fn native_entities_seed_sparse_patches_across_turns_without_rewriting_raw_events() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "codex", "/tmp", "hat", None).unwrap();
+        store
+            .ingest(
+                "s",
+                1,
+                &SessionBody::SessionStarted {
+                    request_id: "r".into(),
+                    agent_session_id: "lineage".into(),
+                    indexed: Indexed {
+                        acp_protocol: Some(2),
+                        ..Default::default()
+                    },
+                    agent_home: None,
+                },
+            )
+            .unwrap();
+        update(
+            &store,
+            2,
+            json!({"sessionUpdate":"subagent_update","sessionId":"child","title":"Scout","state":{"state":"running"}}),
+        );
+        update(
+            &store,
+            3,
+            json!({"sessionUpdate":"session_message_chunk","messageId":"m","content":{"type":"text","text":"evidence"}}),
+        );
+        assert!(store.open_turn("s", "later", &[]).unwrap());
+        store
+            .ingest(
+                "s",
+                4,
+                &SessionBody::TurnStarted {
+                    request_id: "p".into(),
+                    turn_id: "later".into(),
+                },
+            )
+            .unwrap();
+        let child = update(
+            &store,
+            5,
+            json!({"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"idle","stopReason":"end_turn","background":[]}}),
+        );
+        let message = update(
+            &store,
+            6,
+            json!({"sessionUpdate":"session_message","messageId":"m","senderSessionId":"child","recipientSessionId":"parent"}),
+        );
+        for (events, field, expected) in [(child, "title", "Scout"), (message, "sender_session_id", "child")] {
+            let event = events.iter().find(|e| e.kind == "acp_update").unwrap();
+            assert!(event.body.get("_view_seed").is_some());
+            let mut fold = Fold::new();
+            fold.apply(event, &|_: &str| false);
+            let item = serde_json::to_value(fold.entity_state(event).unwrap().0).unwrap();
+            assert_eq!(item[field], expected);
+            if item["kind"] == "session_message" {
+                assert_eq!(item["content"][0]["text"], "evidence");
+            }
+        }
+        let raw: String = store
+            .conn()
+            .query_row("SELECT body FROM events WHERE host_seq=6", [], |r| r.get(0))
+            .unwrap();
+        assert!(!raw.contains("_view_seed"));
     }
 
     #[test]
