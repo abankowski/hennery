@@ -1966,22 +1966,42 @@ async fn mcp_config_switch_preserves_protocol_for_explicit_and_prompt_resume() {
     let h = Harness::new(FakeScript {
         config_options: hennery_testkit::sample_config_options(),
         ..Default::default()
-    }).await;
+    })
+    .await;
     let created = h.create("protocol-session").await;
     let session = created["session_id"].as_str().unwrap();
     // Synthetic saved v2/v1 preference; the fixture adapter itself speaks v1.
     let mut config = h.state.store.find_session(session).unwrap().unwrap().config;
     config.protocol = AcpProtocolPreference::V2V1;
     h.state.store.expect_initial_configuration(session, &config).unwrap();
-    let change = h.rpc("session_config", json!({"request_key":"switch-model","session_id":session,"config_id":"model","value":"large"})).await;
+    let change = h
+        .rpc(
+            "session_config",
+            json!({"request_key":"switch-model","session_id":session,"config_id":"model","value":"large"}),
+        )
+        .await;
     h.done(change["operation_id"].as_str().unwrap()).await;
-    assert_eq!(h.state.store.find_session(session).unwrap().unwrap().config.protocol, AcpProtocolPreference::V2V1);
+    assert_eq!(
+        h.state.store.find_session(session).unwrap().unwrap().config.protocol,
+        AcpProtocolPreference::V2V1
+    );
     h.action("session_park", "park-explicit", session).await;
     h.action("session_resume", "resume-explicit", session).await;
-    assert_eq!(h.state.store.find_session(session).unwrap().unwrap().config.protocol, AcpProtocolPreference::V2V1);
+    assert_eq!(
+        h.state.store.find_session(session).unwrap().unwrap().config.protocol,
+        AcpProtocolPreference::V2V1
+    );
     h.action("session_park", "park-prompt", session).await;
-    let prompt = h.rpc("session_prompt", json!({"request_key":"resume-prompt","session_id":session,"text":"Continue"})).await;
+    let prompt = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"resume-prompt","session_id":session,"text":"Continue"}),
+        )
+        .await;
     h.done(prompt["operation_id"].as_str().unwrap()).await;
-    assert_eq!(h.state.store.find_session(session).unwrap().unwrap().config.protocol, AcpProtocolPreference::V2V1);
+    assert_eq!(
+        h.state.store.find_session(session).unwrap().unwrap().config.protocol,
+        AcpProtocolPreference::V2V1
+    );
     h.finish().await;
 }
