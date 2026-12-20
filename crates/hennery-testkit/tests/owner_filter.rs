@@ -36,6 +36,11 @@ use std::sync::{Arc, Mutex};
 /// The audited sources, and the fewest statements each holds.
 const SOURCES: &[(&str, &str, usize)] = &[
     (
+        "hennery-sessions/src/agent_notifications.rs",
+        include_str!("../../hennery-sessions/src/agent_notifications.rs"),
+        1,
+    ),
+    (
         "hennery-sessions/src/work_runner/config_batch.rs",
         include_str!("../../hennery-sessions/src/work_runner/config_batch.rs"),
         1,

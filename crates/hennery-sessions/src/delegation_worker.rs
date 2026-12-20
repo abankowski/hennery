@@ -18,7 +18,9 @@ struct Reconciliation {
 pub(crate) fn install_push_guard(state: &AppState) {
     let store = state.store.clone();
     state.push.set_guard(std::sync::Arc::new(move |notice| {
-        store.work_push_current(notice).unwrap_or(false) && store.delegation_push_current(notice).unwrap_or(false)
+        store.work_push_current(notice).unwrap_or(false)
+            && store.delegation_push_current(notice).unwrap_or(false)
+            && store.agent_notification_current(notice).unwrap_or(false)
     }));
 }
 

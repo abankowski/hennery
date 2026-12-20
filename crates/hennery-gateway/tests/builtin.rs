@@ -52,7 +52,10 @@ fn bearer(servers: &[McpServer]) -> String {
 #[test]
 fn opt_in_delivers_builtin_without_mounts_only_in_collector_mode() {
     let w = world();
-    assert!(deliver(&w, true, McpSessionDeliveryMode::Isolated).is_empty());
+    let initial = deliver(&w, true, McpSessionDeliveryMode::Isolated);
+    assert!(
+        matches!(&initial[..], [McpServer::Http { name, url, .. }] if name == "hennery_notifications" && url.ends_with("/mcp/builtin/notifications"))
+    );
     let setting = w.store.set_session_tools(&w.hat(), true).unwrap().unwrap();
     assert_eq!(setting.revision, 1);
     assert!(deliver(&w, false, McpSessionDeliveryMode::Isolated).is_empty());
@@ -83,7 +86,7 @@ fn delivered_revision_never_upgrades_external_tokens_or_revives_old_grants() {
     assert!(w.store.delegation_granted(&identity).unwrap().is_none());
     let servers = deliver(&w, true, McpSessionDeliveryMode::Isolated);
     let token = bearer(&servers);
-    assert_eq!(servers.len(), 2);
+    assert_eq!(servers.len(), 3);
     let McpServer::Http { headers, .. } = &servers[1] else {
         panic!()
     };

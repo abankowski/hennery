@@ -263,7 +263,7 @@ impl SessionMcp for GatewayMcp {
                 params![owner, session.session_id, session.host_id, session.hat_id],
             )? == 1
         };
-        if slugs.is_empty() && builtin.is_none() && !files && peers.is_none() && !work && !config {
+        if slugs.is_empty() && builtin.is_none() && !files && peers.is_none() && !work && !config && !self.builtin {
             // No connection to reach: no token at all.
             tokens::revoke_in(tx, owner, session.session_id, now)?;
         } else {
@@ -282,6 +282,13 @@ impl SessionMcp for GatewayMcp {
             )?;
             if let Some(builtin) = builtin {
                 servers.push(builtin.server(public.origin(), token.expose()));
+            }
+            if self.builtin {
+                servers.push(McpServer::Http {
+                    name: "hennery_notifications".into(),
+                    url: format!("{}/mcp/builtin/notifications", public.origin()),
+                    headers: vec![NameValue::new("Authorization", format!("Bearer {}", token.expose()))],
+                });
             }
             if let Some(peers) = peers {
                 tx.execute("UPDATE gw_session_tokens SET delivered_peer_revision=?3 WHERE owner_id = ?1 AND session_id=?2 AND token_hash=?4",

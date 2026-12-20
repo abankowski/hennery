@@ -6229,6 +6229,11 @@
     "PushPolicyItem": {
       "description": "One hat's push policy: an entry of `GET /api/push/policies`, one per hat,\noldest hat first, and the answer to `PUT /api/push/policies/{hat_id}`.",
       "properties": {
+        "agent_notifications": {
+          "default": false,
+          "description": "Allow agents in this hat to request push notifications. Default off.",
+          "type": "boolean"
+        },
         "details": {
           "type": "boolean"
         },
@@ -6253,6 +6258,11 @@
     "PushPolicyRequest": {
       "description": "A hat's push policy (kernel spec §6): the body of\n`PUT /api/push/policies/{hat_id}`.",
       "properties": {
+        "agent_notifications": {
+          "default": false,
+          "description": "Allow agents in this hat to request push notifications. Default off.",
+          "type": "boolean"
+        },
         "details": {
           "description": "Include the agent's question title.",
           "type": "boolean"
