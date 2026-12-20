@@ -36,6 +36,26 @@ use std::sync::{Arc, Mutex};
 /// The audited sources, and the fewest statements each holds.
 const SOURCES: &[(&str, &str, usize)] = &[
     (
+        "hennery-sessions/src/external_events.rs",
+        include_str!("../../hennery-sessions/src/external_events.rs"),
+        15,
+    ),
+    (
+        "hennery-sessions/src/external_events_diagnostics.rs",
+        include_str!("../../hennery-sessions/src/external_events_diagnostics.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/external_events_http.rs",
+        include_str!("../../hennery-sessions/src/external_events_http.rs"),
+        2,
+    ),
+    (
+        "hennery-sessions/src/external_events_webhook.rs",
+        include_str!("../../hennery-sessions/src/external_events_webhook.rs"),
+        23,
+    ),
+    (
         "hennery-sessions/src/work_runner/config_batch.rs",
         include_str!("../../hennery-sessions/src/work_runner/config_batch.rs"),
         1,
@@ -1047,6 +1067,17 @@ fn workspace_membership_trigger_problems(conn: &mut rusqlite::Connection, name: 
     // The textual audit requires spaces around a parameter comparison.
     body = body.replace("=?", " = ?");
     problems(conn, &body)
+}
+
+#[test]
+fn events_query_inventory_covers_every_production_statement() {
+    for (path, source, count) in SOURCES.iter().take(4) {
+        assert_eq!(
+            statements(source).len(),
+            *count,
+            "{path}: update the audited statement inventory deliberately"
+        );
+    }
 }
 
 #[test]

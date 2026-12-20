@@ -1175,11 +1175,8 @@ impl GatewayStore {
         }
         // Collector modules may share this master key. The gateway also opens
         // standalone databases, so their optional tables are not migrations here.
-        let events: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_event_subscriptions')",
-            [],
-            |r| r.get(0),
-        )?;
+        // Schema metadata is global; tenant rows below remain owner-filtered.
+        let events = conn.table_exists(None, "external_event_subscriptions")?;
         if !events {
             return Ok(false);
         }
@@ -1222,11 +1219,8 @@ impl GatewayStore {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
             )
             .optional()?;
-        let events: bool = conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='external_event_subscriptions')",
-            [],
-            |r| r.get(0),
-        )?;
+        // Schema metadata is global; tenant rows below remain owner-filtered.
+        let events = conn.table_exists(None, "external_event_subscriptions")?;
         if events {
             let mut statement = conn.prepare("SELECT id,key_version,destination,secret FROM external_event_subscriptions WHERE owner_id=?1 AND (destination IS NOT NULL OR secret IS NOT NULL)")?;
             for row in statement.query_map([&self.owner], |r| {

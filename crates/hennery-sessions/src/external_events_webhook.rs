@@ -11,12 +11,15 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::sync::Arc;
 
+#[cfg(test)]
+type TestTransport = Arc<dyn Fn(&reqwest::Request) -> Result<Vec<u8>> + Send + Sync>;
+
 pub struct Runtime {
     key: Arc<MasterKey>,
     egress: Egress,
     started: std::sync::atomic::AtomicBool,
     #[cfg(test)]
-    transport: std::sync::Mutex<Option<Arc<dyn Fn(&reqwest::Request) -> Result<Vec<u8>> + Send + Sync>>>,
+    transport: std::sync::Mutex<Option<TestTransport>>,
     verification: std::sync::Mutex<std::collections::HashMap<String, (i64, bool)>>,
 }
 #[derive(Deserialize)]
@@ -248,12 +251,16 @@ pub(crate) async fn subscribe(state: &AppState, identity: &ExternalIdentity, val
             false,
         )?;
         tx.execute(
-            "UPDATE external_event_generation_counter SET value=value+1 WHERE id=1",
-            [],
+            "INSERT INTO external_event_generation_counter(owner_id,value) VALUES (?1,0) ON CONFLICT(owner_id) DO NOTHING",
+            [state.store.owner_id()],
+        )?;
+        tx.execute(
+            "UPDATE external_event_generation_counter SET value=value+1 WHERE owner_id=?1",
+            [state.store.owner_id()],
         )?;
         let next_generation: i64 = tx.query_row(
-            "SELECT value FROM external_event_generation_counter WHERE id=1",
-            [],
+            "SELECT value FROM external_event_generation_counter WHERE owner_id=?1",
+            [state.store.owner_id()],
             |r| r.get(0),
         )?;
         let deterministic_id = format!(
@@ -283,9 +290,11 @@ pub(crate) async fn subscribe(state: &AppState, identity: &ExternalIdentity, val
                 (deterministic_id.clone(), next_generation, false)
             }
         };
-        let watermark: i64 = tx.query_row("SELECT COALESCE(MAX(sequence),0) FROM external_event_facts", [], |r| {
-            r.get(0)
-        })?;
+        let watermark: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(sequence),0) FROM external_event_facts WHERE owner_id=?1",
+            [state.store.owner_id()],
+            |r| r.get(0),
+        )?;
         tx.execute("INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,key_version,destination,secret,generation,expires_at,state,activation_watermark,scan_watermark)
    VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,'verifying',?13,?13)
    ON CONFLICT(owner_id,grant_id,identity_hash) DO UPDATE SET destination=excluded.destination,secret=excluded.secret,generation=excluded.generation,expires_at=excluded.expires_at,key_version=excluded.key_version",
@@ -394,7 +403,7 @@ pub fn start(state: AppState) {
             if state.shutdown.is_cancelled() {
                 break;
             }
-            if let Err(_) = dispatch_once(&state).await {
+            if dispatch_once(&state).await.is_err() {
                 tracing::warn!(target:"hennery_events",failure="dispatch_internal","Events dispatch failed");
             }
             tokio::select! {_=state.shutdown.cancelled()=>break,_=tokio::time::sleep(std::time::Duration::from_secs(1))=>{}}
@@ -429,7 +438,7 @@ async fn dispatch_once(state: &AppState) -> Result<()> {
         tx.execute("UPDATE external_event_deliveries SET state='pending',lease_until=NULL WHERE owner_id=?1 AND state='leased' AND lease_until<=?2",params![state.store.owner_id(),now])?;
         let work=tx.query_row("SELECT s.id,s.grant_id,s.grant_revision,s.session_id,s.generation,s.key_version,s.destination,s.secret,d.event_sequence,f.event_id,f.name,f.timestamp,f.data,d.attempts
    FROM external_event_subscriptions s JOIN external_event_deliveries d ON d.owner_id=s.owner_id AND d.subscription_id=s.id
-   JOIN external_event_facts f ON f.sequence=d.event_sequence
+   JOIN external_event_facts f ON f.sequence=d.event_sequence AND f.owner_id=d.owner_id
    WHERE s.owner_id=?1 AND s.state IN ('active','overflow') AND s.expires_at>?2 AND d.state='pending' AND d.next_attempt_at<=?2 AND d.generation=s.generation
    AND NOT EXISTS(SELECT 1 FROM external_event_deliveries earlier WHERE earlier.owner_id=d.owner_id AND earlier.subscription_id=d.subscription_id AND earlier.event_sequence<d.event_sequence AND earlier.state IN ('pending','leased'))
    ORDER BY d.event_sequence LIMIT 1",params![state.store.owner_id(),now],|r|Ok(Work{id:r.get(0)?,grant:r.get(1)?,revision:r.get(2)?,session:r.get(3)?,generation:r.get(4)?,version:r.get(5)?,url:r.get(6)?,secret:r.get(7)?,sequence:r.get(8)?,event_id:r.get(9)?,name:r.get(10)?,timestamp:r.get(11)?,data:r.get(12)?,attempts:r.get(13)?})).optional()?;
@@ -631,7 +640,48 @@ mod delivery_tests {
             }
         }));
         let input = json!({"name":"hennery.turn.ended","arguments":{"session_id":"s"},"delivery":{"mode":"webhook","url":"https://example.com/secret-path","secret":secret},"cursor":null});
+        // An independent owner's fence must not advance when this owner subscribes.
+        state
+            .store
+            .conn()
+            .execute(
+                "INSERT INTO owners(id,created_at,set_up_at) VALUES ('other-events-owner',9223372036854775807,0)",
+                [],
+            )
+            .unwrap();
+        state
+            .store
+            .conn()
+            .execute(
+                "INSERT INTO external_event_generation_counter(owner_id,value) VALUES ('other-events-owner',700) ON CONFLICT(owner_id) DO UPDATE SET value=excluded.value",
+                [],
+            )
+            .unwrap();
         let first = subscribe(&state, &identity, input.clone()).await.unwrap();
+        assert_eq!(
+            state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT value FROM external_event_generation_counter WHERE owner_id='other-events-owner'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            700
+        );
+        assert_eq!(
+            state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT value FROM external_event_generation_counter WHERE owner_id=?1",
+                    [state.store.owner_id()],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
         assert_eq!(requests.lock().unwrap().len(), 1);
         let refreshed = subscribe(&state, &identity, input.clone()).await.unwrap();
         assert_eq!(first["id"], refreshed["id"]);
@@ -884,5 +934,206 @@ mod delivery_tests {
             }
             unsubscribe(&state, &identity, input.clone()).unwrap();
         }
+    }
+    #[tokio::test]
+    async fn owners_have_independent_watermarks_retention_and_stale_lease_fences() {
+        let (_dir, state, identity, input) = regression_fixture();
+        let owner = state.store.owner_id();
+        let now = unix_now();
+        {
+            let conn = state.store.conn();
+            conn.execute(
+                "INSERT INTO owners(id,created_at,set_up_at) VALUES ('foreign-owner',9223372036854775807,0)",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO hats(id,owner_id,name,colour,created_at) VALUES ('foreign-hat','foreign-owner','Foreign','#64748b',0)",[]).unwrap();
+            conn.execute("INSERT INTO sessions(owner_id,id,host_id,agent,cwd,lifecycle,created_at,last_event_at,hat_id) VALUES ('foreign-owner','foreign-session','host','fake','/project','active','now','now','foreign-hat')",[]).unwrap();
+            conn.execute("INSERT INTO external_clients(owner_id,id,label,token_hash,read_metadata,existing_sessions,revision,expires_at) VALUES ('foreign-owner',?1,'Foreign','foreign-token',1,1,1,9223372036854775807)",[&identity.client.client_id]).unwrap();
+            conn.execute(
+                "INSERT INTO external_event_generation_counter(owner_id,value) VALUES ('foreign-owner',700)",
+                [],
+            )
+            .unwrap();
+            conn.execute("INSERT INTO external_event_facts(owner_id,session_id,source_event_id,name,event_id,timestamp,data) VALUES (?1,'s',1,'hennery.turn.ended','own-before',?2,'{}')",params![owner,hennery_kernel::secret::rfc3339(now)]).unwrap();
+            conn.execute("INSERT INTO external_event_facts(owner_id,session_id,source_event_id,name,event_id,timestamp,data) VALUES ('foreign-owner','foreign-session',1,'hennery.turn.ended','foreign-old',?1,'{}')",[hennery_kernel::secret::rfc3339(now-8*86400)]).unwrap();
+        }
+        let first = subscribe(&state, &identity, input.clone()).await.unwrap();
+        let id = first["id"].as_str().unwrap();
+        let old_generation: i64 = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT generation FROM external_event_subscriptions WHERE owner_id=?1 AND id=?2",
+                params![owner, id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(
+            state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT activation_watermark FROM external_event_subscriptions WHERE owner_id=?1 AND id=?2",
+                    params![owner, id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+            1
+        );
+        {
+            let conn = state.store.conn();
+            conn.execute("INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,generation,expires_at,state,activation_watermark,scan_watermark) VALUES ('foreign-owner',?1,?2,1,'foreign-tuple','foreign-session','hennery.turn.ended',701,9223372036854775807,'active',0,2)",params![id,identity.client.client_id]).unwrap();
+            conn.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,state,next_attempt_at,lease_until) VALUES ('foreign-owner',?1,2,701,'leased',0,9223372036854775807)",[id]).unwrap();
+        }
+        unsubscribe(&state, &identity, input.clone()).unwrap();
+        let recreated = subscribe(&state, &identity, input.clone()).await.unwrap();
+        assert_eq!(recreated["id"], first["id"]);
+        let new_generation: i64 = state
+            .store
+            .conn()
+            .query_row(
+                "SELECT generation FROM external_event_subscriptions WHERE owner_id=?1 AND id=?2",
+                params![owner, id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(new_generation > old_generation);
+        {
+            let mut conn = state.store.conn();
+            let tx = conn.transaction().unwrap();
+            tx.execute("INSERT INTO external_event_facts(owner_id,session_id,source_event_id,name,event_id,timestamp,data) VALUES (?1,'s',2,'hennery.turn.ended','own-after',?2,'{}')",params![owner,hennery_kernel::secret::rfc3339(now)]).unwrap();
+            super::super::external_events::fanout_in(&tx, owner, now).unwrap();
+            tx.commit().unwrap();
+            assert_eq!(conn.query_row("SELECT count(*) FROM external_event_deliveries WHERE owner_id=?1 AND subscription_id=?2 AND generation=?3",params![owner,id,new_generation],|r|r.get::<_,i64>(0)).unwrap(),1);
+            assert_eq!(conn.execute("UPDATE external_event_subscriptions SET state='active' WHERE owner_id=?1 AND id=?2 AND generation=?3",params![owner,id,old_generation]).unwrap(),0);
+            assert_eq!(conn.execute("UPDATE external_event_deliveries SET state='accepted' WHERE owner_id=?1 AND subscription_id=?2 AND event_sequence=3 AND generation=?3",params![owner,id,old_generation]).unwrap(),0);
+            assert_eq!(
+                conn.query_row(
+                    "SELECT count(*) FROM external_event_facts WHERE owner_id='foreign-owner'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                1
+            );
+            assert_eq!(
+                conn.query_row(
+                    "SELECT state FROM external_event_deliveries WHERE owner_id='foreign-owner' AND subscription_id=?1",
+                    [id],
+                    |r| r.get::<_, String>(0)
+                )
+                .unwrap(),
+                "leased"
+            );
+            assert_eq!(
+                conn.query_row(
+                    "SELECT value FROM external_event_generation_counter WHERE owner_id='foreign-owner'",
+                    [],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                700
+            );
+            assert_eq!(
+                conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                    .get::<_, i64>(0))
+                    .unwrap(),
+                0
+            );
+        }
+        state.store.revoke_external_client(&identity.client.client_id).unwrap();
+        let conn = state.store.conn();
+        assert_eq!(
+            conn.query_row(
+                "SELECT state FROM external_event_subscriptions WHERE owner_id=?1 AND id=?2",
+                params![owner, id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "revoked"
+        );
+        assert_eq!(
+            conn.execute(
+                "UPDATE external_event_subscriptions SET state='active' WHERE owner_id=?1 AND id=?2 AND generation=?3",
+                params![owner, id, new_generation]
+            )
+            .unwrap(),
+            0
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT state FROM external_event_subscriptions WHERE owner_id='foreign-owner' AND id=?1",
+                [id],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "active"
+        );
+    }
+    #[tokio::test]
+    async fn original_pr_upgrade_recreates_deleted_public_id_above_old_global_fence() {
+        let (dir, state, identity, input) = regression_fixture();
+        let grant = identity.client.client_id.clone();
+        let revision = identity.client.revision;
+        let first = subscribe(&state, &identity, input.clone()).await.unwrap();
+        let id = first["id"].as_str().unwrap().to_owned();
+        unsubscribe(&state, &identity, input.clone()).unwrap();
+        {
+            let conn = state.store.conn();
+            // Reconstruct the original PR counter schema and migration version after eager cleanup.
+            conn.execute_batch("DROP TABLE external_event_generation_counter; CREATE TABLE external_event_generation_counter(id INTEGER PRIMARY KEY CHECK(id=1),value INTEGER NOT NULL); INSERT INTO external_event_generation_counter VALUES(1,700);").unwrap();
+            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+            conn.pragma_update(None, "user_version", version - 1).unwrap();
+        }
+        drop(identity);
+        drop(state);
+        let db = dir.path().join("delivery.db");
+        let state = AppState::new(
+            crate::store::Store::open(&db).unwrap(),
+            Hosts::open(&db).unwrap(),
+            Operator::open(&db).unwrap(),
+        );
+        let identity = state.store.external_events_identity(&grant, revision).unwrap().unwrap();
+        configure(
+            &state,
+            Arc::new(MasterKey::from_bytes([9; 32])),
+            Egress::new(hennery_kernel::egress::Timeouts::DEFAULT).unwrap(),
+        )
+        .unwrap();
+        *state.external_events.get().unwrap().transport.lock().unwrap() = Some(Arc::new(|request| {
+            let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            Ok(serde_json::to_vec(&json!({"challenge":body["challenge"]})).unwrap())
+        }));
+        let recreated = subscribe(&state, &identity, input).await.unwrap();
+        assert_eq!(recreated["id"], id);
+        let conn = state.store.conn();
+        let owner = state.store.owner_id();
+        let generation: i64 = conn
+            .query_row(
+                "SELECT generation FROM external_event_subscriptions WHERE owner_id=?1 AND id=?2",
+                params![owner, id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert!(generation > 700);
+        assert_eq!(
+            conn.execute(
+                "UPDATE external_event_subscriptions SET state='active' WHERE owner_id=?1 AND id=?2 AND generation=700",
+                params![owner, id]
+            )
+            .unwrap(),
+            0
+        );
+        conn.execute("INSERT INTO external_event_facts(owner_id,session_id,source_event_id,name,event_id,timestamp,data) VALUES (?1,'s',1,'hennery.turn.ended','upgraded-event','now','{}')",[owner]).unwrap();
+        let sequence = conn.last_insert_rowid();
+        conn.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,state,next_attempt_at) VALUES (?1,?2,?3,?4,'leased',0)",params![owner,id,sequence,generation]).unwrap();
+        assert_eq!(conn.execute("UPDATE external_event_deliveries SET state='accepted' WHERE owner_id=?1 AND subscription_id=?2 AND event_sequence=?3 AND generation=700",params![owner,id,sequence]).unwrap(),0);
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 }

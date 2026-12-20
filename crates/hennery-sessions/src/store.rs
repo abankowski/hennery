@@ -518,6 +518,7 @@ END;",
     include_str!("external_events_consent.sql"),
     include_str!("external_events.sql"),
     include_str!("external_events_queue.sql"),
+    include_str!("external_events_owner_fence.sql"),
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
@@ -6081,6 +6082,107 @@ mod tests {
     fn a_search_escapes_like_wildcards() {
         assert_eq!(like_pattern("100%_a\\b"), "%100\\%\\_a\\\\b%");
         assert_eq!(like_pattern("plain"), "%plain%");
+    }
+
+    #[test]
+    fn events_owner_fence_upgrades_original_pr_database_without_resetting_leases() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("original-pr.db");
+        let mut conn = hennery_kernel::db::open(&db).unwrap();
+        let owner = hennery_kernel::db::kernel_owner(&mut conn).unwrap();
+        let before = MIGRATIONS
+            .iter()
+            .position(|sql| *sql == include_str!("external_events_owner_fence.sql"))
+            .unwrap();
+        hennery_kernel::db::migrate(&mut conn, &MIGRATIONS[..before]).unwrap();
+        conn.execute("UPDATE external_event_generation_counter SET value=700 WHERE id=1", [])
+            .unwrap();
+        for (id, sub_generation, delivery_generation) in
+            [(owner.as_str(), 800, 900), ("foreign-events-owner", 1000, 400)]
+        {
+            if id != owner {
+                conn.execute(
+                    "INSERT INTO owners(id,created_at,set_up_at) VALUES (?1,9223372036854775807,0)",
+                    [id],
+                )
+                .unwrap();
+            }
+            let hat = format!("events-hat-{id}");
+            conn.execute(
+                "INSERT INTO hats(id,owner_id,name,colour,created_at) VALUES (?1,?2,'Events','#64748b',0)",
+                params![hat, id],
+            )
+            .unwrap();
+            let session = format!("events-session-{id}");
+            conn.execute("INSERT INTO sessions(owner_id,id,host_id,agent,cwd,lifecycle,created_at,last_event_at,hat_id) VALUES (?1,?2,'host','fake','/project','active','now','now',?3)",params![id,session,hat]).unwrap();
+            conn.execute("INSERT INTO external_clients(owner_id,id,label,token_hash,read_metadata,existing_sessions,revision,expires_at) VALUES (?1,'grant','Events',?2,1,1,1,9223372036854775807)",params![id,format!("hash-{id}")]).unwrap();
+            conn.execute("INSERT INTO external_event_facts(owner_id,session_id,source_event_id,name,event_id,timestamp,data) VALUES (?1,?2,1,'hennery.turn.ended',?3,'now','{}')",params![id,session,format!("event-{id}")]).unwrap();
+            let sequence = conn.last_insert_rowid();
+            conn.execute("INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,generation,expires_at,state,activation_watermark,scan_watermark) VALUES (?1,'public','grant',1,'tuple',?2,'hennery.turn.ended',?3,9223372036854775807,'active',0,?4)",params![id,session,sub_generation,sequence]).unwrap();
+            conn.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,state,next_attempt_at,lease_until) VALUES (?1,'public',?2,?3,'leased',0,9223372036854775807)",params![id,sequence,delivery_generation]).unwrap();
+        }
+        conn.execute(
+            "INSERT INTO owners(id,created_at,set_up_at) VALUES ('counter-only-owner',9223372036854775807,0)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+        drop(conn);
+        let store = Store::open(&db).unwrap();
+        let conn = store.conn();
+        for (id, expected) in [
+            (owner.as_str(), 900),
+            ("foreign-events-owner", 1000),
+            ("counter-only-owner", 700),
+        ] {
+            assert_eq!(
+                conn.query_row(
+                    "SELECT value FROM external_event_generation_counter WHERE owner_id=?1",
+                    [id],
+                    |r| r.get::<_, i64>(0)
+                )
+                .unwrap(),
+                expected
+            );
+        }
+        assert_eq!(
+            conn.query_row(
+                "SELECT generation FROM external_event_deliveries WHERE owner_id=?1",
+                [&owner],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            900
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT generation FROM external_event_subscriptions WHERE owner_id=?1",
+                [&owner],
+                |r| r.get::<_, i64>(0)
+            )
+            .unwrap(),
+            800
+        );
+        assert_eq!(
+            conn.query_row(
+                "SELECT state FROM external_event_deliveries WHERE owner_id=?1",
+                [&owner],
+                |r| r.get::<_, String>(0)
+            )
+            .unwrap(),
+            "leased"
+        );
+        assert_eq!(
+            conn.query_row("SELECT count(*) FROM pragma_foreign_key_check", [], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
     }
 
     #[test]

@@ -91,13 +91,11 @@ pub(crate) fn stream(
         .try_acquire(&format!("{}:{}", state.store.owner_id(), request.arguments.session_id))
         .map_err(|_| anyhow::anyhow!("subscription_limit"))?;
     let doorbell = state.hub.subscribe();
-    let watermark =
-        state
-            .store
-            .conn()
-            .query_row("SELECT COALESCE(MAX(sequence),0) FROM external_event_facts", [], |r| {
-                r.get(0)
-            })?;
+    let watermark = state.store.conn().query_row(
+        "SELECT COALESCE(MAX(sequence),0) FROM external_event_facts WHERE owner_id=?1",
+        [state.store.owner_id()],
+        |r| r.get(0),
+    )?;
     let trace = uuid::Uuid::now_v7().to_string();
     tracing::info!(target:"hennery_events",trace_id=%trace,profile="events-draft-2026-02-19",method="events_stream",lifecycle="active","Events stream opened");
     let response_trace = trace.clone();

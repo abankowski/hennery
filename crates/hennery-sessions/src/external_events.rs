@@ -65,6 +65,69 @@ pub(crate) fn record_in(tx: &Transaction<'_>, owner: &str, event: &EventDto) -> 
     Ok(())
 }
 
+/// Durable fanout. Capacity pressure preserves the scan position for a later retry.
+/// Verifying subscriptions are included so verification never creates a fact gap.
+pub(crate) fn fanout_in(tx: &Transaction<'_>, owner: &str, now: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE external_event_subscriptions SET state='expired',destination=NULL,secret=NULL,generation=generation+1
+        WHERE owner_id=?1 AND expires_at<=?2 AND state NOT IN ('expired','revoked')",
+        params![owner, now],
+    )?;
+    tx.execute("UPDATE external_event_deliveries SET state='failed',last_error='retention_gap',lease_until=NULL WHERE owner_id=?1 AND (state IN ('pending','leased') OR (state='failed' AND last_error='http_4xx')) AND event_sequence IN (SELECT sequence FROM external_event_facts WHERE owner_id=?1 AND julianday(timestamp)<julianday(?2,'unixepoch','-7 days'))",params![owner,now])?;
+    tx.execute("UPDATE external_event_subscriptions SET state='gap',last_error='retention_gap' WHERE owner_id=?1 AND state IN ('verifying','active','overflow','suspended') AND EXISTS(SELECT 1 FROM external_event_deliveries d WHERE d.owner_id=?1 AND d.subscription_id=external_event_subscriptions.id AND d.last_error='retention_gap')",params![owner])?;
+    tx.execute("UPDATE external_event_subscriptions SET state='gap',last_error='retention_gap' WHERE owner_id=?1 AND state IN ('verifying','active','overflow','suspended') AND EXISTS(SELECT 1 FROM external_event_facts f WHERE f.owner_id=?1 AND f.session_id=external_event_subscriptions.session_id AND f.name=external_event_subscriptions.name AND f.sequence>external_event_subscriptions.scan_watermark AND julianday(f.timestamp)<julianday(?2,'unixepoch','-7 days'))",params![owner,now])?;
+    tx.execute("DELETE FROM external_event_facts WHERE owner_id=?1 AND julianday(timestamp)<julianday(?2,'unixepoch','-7 days')",params![owner,now])?;
+    tx.execute("UPDATE external_event_deliveries SET state='failed',last_error='subscription_unavailable',lease_until=NULL WHERE owner_id=?1 AND state IN ('pending','leased') AND EXISTS(SELECT 1 FROM external_event_subscriptions s WHERE s.owner_id=?1 AND s.id=external_event_deliveries.subscription_id AND s.state IN ('expired','revoked','gap'))",params![owner])?;
+    tx.execute(
+        "DELETE FROM external_event_subscriptions WHERE owner_id=?1 AND expires_at<?2-604800",
+        params![owner, now],
+    )?;
+    let mut stmt = tx.prepare(
+        "SELECT id,session_id,name,scan_watermark,generation FROM external_event_subscriptions
+        WHERE owner_id=?1 AND state IN ('verifying','active','overflow') AND expires_at>?2 ORDER BY id LIMIT 100",
+    )?;
+    let rows = stmt
+        .query_map(params![owner, now], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (id, session, name, watermark, generation) in rows {
+        let count: i64 = tx.query_row(
+            "SELECT count(*) FROM external_event_deliveries WHERE owner_id=?1 AND state IN ('pending','leased')",
+            params![owner],
+            |r| r.get(0),
+        )?;
+        let capacity = (10_000 - count).clamp(0, 256);
+        if capacity == 0 {
+            tx.execute("UPDATE external_event_subscriptions SET state='overflow',last_error='queue_capacity' WHERE owner_id=?1 AND id=?2 AND state='active'",params![owner,id])?;
+            continue;
+        }
+        let mut facts=tx.prepare("SELECT sequence FROM external_event_facts WHERE owner_id=?1 AND session_id=?2 AND name=?3 AND sequence>?4 ORDER BY sequence LIMIT ?5")?;
+        let sequences = facts
+            .query_map(params![owner, session, name, watermark, capacity], |r| {
+                r.get::<_, i64>(0)
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        for sequence in &sequences {
+            tx.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,next_attempt_at) VALUES (?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",params![owner,id,sequence,generation,now])?;
+        }
+        if let Some(last) = sequences.last() {
+            tx.execute(
+                "UPDATE external_event_subscriptions SET scan_watermark=?3 WHERE owner_id=?1 AND id=?2",
+                params![owner, id, last],
+            )?;
+        }
+        tx.execute("UPDATE external_event_subscriptions SET state='active',last_error=NULL WHERE owner_id=?1 AND id=?2 AND state='overflow'",params![owner,id])?;
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -111,74 +174,7 @@ mod tests {
             1
         );
     }
-}
 
-/// Durable fanout. Capacity pressure preserves the scan position for a later retry.
-/// Verifying subscriptions are included so verification never creates a fact gap.
-pub(crate) fn fanout_in(tx: &Transaction<'_>, owner: &str, now: i64) -> Result<()> {
-    tx.execute(
-        "UPDATE external_event_subscriptions SET state='expired',destination=NULL,secret=NULL,generation=generation+1
-        WHERE owner_id=?1 AND expires_at<=?2 AND state NOT IN ('expired','revoked')",
-        params![owner, now],
-    )?;
-    tx.execute("UPDATE external_event_deliveries SET state='failed',last_error='retention_gap',lease_until=NULL WHERE owner_id=?1 AND (state IN ('pending','leased') OR (state='failed' AND last_error='http_4xx')) AND event_sequence IN (SELECT sequence FROM external_event_facts WHERE julianday(timestamp)<julianday(?2,'unixepoch','-7 days'))",params![owner,now])?;
-    tx.execute("UPDATE external_event_subscriptions SET state='gap',last_error='retention_gap' WHERE owner_id=?1 AND state IN ('verifying','active','overflow','suspended') AND EXISTS(SELECT 1 FROM external_event_deliveries d WHERE d.owner_id=?1 AND d.subscription_id=external_event_subscriptions.id AND d.last_error='retention_gap')",params![owner])?;
-    tx.execute("UPDATE external_event_subscriptions SET state='gap',last_error='retention_gap' WHERE owner_id=?1 AND state IN ('verifying','active','overflow','suspended') AND EXISTS(SELECT 1 FROM external_event_facts f WHERE f.owner_id=?1 AND f.session_id=external_event_subscriptions.session_id AND f.name=external_event_subscriptions.name AND f.sequence>external_event_subscriptions.scan_watermark AND julianday(f.timestamp)<julianday(?2,'unixepoch','-7 days'))",params![owner,now])?;
-    tx.execute("DELETE FROM external_event_facts WHERE owner_id=?1 AND julianday(timestamp)<julianday(?2,'unixepoch','-7 days')",params![owner,now])?;
-    tx.execute("UPDATE external_event_deliveries SET state='failed',last_error='subscription_unavailable',lease_until=NULL WHERE owner_id=?1 AND state IN ('pending','leased') AND EXISTS(SELECT 1 FROM external_event_subscriptions s WHERE s.owner_id=?1 AND s.id=external_event_deliveries.subscription_id AND s.state IN ('expired','revoked','gap'))",params![owner])?;
-    tx.execute(
-        "DELETE FROM external_event_subscriptions WHERE owner_id=?1 AND expires_at<?2-604800",
-        params![owner, now],
-    )?;
-    let mut stmt = tx.prepare(
-        "SELECT id,session_id,name,scan_watermark,generation FROM external_event_subscriptions
-        WHERE owner_id=?1 AND state IN ('verifying','active','overflow') AND expires_at>?2 ORDER BY id LIMIT 100",
-    )?;
-    let rows = stmt
-        .query_map(params![owner, now], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, i64>(3)?,
-                r.get::<_, i64>(4)?,
-            ))
-        })?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    for (id, session, name, watermark, generation) in rows {
-        let count: i64 = tx.query_row(
-            "SELECT count(*) FROM external_event_deliveries WHERE owner_id=?1 AND state IN ('pending','leased')",
-            params![owner],
-            |r| r.get(0),
-        )?;
-        let capacity = (10_000 - count).max(0).min(256);
-        if capacity == 0 {
-            tx.execute("UPDATE external_event_subscriptions SET state='overflow',last_error='queue_capacity' WHERE owner_id=?1 AND id=?2 AND state='active'",params![owner,id])?;
-            continue;
-        }
-        let mut facts=tx.prepare("SELECT sequence FROM external_event_facts WHERE owner_id=?1 AND session_id=?2 AND name=?3 AND sequence>?4 ORDER BY sequence LIMIT ?5")?;
-        let sequences = facts
-            .query_map(params![owner, session, name, watermark, capacity], |r| {
-                r.get::<_, i64>(0)
-            })?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        for sequence in &sequences {
-            tx.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,next_attempt_at) VALUES (?1,?2,?3,?4,?5) ON CONFLICT DO NOTHING",params![owner,id,sequence,generation,now])?;
-        }
-        if let Some(last) = sequences.last() {
-            tx.execute(
-                "UPDATE external_event_subscriptions SET scan_watermark=?3 WHERE owner_id=?1 AND id=?2",
-                params![owner, id, last],
-            )?;
-        }
-        tx.execute("UPDATE external_event_subscriptions SET state='active',last_error=NULL WHERE owner_id=?1 AND id=?2 AND state='overflow'",params![owner,id])?;
-    }
-    Ok(())
-}
-
-#[cfg(test)]
-mod queue_tests {
-    use super::*;
     #[test]
     fn verifying_subscription_keeps_facts_committed_during_challenge() {
         let store = crate::store::Store::open_in_memory().unwrap();
