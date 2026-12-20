@@ -239,3 +239,13 @@ it('disables Events consent when the app did not request its scope', async () =>
   const events = await screen.findByLabelText('Send session events to this app')
   expect(events).not.toBeChecked(); expect(events).toBeDisabled()
 })
+
+it('shows the configured public MCP endpoint instead of the browser origin', async () => {
+  history.replaceState(null, '', '/external-mcp')
+  const s = stubServer({ 'GET /api/external-clients': json(200, []), 'GET /api/settings': json(200, { public_url: 'https://remote.example' }) })
+  render(<App fetchImpl={s.fetch} />)
+  const input = await screen.findByRole('textbox', { name: 'MCP server URL' })
+  await waitFor(() => expect(input).toHaveValue('https://remote.example/mcp/external/hennery'))
+  expect(input).toHaveAttribute('readonly')
+  expect(screen.getByRole('button', { name: 'Copy MCP server URL' })).toBeEnabled()
+})

@@ -64,6 +64,7 @@ fn subscription_item(state: &AppState, sub: Subscription, session_id: &str) -> a
 fn policy_item(hat_id: String, policy: PushPolicy) -> PushPolicyItem {
     PushPolicyItem {
         hat_id,
+        agent_notifications: policy.agent_notifications,
         muted: policy.muted,
         details: policy.details,
         generic_title: policy.generic_title,
@@ -212,6 +213,7 @@ async fn set_policy(
     ApiJson(req): ApiJson<PushPolicyRequest>,
 ) -> Response {
     let policy = PushPolicy {
+        agent_notifications: req.agent_notifications,
         muted: req.muted,
         details: req.details,
         generic_title: req.generic_title,

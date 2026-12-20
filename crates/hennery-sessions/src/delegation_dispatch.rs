@@ -500,10 +500,14 @@ impl Store {
                     && evidence.completeness == hennery_proto::delegation_host::ConfigCompleteness::Complete
                     && indexed.and_then(|i| i.current_config()).as_ref() == Some(&evidence.actual)
                 {
+                    // Adapter read-back contains model/mode/axes, not the
+                    // transport preference used for the next attachment.
+                    let mut requested = evidence.actual.clone();
+                    requested.protocol = crate::background::requested_protocol(tx, self.owner_id(), session)?;
                     tx.execute(
                         "UPDATE session_attach_evidence SET requested_config=?3 WHERE owner_id = ?1 AND session_id=?2
                          AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=?2 AND s.delegated_child=0)",
-                        params![self.owner_id(), session, serde_json::to_string(&evidence.actual)?],
+                        params![self.owner_id(), session, serde_json::to_string(&requested)?],
                     )?;
                 }
                 let wanted: String = tx.query_row(

@@ -399,6 +399,8 @@ pub enum Subscribed {
 /// row: not muted, no details, the session title shown.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct PushPolicy {
+    /// Allow session-bound agents to request notifications. Default off.
+    pub agent_notifications: bool,
     /// No notification for the hat's sessions.
     pub muted: bool,
     /// Include the agent's question title.
@@ -698,7 +700,7 @@ impl Hosts {
     pub fn push_policies(&self) -> Result<Vec<(String, PushPolicy)>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
-            "SELECT h.id, coalesce(p.muted, 0), coalesce(p.details, 0), coalesce(p.generic_title, 0)
+            "SELECT h.id, coalesce(p.muted, 0), coalesce(p.details, 0), coalesce(p.generic_title, 0), coalesce(p.agent_notifications, 0)
              FROM hats h LEFT JOIN hat_push_policies p ON p.hat_id = h.id AND p.owner_id = h.owner_id
              WHERE h.owner_id = ?1 ORDER BY h.created_at, h.id",
         )?;
@@ -709,6 +711,7 @@ impl Hosts {
                     muted: r.get(1)?,
                     details: r.get(2)?,
                     generic_title: r.get(3)?,
+                    agent_notifications: r.get(4)?,
                 },
             ))
         })?;
@@ -722,13 +725,14 @@ impl Hosts {
         Ok(self
             .conn()
             .query_row(
-                "SELECT muted, details, generic_title FROM hat_push_policies WHERE hat_id = ?1 AND owner_id = ?2",
+                "SELECT muted, details, generic_title, agent_notifications FROM hat_push_policies WHERE hat_id = ?1 AND owner_id = ?2",
                 params![hat_id, self.owner_id()],
                 |r| {
                     Ok(PushPolicy {
                         muted: r.get(0)?,
                         details: r.get(1)?,
                         generic_title: r.get(2)?,
+                        agent_notifications: r.get(3)?,
                     })
                 },
             )
@@ -751,13 +755,13 @@ impl Hosts {
             return Ok(false);
         }
         tx.execute(
-            "INSERT INTO hat_push_policies(hat_id, owner_id, muted, details, generic_title) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO hat_push_policies(hat_id, owner_id, muted, details, generic_title, agent_notifications) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
              ON CONFLICT(hat_id) DO UPDATE SET muted = excluded.muted, details = excluded.details,
-                 generic_title = excluded.generic_title
+                 generic_title = excluded.generic_title, agent_notifications = excluded.agent_notifications
                  WHERE hat_push_policies.owner_id = ?2",
             // The `WHERE` cannot fail after the owner's `EXISTS` above: it
             // keeps the statement owner-scoped on its own (kernel spec §1).
-            params![hat_id, owner, policy.muted, policy.details, policy.generic_title],
+            params![hat_id, owner, policy.muted, policy.details, policy.generic_title, policy.agent_notifications],
         )?;
         tx.commit()?;
         Ok(true)

@@ -292,6 +292,7 @@ async fn the_hats_policy_decides_what_is_sent() {
     let hat = setup.hat();
     let delivery = setup.delivery(at_once());
     let policy = |muted, details, generic_title| PushPolicy {
+        agent_notifications: false,
         muted,
         details,
         generic_title,

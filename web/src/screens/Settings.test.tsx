@@ -40,9 +40,9 @@ function page(push = true, routes: Record<string, Answer | Answer[]> = {}) {
     'GET /api/hats/hat/peer-access': json(200, { access: 'off', revision: 0 }),
     'GET /api/settings/delegation-limits': json(200, { children: 8, starts_per_operator_epoch: 32, automatic_wakes_per_operator_epoch: 20 }),
     'GET /api/settings/idle-parking': json(200, { idle_timeout_secs: null }),
-    'GET /api/push/policies': json(200, [{ hat_id: 'hat', muted: false, details: false, generic_title: false }]),
+    'GET /api/push/policies': json(200, [{ hat_id: 'hat', muted: false, details: false, generic_title: false, agent_notifications: false }]),
     'PATCH /api/settings': json(200, { public_url: 'https://app.example', contact: 'mailto:new@example.invalid' }),
-    'PUT /api/push/policies/hat': json(200, { hat_id: 'hat', muted: false, details: true, generic_title: true }),
+    'PUT /api/push/policies/hat': json(200, { hat_id: 'hat', muted: false, details: true, generic_title: true, agent_notifications: false }),
     ...routes,
   })
   const confirm = vi.fn(async () => {})
@@ -168,15 +168,16 @@ describe('minimum device Settings', () => {
     await waitFor(() => expect(server.sent.filter((c) => c.method === 'PATCH')).toHaveLength(1))
     expect(server.sent.find((c) => c.method === 'PATCH')?.body).toEqual({ contact: 'mailto:new@example.invalid' })
   })
-  it('keeps three independent hat controls, renders User-Agent as isolated text', async () => {
+  it('keeps independent hat controls, renders User-Agent as isolated text', async () => {
     const { server } = page()
     const card = await screen.findByRole('group', { name: 'Personal' })
     await userEvent.click(within(card).getByLabelText('Mute', { exact: true }))
-    await userEvent.click(within(card).getByLabelText('Include question details', { exact: true }))
+    await userEvent.click(within(card).getByLabelText('Allow agents to send notifications', { exact: true }))
+    await userEvent.click(within(card).getByLabelText('Include notification details', { exact: true }))
     await userEvent.click(within(card).getByRole('button', { name: 'Save policy' }))
     await waitFor(() => expect(within(card).getByLabelText('Mute', { exact: true })).not.toBeChecked())
     expect(within(card).getByLabelText('Use a generic title', { exact: true })).toBeChecked()
-    expect(server.sent.find((r) => r.method === 'PUT')?.body).toEqual({ muted: true, details: true, generic_title: false })
+    expect(server.sent.find((r) => r.method === 'PUT')?.body).toEqual({ muted: true, details: true, generic_title: false, agent_notifications: true })
     const agent = screen.getByText('<script>bad</script>', { exact: true })
     expect(agent.tagName).toBe('BDI')
     expect(document.querySelector('script')).toBeNull()

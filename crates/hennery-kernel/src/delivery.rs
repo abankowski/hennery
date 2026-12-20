@@ -568,6 +568,7 @@ mod tests {
         plain.detail = None;
         assert_eq!(payload_for(&plain, details).unwrap().body, "needs your answer");
         let muted = PushPolicy {
+            agent_notifications: false,
             muted: true,
             details: true,
             generic_title: false,

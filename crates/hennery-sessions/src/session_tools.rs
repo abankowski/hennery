@@ -288,6 +288,7 @@ pub async fn execute(
 }
 pub fn error_code(error: &anyhow::Error) -> &'static str {
     const CODES: &[&str] = &[
+        "notifications_disabled",
         "ticket_conflict",
         "ticket_not_found",
         "invalid_ticket",
@@ -362,6 +363,9 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
 /// submitted content. These remain MCP tool results so a parent can retry.
 pub fn error_message(error: &anyhow::Error) -> String {
     let runtime_reason = match error_code(error) {
+        "notifications_disabled" => {
+            Some("agent notifications are disabled for this hat; the operator can enable them in notification settings")
+        }
         "work_source_uncertain" => Some(
             "Verify source access and ownership before starting a non-repeatable effect. Schedule a work_report wait or ask the operator.",
         ),

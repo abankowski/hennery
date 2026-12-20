@@ -315,6 +315,7 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (owner_id, hook_set_id, host_id),
         FOREIGN KEY (hook_set_id) REFERENCES hook_sets(id) ON DELETE CASCADE,
         FOREIGN KEY (host_id, owner_id) REFERENCES hosts(id, owner_id));",
+    "ALTER TABLE hat_push_policies ADD COLUMN agent_notifications INTEGER NOT NULL DEFAULT 0 CHECK(agent_notifications IN (0, 1));",
 ];
 
 #[cfg(test)]
@@ -324,6 +325,28 @@ mod tests {
     use crate::operator::Operator;
     use crate::secret::sha256_hex;
     use rusqlite::{Connection, OptionalExtension};
+
+    #[test]
+    fn agent_notifications_migration_preserves_existing_privacy_and_defaults_off() {
+        let mut conn = Connection::open_in_memory().unwrap();
+        let old = MIGRATIONS.len() - 1;
+        crate::db::migrate_component(&mut conn, COMPONENT, &MIGRATIONS[..old]).unwrap();
+        conn.execute(
+            "INSERT INTO hat_push_policies(hat_id, owner_id, muted, details, generic_title)
+            SELECT id, owner_id, 1, 1, 1 FROM hats",
+            [],
+        )
+        .unwrap();
+        crate::db::migrate_component(&mut conn, COMPONENT, MIGRATIONS).unwrap();
+        let policy: (bool, bool, bool, bool) = conn
+            .query_row(
+                "SELECT muted, details, generic_title, agent_notifications FROM hat_push_policies LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+            )
+            .unwrap();
+        assert_eq!(policy, (true, true, true, false));
+    }
 
     #[test]
     fn per_agent_source_migration_preserves_the_scalar_fallback_and_revision() {

@@ -285,6 +285,7 @@ async fn each_hat_has_a_policy_that_can_be_set() {
     assert_eq!(
         policies,
         [PushPolicyItem {
+            agent_notifications: false,
             hat_id: hat_id.clone(),
             muted: false,
             details: false,
@@ -292,6 +293,7 @@ async fn each_hat_has_a_policy_that_can_be_set() {
         }]
     );
     let quiet = PushPolicyRequest {
+        agent_notifications: false,
         muted: true,
         details: false,
         generic_title: true,
