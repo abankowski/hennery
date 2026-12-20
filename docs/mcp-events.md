@@ -43,7 +43,7 @@ Callbacks and secrets are sealed with the existing gateway master key and are
 never included in event rows or diagnostics. Keep that key with collector backups.
 Egress enforces public HTTPS addresses, no redirects and bounded time/body limits.
 
-For beta debugging set `RUST_LOG=hennery_events=debug` (combine with your usual
+For beta debugging set `RUST_LOG=info,hennery_events=debug` (combine with your usual
 filters as needed) and restart the collector. The normal rotating collector log
 records server-generated trace IDs, fixed profile/method categories, protocol
 rejections, stream active/event/heartbeat/closed lifecycle and delivery attempt,

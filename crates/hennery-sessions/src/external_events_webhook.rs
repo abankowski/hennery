@@ -182,6 +182,22 @@ pub fn configure(state: &AppState, key: Arc<MasterKey>, egress: Egress) -> Resul
     Ok(())
 }
 
+// Every new incarnation, including an expired tuple, shares transactional admission.
+fn admit_incarnation_in(tx: &rusqlite::Transaction<'_>, owner: &str, session: &str, now: i64) -> Result<()> {
+    let count:i64=tx.query_row("SELECT count(*) FROM external_event_subscriptions WHERE owner_id=?1 AND expires_at>?2 AND state NOT IN ('revoked','expired')",params![owner,now],|r|r.get(0))?;
+    let session_count:i64=tx.query_row("SELECT count(*) FROM external_event_subscriptions WHERE owner_id=?1 AND session_id=?2 AND expires_at>?3 AND state NOT IN ('revoked','expired')",params![owner,session,now],|r|r.get(0))?;
+    let pending: i64 = tx.query_row(
+        "SELECT count(*) FROM external_event_deliveries WHERE owner_id=?1 AND state IN ('pending','leased')",
+        params![owner],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        count < 100 && session_count < 20 && pending < 10_000,
+        "subscription_limit"
+    );
+    Ok(())
+}
+
 pub(crate) async fn subscribe(state: &AppState, identity: &ExternalIdentity, value: Value) -> Result<Value> {
     ensure!(identity.client.read_events, "external_forbidden");
     let input: Input = serde_json::from_value(value).map_err(|_| anyhow::anyhow!("invalid_arguments"))?;
@@ -259,14 +275,11 @@ pub(crate) async fn subscribe(state: &AppState, identity: &ExternalIdentity, val
                     "DELETE FROM external_event_subscriptions WHERE owner_id=?1 AND id=?2",
                     params![state.store.owner_id(), id],
                 )?;
+                admit_incarnation_in(&tx, state.store.owner_id(), &input.arguments.session_id, now)?;
                 (deterministic_id.clone(), next_generation, false)
             }
             None => {
-                let count:i64=tx.query_row("SELECT count(*) FROM external_event_subscriptions WHERE owner_id=?1 AND expires_at>?2 AND state NOT IN ('revoked','expired')",params![state.store.owner_id(),now],|r|r.get(0))?;
-                let session_count:i64=tx.query_row("SELECT count(*) FROM external_event_subscriptions WHERE owner_id=?1 AND session_id=?2 AND expires_at>?3 AND state NOT IN ('revoked','expired')",params![state.store.owner_id(),input.arguments.session_id,now],|r|r.get(0))?;
-                ensure!(count < 100 && session_count < 20, "subscription_limit");
-                let pending:i64=tx.query_row("SELECT count(*) FROM external_event_deliveries WHERE owner_id=?1 AND state IN ('pending','leased')",params![state.store.owner_id()],|r|r.get(0))?;
-                ensure!(pending < 10_000, "subscription_limit");
+                admit_incarnation_in(&tx, state.store.owner_id(), &input.arguments.session_id, now)?;
                 (deterministic_id.clone(), next_generation, false)
             }
         };
@@ -685,5 +698,191 @@ mod delivery_tests {
         assert_eq!(requests.lock().unwrap().len(), 3);
         unsubscribe(&state, &identity, input.clone()).unwrap();
         unsubscribe(&state, &identity, input).unwrap();
+    }
+    fn regression_fixture() -> (tempfile::TempDir, AppState, ExternalIdentity, Value) {
+        use base64::Engine;
+        let dir = tempfile::tempdir().unwrap();
+        let db = dir.path().join("delivery.db");
+        let hosts = Hosts::open(&db).unwrap();
+        hosts
+            .register(
+                "host",
+                &Enrollment {
+                    public_key: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
+                    name: "test".into(),
+                    host_version: "test".into(),
+                    platform: "test".into(),
+                },
+                0,
+            )
+            .unwrap();
+        let hat = hosts.host("host").unwrap().unwrap().default_hat_id;
+        let store = crate::store::Store::open(&db).unwrap();
+        store
+            .create_session("s", "host", "fake", "/project", &hat, None)
+            .unwrap();
+        let (_client, token) = store
+            .issue_external_client(&crate::external_clients::NewClient {
+                label: "test".into(),
+                hat_id: hat,
+                roots: vec![crate::external_clients::RootGrant {
+                    host_id: "host".into(),
+                    root: "/project".into(),
+                }],
+                read_metadata: true,
+                read_events: true,
+                existing_sessions: true,
+                expires_in_days: 1,
+                ..Default::default()
+            })
+            .unwrap();
+        let identity = store.authenticate_external(&token).unwrap().unwrap();
+        let state = AppState::new(store, hosts, Operator::open(&db).unwrap());
+        configure(
+            &state,
+            Arc::new(MasterKey::from_bytes([9; 32])),
+            Egress::new(hennery_kernel::egress::Timeouts::DEFAULT).unwrap(),
+        )
+        .unwrap();
+        let secret = format!("whsec_{}", base64::engine::general_purpose::STANDARD.encode([7u8; 32]));
+
+        *state.external_events.get().unwrap().transport.lock().unwrap() = Some(Arc::new(|request| {
+            let body: Value = serde_json::from_slice(request.body().unwrap().as_bytes().unwrap()).unwrap();
+            Ok(serde_json::to_vec(&json!({"challenge":body["challenge"]})).unwrap())
+        }));
+        let input = json!({"name":"hennery.turn.ended","arguments":{"session_id":"s"},"delivery":{"mode":"webhook","url":"https://example.com/regression","secret":secret},"cursor":null});
+        (dir, state, identity, input)
+    }
+
+    #[tokio::test]
+    async fn expired_incarnation_obeys_session_owner_and_pending_admission() {
+        let (_dir, state, identity, input) = regression_fixture();
+        subscribe(&state, &identity, input.clone()).await.unwrap();
+        state
+            .store
+            .create_session(
+                "other",
+                "host",
+                "fake",
+                "/project",
+                &identity.client.hat_id.clone().unwrap(),
+                None,
+            )
+            .unwrap();
+        for (case, count) in [("session", 20), ("owner", 100), ("pending", 1)] {
+            state
+                .store
+                .conn()
+                .execute("UPDATE external_event_subscriptions SET expires_at=0", [])
+                .unwrap();
+            let session = if case == "session" { "s" } else { "other" };
+            state.store.conn().execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<?1)
+              INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,generation,expires_at,state,activation_watermark,scan_watermark)
+              SELECT owner_id,'filler-'||x,grant_id,grant_revision,'filler-'||x,?2,name,generation,?3,'active',0,0 FROM external_event_subscriptions,n WHERE expires_at=0",params![count,session,unix_now()+3600]).unwrap();
+            if case == "pending" {
+                state.store.conn().execute("WITH RECURSIVE n(x) AS (SELECT 1 UNION ALL SELECT x+1 FROM n WHERE x<10000) INSERT INTO external_event_facts(owner_id,session_id,source_event_id,name,event_id,timestamp,data) SELECT ?1,'other',100000+x,'hennery.turn.ended','quota-'||x,?2,'{}' FROM n",params![state.store.owner_id(),hennery_kernel::secret::rfc3339(unix_now())]).unwrap();
+                state.store.conn().execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,next_attempt_at) SELECT owner_id,'filler-1',sequence,1,0 FROM external_event_facts WHERE event_id LIKE 'quota-%'",[]).unwrap();
+            }
+            let error = subscribe(&state, &identity, input.clone()).await.unwrap_err();
+            assert_eq!(error.to_string(), "subscription_limit", "{case}");
+            assert_eq!(
+                state
+                    .store
+                    .conn()
+                    .query_row(
+                        "SELECT count(*) FROM external_event_subscriptions WHERE expires_at=0",
+                        [],
+                        |r| r.get::<_, i64>(0)
+                    )
+                    .unwrap(),
+                1,
+                "rejection rolls back expired-row deletion"
+            );
+            state
+                .store
+                .conn()
+                .execute("DELETE FROM external_event_subscriptions WHERE id LIKE 'filler-%'", [])
+                .unwrap();
+            state
+                .store
+                .conn()
+                .execute("DELETE FROM external_event_facts WHERE event_id LIKE 'quota-%'", [])
+                .unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn retention_preserves_gaps_for_suspended_and_verifying_retryable_work() {
+        let (_dir, state, identity, input) = regression_fixture();
+        for (index, (subscription_state, delivery_state, last_error, gap)) in [
+            ("suspended", "pending", None, true),
+            ("suspended", "leased", None, true),
+            ("suspended", "failed", Some("http_4xx"), true),
+            ("verifying", "pending", None, true),
+            ("verifying", "failed", Some("http_4xx"), true),
+            ("suspended", "failed", Some("event_rejected"), false),
+            ("suspended", "accepted", None, false),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let subscription = subscribe(&state, &identity, input.clone()).await.unwrap();
+            let id = subscription["id"].as_str().unwrap();
+            {
+                let mut conn = state.store.conn();
+                let tx = conn.transaction().unwrap();
+                super::super::external_events::record_in(
+                    &tx,
+                    state.store.owner_id(),
+                    &hennery_proto::rest::EventDto {
+                        event_id: 90000 + index as i64,
+                        session_id: "s".into(),
+                        host_seq: None,
+                        kind: "turn_ended".into(),
+                        body: json!({"outcome":"completed"}),
+                        ts: hennery_kernel::secret::rfc3339(unix_now() - 8 * 86400),
+                    },
+                )
+                .unwrap();
+                tx.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,state,next_attempt_at,last_error) SELECT ?1,?2,MAX(sequence),1,?3,0,?4 FROM external_event_facts",params![state.store.owner_id(),id,delivery_state,last_error]).unwrap();
+                tx.execute("UPDATE external_event_subscriptions SET state=?2,scan_watermark=(SELECT MAX(sequence) FROM external_event_facts) WHERE id=?1",params![id,subscription_state]).unwrap();
+                super::super::external_events::fanout_in(&tx, state.store.owner_id(), unix_now()).unwrap();
+                tx.commit().unwrap();
+            }
+            let status: String = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT state FROM external_event_subscriptions WHERE id=?1",
+                    [id],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            if gap {
+                assert_eq!(status, "gap", "{subscription_state}/{delivery_state}/{last_error:?}");
+                assert_eq!(
+                    state
+                        .store
+                        .conn()
+                        .query_row(
+                            "SELECT last_error FROM external_event_subscriptions WHERE id=?1",
+                            [id],
+                            |r| r.get::<_, String>(0)
+                        )
+                        .unwrap(),
+                    "retention_gap"
+                );
+                assert_eq!(
+                    subscribe(&state, &identity, input.clone())
+                        .await
+                        .unwrap_err()
+                        .to_string(),
+                    "resubscribe_required"
+                );
+            } else {
+                assert_ne!(status, "gap");
+            }
+            unsubscribe(&state, &identity, input.clone()).unwrap();
+        }
     }
 }
