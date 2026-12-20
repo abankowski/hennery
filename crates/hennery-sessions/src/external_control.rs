@@ -203,6 +203,14 @@ struct Lifecycle {
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct Close {
+    request_key: String,
+    session_id: String,
+    #[serde(default)]
+    archive: bool,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Cancel {
     request_key: String,
     session_id: String,
@@ -263,6 +271,7 @@ pub(crate) fn is_control_tool(tool: &str) -> bool {
             | "session_park"
             | "session_resume"
             | "session_close"
+            | "session_archive"
             | "operation_get"
             | "session_wait"
             | "session_read"
@@ -318,7 +327,14 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
             ),
             (
                 "session_close",
-                "Explicitly close a session without deleting its transcript or other sessions.",
+                "Close a session, retaining its history. Set archive true to prevent resume after close completes. A managed workspace may be cleaned up after archiving. Executes with existing session control consent without additional confirmation.",
+                json!({"request_key":id,"session_id":id,"archive":{"type":"boolean","default":false}}),
+                vec!["request_key", "session_id"],
+                false,
+            ),
+            (
+                "session_archive",
+                "Archive a closed session, retaining its history and preventing resume. A managed workspace may be cleaned up after archiving. Executes with existing session control consent without additional confirmation.",
                 json!({"request_key":id,"session_id":id}),
                 vec!["request_key", "session_id"],
                 false,
@@ -437,7 +453,12 @@ pub(crate) async fn invoke(state: &AppState, identity: &ExternalIdentity, tool: 
                     ensure!(short(&q.session_id) && short(&q.turn_id), "invalid_arguments");
                     q.request_key
                 }
-                "session_park" | "session_resume" | "session_close" => {
+                "session_close" => {
+                    let q: Close = decode(args.clone())?;
+                    ensure!(short(&q.session_id), "invalid_arguments");
+                    q.request_key
+                }
+                "session_park" | "session_resume" | "session_archive" => {
                     let q: Lifecycle = decode(args.clone())?;
                     ensure!(short(&q.session_id), "invalid_arguments");
                     q.request_key
@@ -827,7 +848,11 @@ async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result
         }
         "session_resume" => crate::api::resume_authorized(state_, id, external).await,
         "session_park" => crate::api::park_authorized(state_, id, external).await,
-        "session_close" => crate::api::close_authorized(state_, id, external).await,
+        "session_close" => {
+            let q: Close = decode(args)?;
+            crate::api::close_with_archive_authorized(state_, id, q.archive, external).await
+        }
+        "session_archive" => crate::workspaces::archive_authorized(state_, id, external).await,
         "session_cancel" => crate::api::cancel_authorized(state_, id, external).await,
         _ => anyhow::bail!("unknown_tool"),
     };
@@ -2185,5 +2210,202 @@ mod tests {
             .store
             .external_guard_in(&state.store.conn(), &command, Some(("host", "/project", &hat)))
             .unwrap();
+    }
+    #[tokio::test]
+    async fn archive_uses_existing_control_consent_and_durable_retry_receipts() {
+        let (_dir, state, identity) = world();
+        state.store.ingest("session", 2, &SessionBody::SessionClosed).unwrap();
+        let args = json!({"request_key":"archive","session_id":"session"});
+        let first = state
+            .store
+            .external_admit(&identity, "session_archive", "archive", &args)
+            .unwrap();
+        let (mut command, args) = state.store.external_pending().unwrap().remove(0);
+        execute(&state, &mut command, args.clone()).await.unwrap();
+        let receipt = state
+            .store
+            .external_admit(&identity, "session_archive", "archive", &args)
+            .unwrap();
+        assert_eq!(receipt.operation_id, first.operation_id);
+        assert_eq!(receipt.state, "completed");
+        assert_eq!(receipt.result.as_ref().unwrap()["lifecycle"], "archived");
+        assert_eq!(
+            state.store.find_session("session").unwrap().unwrap().lifecycle,
+            "archived"
+        );
+        assert!(
+            state
+                .store
+                .external_admit(&identity, "session_close", "archive", &args)
+                .unwrap_err()
+                .to_string()
+                .contains("request_key_conflict")
+        );
+        let mut forbidden = identity.clone();
+        forbidden.client.control_sessions = false;
+        assert!(
+            invoke(&state, &forbidden, "session_archive", args)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("external_control_forbidden")
+        );
+    }
+
+    #[test]
+    fn archive_close_default_preserves_legacy_request_digest_and_scoped_admission() {
+        let (_dir, state, identity) = world();
+        let args = json!({"request_key":"close","session_id":"session"});
+        let old = state
+            .store
+            .external_admit(&identity, "session_close", "close", &args)
+            .unwrap();
+        let explicit = json!({"request_key":"close","session_id":"session","archive":false});
+        assert_eq!(
+            state
+                .store
+                .external_admit(&identity, "session_close", "close", &explicit)
+                .unwrap()
+                .operation_id,
+            old.operation_id
+        );
+        let archive = json!({"request_key":"close","session_id":"session","archive":true});
+        assert!(
+            state
+                .store
+                .external_admit(&identity, "session_close", "close", &archive)
+                .unwrap_err()
+                .to_string()
+                .contains("request_key_conflict")
+        );
+        assert!(
+            state
+                .store
+                .external_admit(
+                    &identity,
+                    "session_archive",
+                    "other",
+                    &json!({"request_key":"other","session_id":"outside-scope"})
+                )
+                .is_err()
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_revoked_before_handoff_does_not_change_later_ordinary_close() {
+        for newer_archive in [false, true] {
+            let (_dir, state, identity) = world();
+            let command = admitted(&state, &identity, "session_close");
+            state
+                .store
+                .record_close_with_archive_authorized("session", true, Some(&command))
+                .unwrap();
+            if newer_archive {
+                state
+                    .store
+                    .record_close_with_archive_authorized("session", true, None)
+                    .unwrap();
+            }
+            state.store.revoke_external_client(&command.client_id).unwrap();
+            let future = async { panic!("revoked close must not be sent") };
+            assert!(
+                guarded_request(&state, Some(&command), "close", "request", future)
+                    .await
+                    .is_err()
+            );
+            let archive: bool = state
+                .store
+                .conn()
+                .query_row(
+                    "SELECT archive_requested FROM sessions WHERE owner_id = ?1 AND id='session'",
+                    [state.store.owner_id()],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(archive, newer_archive);
+            let response = crate::api::close_authorized(state.clone(), "session".into(), None).await;
+            assert!(response.status().is_success());
+            assert_eq!(
+                state.store.find_session("session").unwrap().unwrap().lifecycle,
+                if newer_archive { "archived" } else { "closed" }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn archive_fact_recovers_receipt_after_crash_before_finish() {
+        for tool in ["session_archive", "session_close"] {
+            for already_archived in [false, true] {
+                let (_dir, state, identity) = world();
+                state.store.ingest("session", 2, &SessionBody::SessionClosed).unwrap();
+                if already_archived {
+                    let response = crate::workspaces::archive_authorized(state.clone(), "session".into(), None).await;
+                    assert!(response.status().is_success());
+                }
+                let command = admitted(&state, &identity, tool);
+                let response = if tool == "session_close" {
+                    crate::api::close_with_archive_authorized(state.clone(), "session".into(), true, Some(command))
+                        .await
+                } else {
+                    crate::workspaces::archive_authorized(state.clone(), "session".into(), Some(command)).await
+                };
+                assert!(response.status().is_success());
+                state.store.external_recover_operations().unwrap();
+                let receipt = state.store.external_operation(&identity, None, Some(tool)).unwrap();
+                assert_eq!(receipt.state, "completed");
+                assert_eq!(receipt.result.unwrap()["lifecycle"], "archived");
+            }
+        }
+    }
+    #[test]
+    fn archive_active_close_recovers_receipt_after_archive_fact_commits() {
+        let (_dir, state, identity) = world();
+        let command = admitted(&state, &identity, "session_close");
+        state
+            .store
+            .record_close_with_archive_authorized("session", true, Some(&command))
+            .unwrap();
+        state
+            .store
+            .conn()
+            .execute(
+                "UPDATE external_operations SET request_id='close-request' WHERE owner_id = ?1 AND id=?2",
+                rusqlite::params![state.store.owner_id(), command.operation_id],
+            )
+            .unwrap();
+        state.store.ingest("session", 2, &SessionBody::SessionClosed).unwrap();
+        state.store.external_recover_operations().unwrap();
+        let receipt = state
+            .store
+            .external_operation(&identity, None, Some("session_close"))
+            .unwrap();
+        assert_eq!(receipt.state, "completed");
+        assert_eq!(
+            receipt.result.unwrap(),
+            json!({"session_id":"session","lifecycle":"archived"})
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_immediate_close_recovers_committed_receipt_after_crash() {
+        let (_dir, state, identity) = world();
+        let command = admitted(&state, &identity, "session_close");
+        let response =
+            crate::api::close_with_archive_authorized(state.clone(), "session".into(), true, Some(command)).await;
+        assert!(response.status().is_success());
+        assert_eq!(
+            state.store.find_session("session").unwrap().unwrap().lifecycle,
+            "archived"
+        );
+        state.store.external_recover_operations().unwrap();
+        let receipt = state
+            .store
+            .external_operation(&identity, None, Some("session_close"))
+            .unwrap();
+        assert_eq!(receipt.state, "completed");
+        assert_eq!(
+            receipt.result.unwrap(),
+            json!({"session_id":"session","lifecycle":"archived"})
+        );
     }
 }

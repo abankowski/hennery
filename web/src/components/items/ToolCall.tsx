@@ -85,7 +85,7 @@ function JsonLines({ text }: { text: string }) {
   )
 }
 
-function ContentBlock({ block }: { block: ToolContent }) {
+export function ToolContentBlock({ block }: { block: ToolContent }) {
   switch (block.type) {
     case 'text':
       return <div className="tool-io">{block.text}</div>
@@ -186,7 +186,7 @@ export default function ToolCall({ item, env }: { item: Tool; env: ItemEnv }) {
             </div>
           )}
           {content.map((block, i) => (
-            <ContentBlock key={i} block={block} />
+            <ToolContentBlock key={i} block={block} />
           ))}
           {locations.length > 0 && (
             <ul className="tool-locations">

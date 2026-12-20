@@ -91,7 +91,10 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     const detail = await (await page.request.get(`/api/sessions/${id}`)).json()
     expect(detail.mcp_source_policy.applied).toEqual(detail.mcp_source_policy.requested)
     expect(detail.mcp_delivery.mode).toBe('managed_plus_native')
-    expect(detail.mcp_delivery.servers).toBe(1)
+    const managed = ['hennery_files', 'hennery_work']
+    expect(detail.mcp_delivery.servers).toBe(managed.length)
+    const resumed = readFileSync(receipt, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method === 'session/load').at(-1)
+    expect(resumed.params.mcpServers.map((server: { name: string }) => server.name).sort()).toEqual(managed)
 
     // Same host, another hat, different source permission while the first runs.
     await page.goto('/hats')
@@ -101,7 +104,9 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     await expect(page.getByRole('combobox', { name: 'Codex MCP sources', exact: true })).toHaveValue('legacy')
     // Build an equal-revision destination through public API transitions below.
     if (width === 390) await page.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('legacy')
+    const creation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/hats')
     await page.getByRole('button', { name: 'Create', exact: true }).click()
+    expect((await creation).status()).toBe(201)
     const hats = await (await page.request.get('/api/hats')).json()
     let restricted = hats.find((hat: { name: string }) => hat.name === 'Restricted')
     expect(restricted.mcp_source_policy).toBe('legacy')

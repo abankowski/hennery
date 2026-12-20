@@ -518,6 +518,55 @@ fn queue_changes_are_durable_events_seen_by_every_window() {
 }
 
 #[test]
+fn large_pdfs_survive_queue_edit_and_delivery_without_base64_inflation() {
+    for size in [2, 5] {
+        let w = World::new();
+        let (hub, mut rx) = host(vec![Capability::Files]);
+        let data = STANDARD.encode(vec![b'p'; size * 1024 * 1024]);
+        let checked = content::check(vec![
+            json!({"type":"file","name":"report.pdf","mimeType":"application/pdf","data":data}),
+        ])
+        .unwrap();
+        let id = w.store.enqueue_operator_prompt("session", &checked).unwrap();
+        w.store.edit_operator_prompt("session", &id, "Read this PDF").unwrap();
+        assert!(w.dispatch(&hub));
+        let (_, _, sent) = prompt(&mut rx);
+        assert!(
+            sent.iter()
+                .any(|block| block["type"] == "file" && block["data"] == data)
+        );
+    }
+}
+
+#[test]
+fn attachment_budget_accepts_four_full_prompts_and_is_reclaimed_on_removal() {
+    let w = World::new();
+    let data = STANDARD.encode(vec![b'p'; 4 * 1024 * 1024]);
+    let checked = content::check(
+        (0..4)
+            .map(|n| json!({"type":"file","name":format!("report-{n}.pdf"),"mimeType":"application/pdf","data":data}))
+            .collect(),
+    )
+    .unwrap();
+    let mut ids = Vec::new();
+    for _ in 0..4 {
+        ids.push(w.store.enqueue_operator_prompt("session", &checked).unwrap());
+    }
+    assert_eq!(
+        w.store
+            .enqueue_operator_prompt("session", &checked)
+            .unwrap_err()
+            .to_string(),
+        "queue_full"
+    );
+    w.store
+        .edit_operator_prompt("session", &ids[0], "Edited at the attachment budget")
+        .unwrap();
+    w.store.remove_operator_prompt("session", &ids[0]).unwrap();
+    w.store.enqueue_operator_prompt("session", &checked).unwrap();
+}
+
+#[test]
 fn queue_bounds_include_images_edits_and_the_shared_parent_fifo() {
     let w = World::new();
     for _ in 0..32 {
@@ -546,13 +595,7 @@ fn queue_bounds_include_images_edits_and_the_shared_parent_fifo() {
         json!({"type":"image","mimeType":"image/png","data":STANDARD.encode(image)}),
     ])
     .unwrap();
-    assert_eq!(
-        w.store
-            .enqueue_operator_prompt("session", &image)
-            .unwrap_err()
-            .to_string(),
-        "queue_full"
-    );
+    w.store.enqueue_operator_prompt("session", &image).unwrap();
 }
 
 #[test]

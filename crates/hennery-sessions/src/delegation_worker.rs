@@ -15,11 +15,18 @@ struct Reconciliation {
     attention: String,
     notifications: String,
 }
-pub fn after_startup(state: &AppState) {
+pub(crate) fn install_push_guard(state: &AppState) {
     let store = state.store.clone();
     state.push.set_guard(std::sync::Arc::new(move |notice| {
-        store.delegation_push_current(notice).unwrap_or(false)
+        store.work_push_current(notice).unwrap_or(false) && store.delegation_push_current(notice).unwrap_or(false)
     }));
+}
+
+pub fn after_startup(state: &AppState) {
+    if state.delegation_started.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    install_push_guard(state);
     // Host probes can take seconds each. Deadlines and push reconciliation
     // must keep their own bounded cadence while a dispatch page waits on I/O.
     let reconciliation_state = state.clone();

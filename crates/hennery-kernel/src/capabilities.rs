@@ -33,6 +33,7 @@ pub fn features() -> Vec<String> {
         "session_defaults".to_owned(),
         "skills".to_owned(),
         "hook_sets".to_owned(),
+        "native_work".to_owned(),
     ]
 }
 
@@ -76,7 +77,7 @@ mod tests {
         );
         assert_eq!(
             body,
-            serde_json::json!({"mode": "full", "features": ["mcp_connections", "mcp_stdio", "mcp_oauth", "web_push", "session_defaults", "skills", "hook_sets"],
+            serde_json::json!({"mode": "full", "features": ["mcp_connections", "mcp_stdio", "mcp_oauth", "web_push", "session_defaults", "skills", "hook_sets", "native_work"],
                 "collector_version": env!("CARGO_PKG_VERSION")})
         );
     }

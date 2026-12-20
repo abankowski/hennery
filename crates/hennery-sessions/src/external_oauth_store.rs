@@ -20,7 +20,7 @@ pub(crate) const SCOPE: &str = "hennery:discover hennery:sessions:read";
 pub(crate) const TRANSCRIPT_SCOPE: &str = "hennery:sessions:transcript";
 pub(crate) const EVENTS_SCOPE: &str = "hennery:events:subscribe";
 pub(crate) const CONTROL_SCOPE: &str = "hennery:sessions:control";
-pub(crate) const DEFAULT_SCOPE: &str = "hennery:discover hennery:sessions:read hennery:sessions:transcript hennery:sessions:control hennery:events:subscribe";
+pub(crate) const DEFAULT_SCOPE: &str = "hennery:discover hennery:sessions:read hennery:sessions:transcript hennery:sessions:control hennery:events:subscribe offline_access";
 pub(crate) fn secret(prefix: &str) -> String {
     format!("{prefix}{}", hex::encode(random_bytes::<32>()))
 }
@@ -278,7 +278,14 @@ impl Store {
             m.redirect_uris.iter().any(|r| redirect_matches(r, &a.redirect_uri)),
             "invalid_redirect_uri"
         );
-        let scope = a.scope.as_deref().unwrap_or(SCOPE);
+        // Request renewal by default only when the client supports it.
+        // Explicit scopes remain authoritative, including opting out of renewal.
+        let default_scope = if m.grant_types.iter().any(|g| g == "refresh_token") {
+            "hennery:discover hennery:sessions:read offline_access"
+        } else {
+            SCOPE
+        };
+        let scope = a.scope.as_deref().unwrap_or(default_scope);
         ensure!(scope.len() <= 256, "invalid_scope");
         let mut scopes = std::collections::BTreeSet::new();
         for s in scope.split_ascii_whitespace() {
@@ -449,6 +456,7 @@ impl Store {
             if used != 0 {
                 revoke(&tx, owner, &grant)?;
                 tx.commit()?;
+                tracing::warn!(grant_id = %grant, reason = "authorization_code_reuse", "external OAuth grant revoked");
                 anyhow::bail!("invalid_grant");
             }
             ensure!(expires > now && valid_grant(&tx, owner, &grant)?, "invalid_grant");
@@ -475,10 +483,16 @@ impl Store {
                 if let Some(grant) = old {
                     revoke(&tx, owner, &grant)?;
                     tx.commit()?;
+                    tracing::warn!(grant_id = %grant, reason = "refresh_token_reuse", "external OAuth grant revoked");
+                } else {
+                    tracing::warn!(reason = "refresh_token_not_found", "external OAuth refresh rejected");
                 }
                 anyhow::bail!("invalid_grant");
             };
-            ensure!(expiry > now && valid_grant(&tx, owner, &grant)?, "invalid_grant");
+            if expiry <= now || !valid_grant(&tx, owner, &grant)? {
+                tracing::warn!(grant_id = %grant, reason = "grant_expired_or_inactive", "external OAuth refresh rejected");
+                anyhow::bail!("invalid_grant");
+            }
             if let Some(requested) = r.scope.as_deref() {
                 let requested = requested
                     .split_ascii_whitespace()
@@ -488,7 +502,10 @@ impl Store {
                     .collect::<std::collections::BTreeSet<_>>();
                 // Refresh may repeat the same set in any order. Expansion and
                 // downscoping still require separate policy/explicit consent.
-                ensure!(requested == granted, "invalid_scope");
+                if requested != granted {
+                    tracing::warn!(grant_id = %grant, reason = "scope_mismatch", "external OAuth refresh rejected");
+                    anyhow::bail!("invalid_scope");
+                }
             }
             tx.execute(
                 "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND expires_at<?2",
@@ -510,6 +527,14 @@ impl Store {
         tx.execute("INSERT INTO external_oauth_tokens(owner_id,grant_id,client_id,resource,scope,access_hash,access_expires_at,refresh_hash,expires_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9) ON CONFLICT(owner_id,grant_id) DO UPDATE SET access_hash=excluded.access_hash,access_expires_at=excluded.access_expires_at,refresh_hash=excluded.refresh_hash",
           params![owner,grant,r.client_id,resource,scope,access_hash,access_expiry,refresh_hash,expiry])?;
         tx.commit()?;
+        tracing::info!(
+            grant_id = %grant,
+            grant_type = if r.grant_type == "refresh_token" { "refresh_token" } else { "authorization_code" },
+            expires_in = access_expiry - now,
+            grant_expires_at = expiry,
+            refresh_issued = refresh.is_some(),
+            "external OAuth token issued"
+        );
         Ok(TokenReply {
             access_token: access,
             token_type: "Bearer",
@@ -635,6 +660,41 @@ mod tests {
     }
     const ISSUER: &str = "https://collector.example";
     const RESOURCE: &str = "https://collector.example/mcp/external/hennery";
+    #[test]
+    fn omitted_scope_requests_renewal_only_for_refresh_capable_clients() {
+        let w = World::new();
+        let mut m = w.client();
+        for refresh in [true, false] {
+            m.grant_types = if refresh {
+                vec!["authorization_code".into(), "refresh_token".into()]
+            } else {
+                vec!["authorization_code".into()]
+            };
+            let mut a = w.authorization(&m);
+            a.scope = None;
+            let id = w.store.begin_oauth(&a, &m, RESOURCE).unwrap();
+            let redirect = w.store.consent_oauth(&w.consent(&id), RESOURCE, ISSUER).unwrap();
+            let url = Url::parse(&redirect).unwrap();
+            let token = w
+                .store
+                .exchange_oauth(
+                    &TokenRequest {
+                        grant_type: "authorization_code".into(),
+                        client_id: a.client_id,
+                        resource: RESOURCE.into(),
+                        code: Some(url.query_pairs().find(|(k, _)| k == "code").unwrap().1.into_owned()),
+                        redirect_uri: Some(a.redirect_uri),
+                        code_verifier: Some("a".repeat(43)),
+                        refresh_token: None,
+                        scope: None,
+                        client_secret: None,
+                    },
+                    RESOURCE,
+                )
+                .unwrap();
+            assert_eq!(token.refresh_token.is_some(), refresh);
+        }
+    }
     #[test]
     fn control_and_transcript_require_explicit_requested_consent_and_survive_token_refresh() {
         let w = World::new();

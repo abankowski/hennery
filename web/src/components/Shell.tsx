@@ -23,15 +23,16 @@ import BottomNavigation from './BottomNavigation'
 import { CollectorVersionContext } from './VersionInfo'
 import { usePersistentToggle } from '../hooks/usePersistentToggle'
 import '../styles/shell.css'
+const Work = lazy(() => import('../screens/work/Work'))
 const Settings = lazy(() => import('../screens/Settings'))
 const Defaults = lazy(() => import('../screens/Defaults'))
 const NewSessionFrame = lazy(() => import('./NewSessionFrame'))
 const NewSession = lazy(() => import('../screens/NewSession'))
 export const DESKTOP = '(min-width: 768px)'
 export const COLLECTOR_REFRESH_MS = 150
-function SessionRoute({ id }: { id: string }) {
+function SessionRoute({ id, work }: { id: string; work: boolean }) {
   const list = useSessionScope()?.list
-  return <SessionView id={id} summary={list?.all.get(id)} awaitSummary={!!list && list.loading && !list.error} onRemoved={list?.remove} />
+  return <SessionView id={id} work={work} summary={list?.all.get(id)} awaitSummary={!!list && list.loading && !list.error} onRemoved={list?.remove} />
 }
 function NavigationAction({ view, enabled }: { view: View; enabled: boolean }) {
   const id = view === 'new' ? 'new-session' : `open-${view}` as AppActionId
@@ -42,7 +43,7 @@ function NavigationAction({ view, enabled }: { view: View; enabled: boolean }) {
 function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
   const [collapsed, setCollapsed] = usePersistentToggle('hennery.railCollapsed', false)
   const views = viewsOf(caps.mode)
-  const advertised = views.filter(view => (view !== 'defaults' || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
+  const advertised = views.filter(view => (view !== 'work' || caps.features.includes('native_work')) && (view !== 'defaults' || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
   const current = viewOf(route.name)
   const shown = current !== null && views.includes(current)
   const scope = useSessionScope()
@@ -55,13 +56,14 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus())
   } }, -1)
   return <div className={'app' + (collapsed ? ' app-collapsed' : '') + (route.name === 'session' ? ' app-session' : '')}>
-    {(['needs-you', 'sessions', 'new', 'hosts', 'mcp', 'skills', 'hats', 'defaults', 'settings'] as const).map(view => <NavigationAction key={view} view={view} enabled={views.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (view !== 'defaults' || caps.features.includes('session_defaults'))} />)}
+    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'defaults', 'settings'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (view !== 'defaults' || caps.features.includes('session_defaults'))} />)}
     {caps.features.includes('web_push') && <PushForeground />}
     <NavigationRail views={advertised} current={current} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} />
-    <div className="shell">{!['sessions', 'needs-you', 'session', 'more'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
+    <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
       <Suspense fallback={<p role="status">Loading…</p>}>
       {route.name === 'not_found' ? <Placeholder title="Not found" text="No page lives at this address." />
       : !shown ? <Placeholder title={current ? LABEL[current] : 'hennery'} text="This view is not part of this deployment." />
+      : route.name === 'work' ? caps.features.includes('native_work') ? <Work /> : <Placeholder title="Work" text="This view is not part of this deployment." />
       : route.name === 'sessions' ? <Sessions />
       : route.name === 'needs-you' ? <NeedsYou />
       : route.name === 'more' ? <More views={advertised} />
@@ -72,9 +74,9 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'new' ? <NewSessionFrame><NewSession /></NewSessionFrame>
       : route.name === 'mcp' ? caps.features.includes('mcp_connections') ? <Mcp stdio={caps.features.includes('mcp_stdio')} oauth={caps.features.includes('mcp_oauth')} /> : <Placeholder title="MCP" text="The MCP gateway is not part of this deployment." />
       : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
-      : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} /> : null}
+      : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null}
       </Suspense>
-    </main><BottomNavigation mode={caps.mode} current={current} /></div>
+    </main><BottomNavigation mode={caps.mode} current={current} work={advertised.includes('work')} /></div>
   </div>
 }
 export default function Shell({ route }: { route: Route }) {

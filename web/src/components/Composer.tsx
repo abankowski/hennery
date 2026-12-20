@@ -325,6 +325,7 @@ function SessionComposer({ sessionId, session, capabilities, catalog, configurat
   }
 
   function removeAttachment(n: number) {
+    setDraftError(null)
     keep(atts.filter((a) => a.n !== n))
     edit(withoutMarker(text, n))
   }

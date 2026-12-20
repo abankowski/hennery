@@ -13,6 +13,7 @@ and [repo-local skill](../.agents/skills/hennery-work/SKILL.md). The
    — product, topology, protocol principles, sessions, auth, hats, module
    boundaries, testing. Authoritative where subsystem specs disagree.
 2. Subsystem specs:
+   - [Native Work](specs/2026-12-16-native-work-domain.md) — durable tickets, execution, rules and operator decisions. See the [operator guide](native-work.md).
    - [Native standalone session creation](specs/2026-12-01-native-session-create.md) — session-bound creation with a durable initial task and independent operator lifecycle.
    - [Same-hat peer sessions](specs/2026-11-27-peer-sessions.md) — native agent discovery, bounded canonical history reads and attributed messages between independent sessions, with a separate per-hat policy.
    - [Session files](specs/2026-11-18-session-files.md) — generic prompt files and explicitly published immutable artifact revisions.
@@ -34,7 +35,7 @@ and [repo-local skill](../.agents/skills/hennery-work/SKILL.md). The
      bounded admission, timed reads and negotiated small host authentication.
    - [MCP gateway](specs/2026-09-26-mcp-gateway-design.md) — connections,
      OAuth, per-session tokens, streaming proxy, renderers.
-   - [External session MCP](specs/2026-10-29-external-session-mcp.md) — public HTTPS/OAuth, consent across selected or explicitly future hats/hosts, 30 tools for session control, forms/configuration, queue, usage and images; direct remote Desktop setup and pending live acceptance.
+   - [External session MCP](specs/2026-10-29-external-session-mcp.md) — public HTTPS/OAuth, consent across selected or explicitly future hats/hosts, 31 tools for session control, forms/configuration, queue, usage and images; direct remote Desktop setup and pending live acceptance.
    - [Per-hat, per-ACP MCP sources](specs/2026-10-28-mcp-source-policy.md) —
      independent agent source permissions, compatible fallback/reset revisions
      and attach acknowledgement.

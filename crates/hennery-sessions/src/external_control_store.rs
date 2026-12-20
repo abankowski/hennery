@@ -277,7 +277,7 @@ impl Store {
                 return Ok(());
             }
         } else if transition == "close" {
-            tx.execute("UPDATE sessions SET close_requested=0 WHERE owner_id = ?1 AND id=?2 AND close_requested=1 AND (SELECT intent_event FROM external_operations WHERE owner_id = ?1 AND id=?3)=(SELECT MAX(event_id) FROM events WHERE owner_id = ?1 AND session_id=?2 AND kind='operator_closed')",params![self.owner_id(),command.session_id,command.operation_id])?;
+            tx.execute("UPDATE sessions SET close_requested=0,archive_requested=0 WHERE owner_id = ?1 AND id=?2 AND close_requested=1 AND (SELECT intent_event FROM external_operations WHERE owner_id = ?1 AND id=?3)=(SELECT MAX(event_id) FROM events WHERE owner_id = ?1 AND session_id=?2 AND kind='operator_closed')",params![self.owner_id(),command.session_id,command.operation_id])?;
         } else if transition == "park" {
             tx.execute("UPDATE sessions SET prompt_queue_held=0 WHERE owner_id = ?1 AND id=?2 AND lifecycle='active' AND (SELECT intent_event FROM external_operations WHERE owner_id = ?1 AND id=?3)=(SELECT MAX(event_id) FROM events WHERE owner_id = ?1 AND session_id=?2 AND kind='operator_parked')",params![self.owner_id(),command.session_id,command.operation_id])?;
         }
@@ -352,6 +352,13 @@ impl Store {
             !key.is_empty() && key.len() <= 128 && key.bytes().all(|b| b.is_ascii_graphic()),
             "invalid_request_key"
         );
+        // Preserve the established close request digest when archive is omitted
+        // or explicitly false; true is a distinct durable request.
+        let mut canonical = args.clone();
+        if tool == "session_close" && canonical["archive"] == false {
+            canonical.as_object_mut().expect("validated object").remove("archive");
+        }
+        let args = &canonical;
         let mut raw = serde_json::to_string(args)?;
         ensure!(raw.len() <= 48 * 1024, "invalid_arguments");
         let digest = sha256_hex(serde_json::to_string(&json!([tool, args]))?.as_bytes());
@@ -668,6 +675,9 @@ impl Store {
             if !pending {
                 return Ok(());
             }
+            // A committed archive fact is delivery evidence even when the process
+            // stopped before publishing its terminal receipt. No host handoff is needed.
+            conn.execute("UPDATE external_operations SET state='completed',code=NULL,args=json_object(),result=CASE WHEN tool='session_close' THEN json_object('session_id',session_id,'lifecycle','archived') ELSE json_object('lifecycle','archived') END WHERE owner_id = ?1 AND state IN ('queued','running','uncertain') AND tool IN ('session_archive','session_close') AND EXISTS(SELECT 1 FROM events e WHERE e.owner_id = ?1 AND e.event_id=external_operations.intent_event AND e.session_id=external_operations.session_id AND (e.kind='session_archived' OR (external_operations.tool='session_close' AND e.kind='operator_closed' AND EXISTS(SELECT 1 FROM events a WHERE a.owner_id = ?1 AND a.session_id=e.session_id AND a.kind='session_archived' AND a.event_id>e.event_id))))", [self.owner_id()])?;
             conn.execute("UPDATE external_operations SET state='uncertain',args=CASE WHEN json_extract(result,'$.admission')='pending' THEN args ELSE json_object() END,steering_deadline=NULL,code='delivery_unknown' WHERE owner_id = ?1 AND state='running' AND COALESCE(json_extract(result,'$.admission'),'')<>'confirmed'",[self.owner_id()])?;
         }
         let unsent = {

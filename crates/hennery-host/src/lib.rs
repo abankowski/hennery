@@ -28,6 +28,7 @@ pub mod transport;
 pub mod uplink;
 pub mod usage;
 pub mod walk;
+mod work_github;
 pub mod workspace;
 
 pub use adapter::AgentCommand;

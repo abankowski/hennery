@@ -53,8 +53,7 @@ establish endpoint acceptance only. Debug heartbeat logs can be disabled by usin
 `hennery_events=info`.
 
 Local protocol tests do not establish real-client wake-up compatibility. The
-installed Claude Code version 2.1.325 is below the documented beta requirement
-2.1.345. No Claude/ChatGPT account acceptance, Claude Desktop compatibility,
+documented Claude Code beta requires version 2.1.345 or later and explicit opt-in. No Claude/ChatGPT account acceptance, Claude Desktop compatibility,
 external messaging or deployment is claimed.
 
 Operator diagnostics are available at `/api/external-events` under operator

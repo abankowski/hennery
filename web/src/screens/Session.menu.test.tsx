@@ -57,7 +57,7 @@ describe('SessionView: the header menu', () => {
     expect(trigger()).toHaveAttribute('aria-expanded', 'false')
     expect(document.querySelector('.session-menu-list')).toBeNull()
     openMenu()
-    expect(entries()).toEqual(['Rename', 'New like this', 'Pin to sidebar', 'Do not park', 'Park', 'Close', 'Delete session'])
+    expect(entries()).toEqual(['Rename', 'New like this', 'Pin to sidebar', 'Do not park', 'Park', 'Close', 'Close & Archive', 'Delete session'])
     // Opened from a click or a key, focus goes to its first entry.
     expect(screen.getByRole('button', { name: 'Rename' })).toHaveFocus()
   })
@@ -65,19 +65,19 @@ describe('SessionView: the header menu', () => {
   it('offers no Park when the host does not announce it', async () => {
     await show({}, { hosts: () => json([{ host_id: 'h1', name: 'build-box', capabilities: ['images'] }]) })
     openMenu()
-    expect(entries()).toEqual(['Rename', 'New like this', 'Pin to sidebar', 'Do not park', 'Close', 'Delete session'])
+    expect(entries()).toEqual(['Rename', 'New like this', 'Pin to sidebar', 'Do not park', 'Close', 'Close & Archive', 'Delete session'])
   })
 
   it('offers no Park while the host’s capabilities are unknown', async () => {
     await show({}, { hosts: () => json([{ host_id: 'h1', name: 'build-box' }]) })
     openMenu()
-    expect(entries()).toEqual(['Rename', 'New like this', 'Pin to sidebar', 'Do not park', 'Close', 'Delete session'])
+    expect(entries()).toEqual(['Rename', 'New like this', 'Pin to sidebar', 'Do not park', 'Close', 'Close & Archive', 'Delete session'])
   })
 
   it.each([
-    ['parked', ['Close', 'Delete session']],
-    ['starting', ['Close', 'Delete session']],
-    ['failed', ['Close', 'Delete session']],
+    ['parked', ['Close', 'Close & Archive', 'Delete session']],
+    ['starting', ['Close', 'Close & Archive', 'Delete session']],
+    ['failed', ['Close', 'Close & Archive', 'Delete session']],
     ['closed', ['Archive', 'Delete session']],
     ['archived', ['Delete session']],
   ])('a %s session offers no Park; a closed one no Close', async (lifecycle, offered) => {
@@ -126,7 +126,7 @@ describe('SessionView: the header menu', () => {
     pick('Park')
     await waitFor(() => expect(r.changes()).toEqual(['POST /api/sessions/s1/park']), WAIT)
     openMenu()
-    for (const name of ['Park', 'Close', 'Delete session']) expect(screen.getByRole('button', { name })).toBeDisabled()
+    for (const name of ['Park', 'Close', 'Close & Archive', 'Delete session']) expect(screen.getByRole('button', { name })).toBeDisabled()
     await act(async () => answer(json({ session_id: 's1', lifecycle: 'parked' }, 202)))
     await waitFor(() => expect(screen.getByRole('button', { name: 'Delete session' })).toBeEnabled(), WAIT)
   })

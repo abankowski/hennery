@@ -101,6 +101,9 @@ pub struct ExternalIdentity {
 }
 #[derive(Debug, Clone, Serialize)]
 pub struct SessionMetadata {
+    /// Effective negotiated version; null means it has not been observed.
+    pub acp_protocol: Option<u16>,
+    pub acp_fallback: Option<String>,
     pub work: Option<hennery_view::work::SessionWork>,
     pub agent_session_id: Option<String>,
     pub sidebar_pinned: bool,
@@ -359,7 +362,7 @@ impl Store {
             (1..=50).contains(&limit) && after.len() <= 128 && id.is_none_or(|id| id.len() <= 128),
             "invalid_arguments"
         );
-        let mut stmt=conn.prepare("SELECT s.id,s.host_id,s.hat_id,s.agent,s.cwd,s.title,s.lifecycle,s.activity,s.open_turn_id,s.agent_session_id,s.sidebar_pinned,s.model,s.mode,s.config_axes,s.created_at,s.last_event_at
+        let mut stmt=conn.prepare("SELECT s.id,s.host_id,s.hat_id,s.agent,s.cwd,s.title,s.lifecycle,s.activity,s.open_turn_id,s.agent_session_id,s.sidebar_pinned,s.model,s.mode,s.config_axes,s.created_at,s.last_event_at,s.acp_protocol,s.acp_fallback
           FROM sessions s JOIN external_clients c ON c.owner_id = s.owner_id AND c.id = ?2
           WHERE s.owner_id = ?1 AND s.lifecycle<>'deleted' AND s.id>?3 AND (?4 IS NULL OR s.id=?4)
           AND EXISTS(SELECT 1 FROM hats h WHERE h.owner_id=s.owner_id AND h.id=s.hat_id
@@ -397,6 +400,8 @@ impl Store {
                 |r| {
                     Ok(SessionMetadata {
                         work: None,
+                        acp_protocol: r.get(16)?,
+                        acp_fallback: r.get(17)?,
                         session_id: r.get(0)?,
                         host_id: r.get(1)?,
                         hat_id: r.get(2)?,
@@ -634,6 +639,36 @@ mod tests {
             ..w.grant(true)
         }
     }
+    #[test]
+    fn metadata_reports_negotiated_protocol_and_fallback_without_guessing() {
+        let w = World::new();
+        w.session("one", "/project", &w.hat);
+        let (_, token) = w.store.issue_external_client(&w.grant(true)).unwrap();
+        let identity = w.store.authenticate_external(&token).unwrap().unwrap();
+        for (protocol, fallback) in [
+            (None, None),
+            (Some(1), None),
+            (Some(1), Some("unsupported")),
+            (Some(2), None),
+        ] {
+            w.store
+                .conn()
+                .execute(
+                    "UPDATE sessions SET acp_protocol=?1,acp_fallback=?2 WHERE id='one'",
+                    params![protocol, fallback],
+                )
+                .unwrap();
+            for id in [None, Some("one")] {
+                let rows = w.store.external_sessions(&identity, "", id, 50).unwrap();
+                let row = serde_json::to_value(&rows[0]).unwrap();
+                assert!(row.get("acp_protocol").is_some());
+                assert_eq!(row["acp_protocol"], serde_json::json!(protocol));
+                assert!(row.get("acp_fallback").is_some());
+                assert_eq!(row["acp_fallback"], serde_json::json!(fallback));
+            }
+        }
+    }
+
     #[test]
     fn selected_hats_and_hosts_intersect_for_metadata_transcripts_and_control() {
         use crate::external_control_store::{placement, session_scope};

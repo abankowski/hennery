@@ -241,11 +241,37 @@
     },
     {
       "name": "session_close",
-      "description": "Close one direct child and cancel its unstarted follow-ups. Does not delete files, cascade or delete sessions. Mutations use a durable operation_key scoped to this caller session across tool names, including token rotation. Retry the same canonical typed request with the same key to retrieve its receipt; changed requests return operation_conflict. Delivery is not completion.",
+      "description": "Close one direct child and cancel its unstarted follow-ups. Set archive true to retain history and prevent resume after close completes. A managed workspace may be cleaned up after archiving. Executes under the existing delegation grant without additional confirmation. Mutations use a durable operation_key scoped to this caller session across tool names, including token rotation. Retry the same canonical typed request with the same key to retrieve its receipt; changed requests return operation_conflict. Delivery is not completion.",
       "inputSchema": {
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "title": "CloseArgs",
-        "description": "Close one direct child. Does not delete sessions or clean files.",
+        "description": "Close one direct child. Archiving retains history, prevents resume and may clean up a managed workspace.",
+        "type": "object",
+        "properties": {
+          "operation_key": {
+            "type": "string"
+          },
+          "child_id": {
+            "type": "string"
+          },
+          "archive": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false,
+        "required": [
+          "operation_key",
+          "child_id"
+        ]
+      }
+    },
+    {
+      "name": "session_archive",
+      "description": "Archive a closed direct child, retaining history and preventing resume. A managed workspace may be cleaned up after archiving. Executes under the existing delegation grant without additional confirmation. Mutations use a durable operation_key scoped to this caller session across tool names, including token rotation. Retry the same canonical typed request with the same key to retrieve its receipt; changed requests return operation_conflict. Delivery is not completion.",
+      "inputSchema": {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "title": "ArchiveArgs",
+        "description": "Archive a closed direct child, retaining history and preventing resume.",
         "type": "object",
         "properties": {
           "operation_key": {

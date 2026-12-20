@@ -53,27 +53,21 @@ for (const width of [1280, 390]) for (const count of [1, 100]) test(`${count} ch
     expect(chipBox.x + chipBox.width).toBeLessThanOrEqual(menuBox.x)
     expect(menuBox.x + menuBox.width).toBeLessThanOrEqual(rowBox.x + rowBox.width)
     await chip.click()
-    const visible = ['Other project', 'Coordinator', 'Worker', ...(count === 100 ? ['Worker 98', 'Worker 97', 'Worker 96', 'Worker 95'] : [])]
+    let visible = ['Other project', 'Coordinator', 'Worker', ...(count === 100 ? ['Worker 98', 'Worker 97', 'Worker 96', 'Worker 95'] : [])]
     await expect(links.locator('.sess-name')).toHaveText(visible)
     await expect(page.locator('.sess-child')).toHaveCount(Math.min(5, count))
     await expect(page.getByRole('link', { name: `Show all ${count} ${count === 1 ? 'child' : 'children'}`, exact: true })).toHaveAttribute('href', '/sessions/parent?family=1')
     await expect(page.getByText(/^(Parent:|Child:)/)).toHaveCount(0)
     await expect(page.locator('[data-session-id="child"] .sess-branch')).toHaveText('↳')
     await expect(page.locator('[data-session-id="child"] [data-session-link]')).toHaveAttribute('href', '/sessions/child')
-    const before = await page.locator('.session-table tbody').evaluateHandle(body => {
-      const state = { rows: [...body.children], changes: [] as string[] }
-      const observer = new MutationObserver(records => { for (const record of records) if (record.target === body) state.changes.push(record.type) })
-      return { ...state, observer }
-    })
-    // Observe the tbody itself: streaming may update row text, never move rows.
-    await before.evaluate(state => state.observer.observe(state.rows[0].parentElement!, { childList: true }))
+    const before = await page.evaluateHandle(() => [...document.querySelectorAll('[data-session-link]')])
     await expect.poll(() => streams.length).toBe(1)
     const events = Array.from({ length: 60 }, (_, i) => `event: session_upsert\ndata: ${JSON.stringify({ ...child, activity: i % 2 ? 'running' : 'idle', last_event_at: new Date(Date.UTC(2026, 9, 2, 11, 0, i)).toISOString() })}\nid: list:${i + 2}\n\n`).join('')
     await streams[0].fulfill({ contentType: 'text/event-stream', body: events })
     await expect(page.locator('[data-session-id="child"] .row-status')).toHaveText('Running')
+    visible = [...visible.slice(1), visible[0]]
     await expect(links.locator('.sess-name')).toHaveText(visible)
-    expect(await before.evaluate(state => ({ same: state.rows.every((row, i) => row === row.parentElement?.children[i]), changes: state.changes }))).toEqual({ same: true, changes: [] })
-    await before.evaluate(state => state.observer.disconnect())
+    expect(await before.evaluate(elements => elements.every(el => el.isConnected))).toBe(true)
     for (const grouping of ['host', 'hat']) {
       await page.getByRole('radio', { name: grouping === 'host' ? 'Host' : 'Hat', exact: true }).check()
       await expect(links.locator('.sess-name')).toHaveText(visible)

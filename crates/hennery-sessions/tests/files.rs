@@ -260,3 +260,78 @@ fn deleting_a_generic_input_leaves_a_durable_host_cleanup_request() {
     w.store.file_cleanup_done("host", "session").unwrap();
     assert!(w.store.file_cleanup_pending("host").unwrap().is_empty());
 }
+
+#[test]
+fn ticket_delivery_tracks_a_pinned_revision_loss_and_recovery_without_reopening_work() {
+    use hennery_sessions::tickets::{CreateTicket, UpdateTicket};
+    let w = World::new();
+    let a = w.publish(&request("deliver"), b"report");
+    let ticket=w.store.create_ticket(&w.hat,"operator",&serde_json::from_value::<CreateTicket>(json!({"request_key":"capture","title":"Deliver the report","criteria":[{"text":"Read the report","evidence":"Reviewed"}]})).unwrap()).unwrap();
+    let href = format!("/api/sessions/session/artifacts/{}/{}", a.artifact_id, a.revision);
+    let finish = |result: &str| UpdateTicket {
+        request_key: "finish".into(),
+        expected_version: ticket.version,
+        status: Some("done".into()),
+        result: Some(result.into()),
+        ..Default::default()
+    };
+    assert!(
+        w.store
+            .update_ticket(
+                &w.hat,
+                &ticket.id,
+                "operator",
+                &finish(&href.replace("/session/", "/other/"))
+            )
+            .is_err()
+    );
+    let done = w
+        .store
+        .update_ticket(&w.hat, &ticket.id, "operator", &finish(&href))
+        .unwrap();
+    let observations =
+        || serde_json::to_value(w.store.ticket_results(&w.hat, &ticket.id, None).unwrap()).unwrap()["results"].clone();
+    assert_eq!(observations()[0]["availability"], "available");
+    assert_eq!(observations()[0]["href"], href);
+    std::fs::remove_file(w._dir.path().join("attachments").join(a.sha256)).unwrap();
+    assert_eq!(observations()[0]["availability"], "lost");
+    assert!(observations()[0]["href"].is_null());
+    assert_eq!(w.store.get_ticket(&w.hat, &ticket.id).unwrap().version, done.version);
+    let restored = w
+        .store
+        .update_ticket(
+            &w.hat,
+            &ticket.id,
+            "operator",
+            &UpdateTicket {
+                request_key: "restore".into(),
+                expected_version: done.version,
+                result: Some("The report contains three reviewed entries.".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    assert_eq!(restored.status, "done");
+    assert_eq!(observations()[0]["availability"], "available");
+    assert_eq!(observations()[1]["result"], href);
+    assert_eq!(observations()[1]["criteria"][0]["evidence"], "Reviewed");
+}
+
+#[test]
+fn external_delivery_needs_exact_operator_confirmation_and_preserves_earlier_assessments() {
+    use hennery_sessions::tickets::{CreateTicket, UpdateTicket};
+    let w = World::new();
+    let t=w.store.create_ticket(&w.hat,"operator",&serde_json::from_value::<CreateTicket>(json!({"request_key":"capture","title":"Deliver report","criteria":[{"text":"Delivered","evidence":"Report published"}]})).unwrap()).unwrap();
+    let mut op:UpdateTicket=serde_json::from_value(json!({"request_key":"close","expected_version":t.version,"status":"done","result":"https://example.org/report"})).unwrap();
+    assert!(w.store.update_ticket(&w.hat, &t.id, "session:worker", &op).is_err());
+    op.result_check =
+        Some(serde_json::from_value(json!({"state":"available","note":"Opened the signed-in report"})).unwrap());
+    assert!(w.store.update_ticket(&w.hat, &t.id, "session:worker", &op).is_err());
+    let done = w.store.update_ticket(&w.hat, &t.id, "operator", &op).unwrap();
+    let expired:UpdateTicket=serde_json::from_value(json!({"request_key":"expiry","expected_version":done.version,"result_check":{"state":"available","expires_at":1,"note":"Share expired"}})).unwrap();
+    w.store.update_ticket(&w.hat, &t.id, "operator", &expired).unwrap();
+    let history = serde_json::to_value(w.store.ticket_results(&w.hat, &t.id, None).unwrap()).unwrap();
+    assert_eq!(history["results"][0]["availability"], "expired");
+    assert_eq!(history["results"][1]["availability"], "confirmed");
+    assert!(w.store.ticket_results("unrelated", &t.id, None).is_err());
+}

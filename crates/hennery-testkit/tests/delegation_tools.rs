@@ -1639,7 +1639,7 @@ async fn removed_execution_policy_routes_are_not_found() {
 async fn native_handlers_share_launcher_catalog_and_choose_runtime_and_model_without_substitute() {
     let h = Harness::new(script()).await;
     let tools = h.rpc("tools/list", json!({})).await;
-    assert_eq!(tools["tools"].as_array().unwrap().len(), 9);
+    assert_eq!(tools["tools"].as_array().unwrap().len(), 10);
     let caps = h.ok("session_capabilities", json!({"agent":"worker"})).await;
     assert_eq!(caps["runtimes"], json!(["claude", "worker"]));
     assert_eq!(caps["catalogs"][0]["defaults"]["model"], "small");
@@ -2388,7 +2388,7 @@ async fn pinned_adapter_discovers_native_tools_and_attaches_one_child_without_in
             .collect();
         trace
             .iter()
-            .any(|t| t["method"] == "tools/list" && t["status"] == 200 && t["tool_count"] == 9)
+            .any(|t| t["method"] == "tools/list" && t["status"] == 200 && t["tool_count"] == 10)
             .then_some(trace)
     })
     .await;

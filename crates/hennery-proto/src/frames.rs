@@ -30,6 +30,7 @@ pub enum Capability {
     PluginContext,
     /// Project enumeration and browsing.
     Projects,
+    WorkGithubRead,
     /// Image content blocks in prompts.
     Images,
     /// Generic prompt files and bounded session artifact reads.
@@ -1081,6 +1082,12 @@ pub enum HostFrame {
         removed: Vec<ForgetWhat>,
         remaining: Vec<ForgetRemaining>,
     },
+    /// Read-only GitHub observation from this paired host.
+    WorkGithubResult {
+        request_id: String,
+        #[ts(type = "unknown")]
+        result: Value,
+    },
     /// The answer to `browse_directory` (ACP core §3.3, §7): the
     /// subdirectories of `path`. A probe reply, like `projects`.
     Directory {
@@ -1116,6 +1123,7 @@ impl CollectorFrame {
     /// §5.4).
     pub fn probe_capability(&self) -> Result<Option<Capability>, NotAProbe> {
         match self {
+            Self::WorkGithubRead { .. } => Ok(Some(Capability::WorkGithubRead)),
             Self::ListProjects { .. } | Self::BrowseDirectory { .. } => Ok(Some(Capability::Projects)),
             Self::ReadFile { .. } => Ok(Some(Capability::Files)),
             Self::ForgetFiles { .. } => Ok(Some(Capability::Files)),
@@ -1175,6 +1183,7 @@ impl CollectorFrame {
             | Self::ResolvePath { .. }
             | Self::ParkSession { .. }
             | Self::CloseSession { .. }
+            | Self::WorkGithubRead { .. }
             | Self::ListProjects { .. }
             | Self::BrowseDirectory { .. }
             | Self::ReadFile { .. }
@@ -1212,6 +1221,7 @@ impl CollectorFrame {
             | Self::ResolvePath { .. }
             | Self::ParkSession { .. }
             | Self::CloseSession { .. }
+            | Self::WorkGithubRead { .. }
             | Self::ListProjects { .. }
             | Self::BrowseDirectory { .. }
             | Self::ReadFile { .. }
@@ -1242,6 +1252,7 @@ impl HostFrame {
         match self {
             Self::WorkspaceResult { request_id, .. }
             | Self::Catalog { request_id, .. }
+            | Self::WorkGithubResult { request_id, .. }
             | Self::Projects { request_id, .. }
             | Self::Directory { request_id, .. }
             | Self::File { request_id, .. }
@@ -1472,6 +1483,13 @@ pub enum CollectorFrame {
     CloseSession {
         request_id: String,
         session_id: String,
+    },
+    /// Request a fixed GitHub read with host-local authentication.
+    WorkGithubRead {
+        request_id: String,
+        read: crate::github::WorkGithubRead,
+        #[ts(type = "unknown")]
+        variables: Value,
     },
     /// Enumerate the git repositories under the host's workspace roots
     /// (ACP core §7). Answered by `projects`; only to a host with the

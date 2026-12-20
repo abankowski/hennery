@@ -238,7 +238,32 @@ impl SessionMcp for GatewayMcp {
         } else {
             None
         };
-        if slugs.is_empty() && builtin.is_none() && !files && peers.is_none() {
+        // The native Work schema is installed by the full collector. The
+        // standalone gateway and installations without runners mint no grants.
+        let work = self.builtin && tx.table_exists(None,"work_session_grants")? &&
+            tx.execute("INSERT INTO work_session_grants(owner_id,hat_id,project,session_id)
+                 SELECT ?1,r.hat_id,r.project,s.id FROM work_runners r JOIN sessions s
+                 ON s.owner_id=r.owner_id AND s.hat_id=r.hat_id AND s.host_id=r.host_id AND s.cwd=r.cwd AND s.agent=r.agent
+                 WHERE r.owner_id=?1 AND r.hat_id=?2 AND r.enabled=1 AND s.id=?3
+                 ON CONFLICT(session_id) DO UPDATE SET hat_id=excluded.hat_id,project=excluded.project
+                 WHERE work_session_grants.owner_id=excluded.owner_id",params![owner,session.hat_id,session.session_id])? == 1;
+        // A separate attachment grant permits ordinary sessions to read or propose
+        // settings in their hat, including before the first runner is configured.
+        let config = self.builtin && tx.table_exists(None, "work_config_session_grants")? && {
+            tx.execute(
+                "DELETE FROM work_config_session_grants WHERE owner_id=?1 AND session_id=?2",
+                params![owner, session.session_id],
+            )?;
+            tx.execute(
+                "INSERT INTO work_config_session_grants(owner_id,session_id)
+                SELECT ?1,s.id FROM sessions s
+                WHERE s.owner_id=?1 AND s.id=?2 AND s.host_id=?3 AND s.hat_id=?4 AND s.hat_id!=''
+                  AND s.delegated_child=0
+                  AND NOT EXISTS(SELECT 1 FROM work_attempts a WHERE a.owner_id=s.owner_id AND a.session_id=s.id)",
+                params![owner, session.session_id, session.host_id, session.hat_id],
+            )? == 1
+        };
+        if slugs.is_empty() && builtin.is_none() && !files && peers.is_none() && !work && !config {
             // No connection to reach: no token at all.
             tokens::revoke_in(tx, owner, session.session_id, now)?;
         } else {
@@ -264,6 +289,13 @@ impl SessionMcp for GatewayMcp {
                 servers.push(McpServer::Http {
                     name: "hennery_peers".into(),
                     url: format!("{}/mcp/builtin/peers", public.origin()),
+                    headers: vec![NameValue::new("Authorization", format!("Bearer {}", token.expose()))],
+                });
+            }
+            if work || config {
+                servers.push(McpServer::Http {
+                    name: "hennery_work".into(),
+                    url: format!("{}/mcp/builtin/work", public.origin()),
                     headers: vec![NameValue::new("Authorization", format!("Bearer {}", token.expose()))],
                 });
             }

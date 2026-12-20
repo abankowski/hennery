@@ -747,6 +747,30 @@ impl Hub {
         }
     }
 
+    pub async fn work_github(
+        &self,
+        host: &str,
+        read: hennery_proto::github::WorkGithubRead,
+        variables: serde_json::Value,
+    ) -> anyhow::Result<serde_json::Value> {
+        let request_id = uuid::Uuid::now_v7().to_string();
+        let frame = CollectorFrame::WorkGithubRead {
+            request_id: request_id.clone(),
+            read,
+            variables,
+        };
+        match self.probe(host, &request_id, frame, Duration::from_secs(55)).await {
+            Ok(HostFrame::WorkGithubResult { result, .. }) => Ok(result),
+            Err(RequestError::Rejected { code, .. }) => match code.as_str() {
+                "busy" => anyhow::bail!("host_github_busy"),
+                "source_limit" | "source_auth" | "source_temporary" => anyhow::bail!(code),
+                _ => anyhow::bail!("host_github_unavailable"),
+            },
+            Err(RequestError::Busy) => anyhow::bail!("host_github_busy"),
+            _ => anyhow::bail!("host_github_unavailable"),
+        }
+    }
+
     /// Send a probe (ACP core §3.3) and wait for its reply: the frame
     /// carrying `request_id` that the same connection sends back
     /// (`probe_reply`), its rejection (`probe_rejected`), the connection's

@@ -5,18 +5,20 @@
 // old one read; reading the same key again keeps it on screen meanwhile. A
 // 401 has sent the browser to sign in already, so it is no error here.
 import { useCallback, useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react'
-import { Unauthenticated, messageOf } from '../api/errors'
+import { ApiFailure, Unauthenticated, messageOf } from '../api/errors'
 
 export interface Resource<T> {
   data: T | null
   error: string | null
+  accessDenied?: boolean
   reload: () => void
   set: Dispatch<SetStateAction<T | null>>
 }
 
-export function useResource<T>(load: () => Promise<T>, key: unknown[] = []): Resource<T> {
+export function useResource<T>(load: () => Promise<T>, key: unknown[] = [], forgetDenied = false): Resource<T> {
   const [data, setData] = useState<T | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [accessDenied, setAccessDenied] = useState(false)
   const [attempt, setAttempt] = useState(0)
   const lastKey = useRef(key)
 
@@ -27,9 +29,20 @@ export function useResource<T>(load: () => Promise<T>, key: unknown[] = []): Res
     if (before.length !== key.length || before.some((k, i) => !Object.is(k, key[i]))) setData(null)
     setError(null)
     load().then(
-      (value) => live && setData(value),
+      (value) => {
+        if (live) {
+          setAccessDenied(false)
+          setData(value)
+        }
+      },
       (err) => {
-        if (live && !(err instanceof Unauthenticated)) setError(messageOf(err))
+        if (live && !(err instanceof Unauthenticated)) {
+          if (forgetDenied && err instanceof ApiFailure && [403, 404, 410].includes(err.status)) {
+            setData(null)
+            setAccessDenied(true)
+          }
+          setError(messageOf(err))
+        }
       },
     )
     return () => {
@@ -39,5 +52,5 @@ export function useResource<T>(load: () => Promise<T>, key: unknown[] = []): Res
   }, [attempt, ...key])
 
   const reload = useCallback(() => setAttempt((n) => n + 1), [])
-  return { data, error, reload, set: setData }
+  return { data, error, accessDenied, reload, set: setData }
 }

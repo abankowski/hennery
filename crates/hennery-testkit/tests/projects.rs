@@ -987,3 +987,46 @@ async fn a_projects_path_that_is_not_canonical_is_invalid() {
     let (status, body) = get(&collector, &format!("/api/hosts/{HOST}/projects?path=/p")).await;
     assert_eq!((status, body["code"].as_str()), (409, Some("host_offline")), "{body}");
 }
+
+#[tokio::test]
+async fn github_work_reads_use_the_paired_socket_and_sanitize_errors() {
+    use hennery_proto::github::WorkGithubRead;
+    let collector = Collector::start().await;
+    let mut host = ScriptedHost::connect(&collector, Capabilities(vec![Capability::WorkGithubRead]), vec![]).await;
+    let vars = json!({"o":"owner","r":"repo","after":null});
+    let result = json!({"data":{"repository":{"pullRequests":{"nodes":[]}}}});
+    for fail in [false, true] {
+        let hub = collector.state.hub.clone();
+        let vars = vars.clone();
+        let call = tokio::spawn(async move {
+            hub.work_github(HOST, WorkGithubRead::Open { inventory: false }, vars)
+                .await
+        });
+        let CollectorFrame::WorkGithubRead {
+            request_id,
+            read,
+            variables,
+        } = host.next().await
+        else {
+            panic!("expected GitHub probe")
+        };
+        assert_eq!(read, WorkGithubRead::Open { inventory: false });
+        assert_eq!(variables, json!({"o":"owner","r":"repo","after":null}));
+        if fail {
+            host.send(&HostFrame::Error {
+                request_id,
+                code: "error".into(),
+                message: "private process output".into(),
+            })
+            .await;
+            assert_eq!(call.await.unwrap().unwrap_err().to_string(), "host_github_unavailable");
+        } else {
+            host.send(&HostFrame::WorkGithubResult {
+                request_id,
+                result: result.clone(),
+            })
+            .await;
+            assert_eq!(call.await.unwrap().unwrap(), result);
+        }
+    }
+}

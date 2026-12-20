@@ -202,6 +202,19 @@ impl Store {
         child: &str,
         hub: &Hub,
     ) -> Result<OperationReceipt> {
+        self.queue_child_close_with_archive(identity, revision, key, digest, child, false, hub)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn queue_child_close_with_archive(
+        &self,
+        identity: &SessionIdentity,
+        revision: i64,
+        key: &str,
+        digest: &str,
+        child: &str,
+        archive: bool,
+        hub: &Hub,
+    ) -> Result<OperationReceipt> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let caller = self
@@ -212,15 +225,22 @@ impl Store {
         }
         ensure!(self.owned_child_in(&tx, &caller, child, true)?, "not_found");
         let routing:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM session_families WHERE owner_id = ?1 AND parent_id = ?2 AND child_id = ?3 AND detached = 0)",params![self.owner_id(),caller.session_id(),child],|r|r.get(0))?;
-        ensure!(routing, "not_found");
         let (host, lifecycle, presumed): (String, String, bool) = tx.query_row(
             "SELECT host_id,lifecycle,presumed_parked FROM sessions WHERE owner_id = ?1 AND id = ?2",
             params![self.owner_id(), child],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
+        ensure!(
+            routing || archive && matches!(lifecycle.as_str(), "closed" | "archived"),
+            "not_found"
+        );
         let operation = uuid::Uuid::now_v7().to_string();
         tx.execute("INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,request_id,state)
             VALUES (?1,?2,?3,?4,?5,'session_close',?6,?4,?7)",params![self.owner_id(),caller.session_id(),key,operation,digest,child,if matches!(lifecycle.as_str(),"closed"|"archived") {"completed"}else{"awaiting_reconciliation"}])?;
+        if archive {
+            tx.execute("UPDATE sessions SET archive_requested = 1 WHERE owner_id = ?1 AND id = ?2 AND lifecycle NOT IN ('archived','deleted')", params![self.owner_id(), child])?;
+        }
+        let archived = crate::store::archive_closed_in(&tx, self.owner_id(), child)?;
         tx.execute("UPDATE sessions SET close_requested = 1 WHERE owner_id = ?1 AND id = ?2 AND lifecycle NOT IN ('closed','archived','deleted')",params![self.owner_id(),child])?;
         let event = if !matches!(lifecycle.as_str(), "closed" | "archived") {
             Some(crate::store::collector_event(
@@ -265,6 +285,54 @@ impl Store {
             hub.publish(event);
         }
         for event in closed? {
+            hub.publish(event);
+        }
+        if let Some(event) = archived {
+            hub.publish(event);
+        }
+        Ok(receipt)
+    }
+    #[allow(clippy::too_many_arguments)]
+    pub fn archive_child(
+        &self,
+        identity: &SessionIdentity,
+        revision: i64,
+        key: &str,
+        digest: &str,
+        child: &str,
+        hub: &Hub,
+    ) -> Result<OperationReceipt> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let caller = self
+            .session_tool_context_in(&tx, identity, revision, true)?
+            .ok_or_else(|| anyhow::anyhow!("not_found"))?;
+        if let Some(receipt) = self.retry_in(&tx, &caller, key, digest)? {
+            return Ok(receipt);
+        }
+        ensure!(self.owned_child_in(&tx, &caller, child, true)?, "not_found");
+        let lifecycle: String = tx.query_row(
+            "SELECT lifecycle FROM sessions WHERE owner_id = ?1 AND id = ?2",
+            params![self.owner_id(), child],
+            |row| row.get(0),
+        )?;
+        ensure!(
+            matches!(lifecycle.as_str(), "closed" | "archived"),
+            "session_not_closed"
+        );
+        if lifecycle == "closed" {
+            tx.execute(
+                "UPDATE sessions SET archive_requested = 1 WHERE owner_id = ?1 AND id = ?2",
+                params![self.owner_id(), child],
+            )?;
+        }
+        let event = crate::store::archive_closed_in(&tx, self.owner_id(), child)?;
+        let operation = uuid::Uuid::now_v7().to_string();
+        tx.execute("INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state) VALUES (?1,?2,?3,?4,?5,'session_archive',?6,'completed')", params![self.owner_id(), caller.session_id(), key, operation, digest, child])?;
+        let receipt = self.receipt_in(&tx, caller.session_id(), key)?.expect("inserted");
+        tx.commit()?;
+        drop(conn);
+        if let Some(event) = event {
             hub.publish(event);
         }
         Ok(receipt)
@@ -543,7 +611,10 @@ impl Store {
         let next = rows.last().map(|row| row.0.clone());
         for (operation, source, child, pending, request, revision, answer, host) in rows {
             let tx = conn.transaction()?;
-            if !self.transfer_in(&tx, &source, &child, revision)? || !hub.is_ready(&host) {
+            if !self.transfer_in(&tx, &source, &child, revision)?
+                || !self.work_answer_allowed_in(&tx, &child, &pending)?
+                || !hub.is_ready(&host)
+            {
                 continue;
             }
             tx.execute(

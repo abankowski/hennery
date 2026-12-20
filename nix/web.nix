@@ -59,7 +59,7 @@ pkgs.stdenvNoCC.mkDerivation (finalAttrs: {
     # mismatch in `hennery-web-pnpm-deps`. A store that already holds the
     # old output never refetches it, so locally the build fails instead,
     # with ERR_PNPM_NO_OFFLINE_TARBALL.
-    hash = "sha256-RKrdTYn/FRq48jatOhi05cwzhuQEO5OSlsD3SwPvmOw=";
+    hash = "sha256-fiPHfkhp7RSKAyrkMn8uqwYWTFPJhECnLXo3rwse8t8=";
   };
 
   nativeBuildInputs = [

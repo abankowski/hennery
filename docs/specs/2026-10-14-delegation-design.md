@@ -288,7 +288,8 @@ identifier already used by `StartSessionRequest`.
 | `session_answer` | `AnswerArgs { operation_key: String, child_id: String, pending_id: String, action: ElicitationAction, content: Option<Value> }` | Existing answer acceptance receipt plus delivery state, for direct-child elicitation only under Q1's default. `accept` content is an object; validate through the same answer service as the operator. |
 | `session_status` | `StatusArgs { child_id: String, operation_key: Option<String> }` | Lifecycle/activity, selected and requested config, open questions, last turn outcome, bounded last assistant report, queue/receipt states and fallback reason. |
 | `session_list` | `ListArgs { cursor: Option<String>, limit: Option<u16> }` | Paginated direct children and brief state summaries; no recursive or owner-wide enumeration. |
-| `session_close` | `CloseArgs { operation_key: String, child_id: String }` | Explicit close of that child, cancellation of unstarted follow-ups, and existing confirmed/unconfirmed close outcome. No delete or filesystem cleanup. |
+| `session_close` | `CloseArgs { operation_key: String, child_id: String, archive: bool = false }` | Explicit close of that child, cancellation of unstarted follow-ups, and existing confirmed/unconfirmed close outcome. With archive true, retains history and prevents resume after close completes. |
+| `session_archive` | `ArchiveArgs { operation_key: String, child_id: String }` | Archive a closed direct child. Retains history and prevents resume. Both archive paths use existing delegation authority and durable scoped receipts without additional confirmation. |
 
 `OperationReceipt` carries `operation_id`, optional `child_id`, `turn_id` or
 `pending_id`, and a tagged state: `accepted`, `waiting_config`, `queued`,

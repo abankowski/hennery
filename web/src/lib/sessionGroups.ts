@@ -1,5 +1,5 @@
 import type { SessionSummary } from '../generated/view'
-import { needsOperator } from './status'
+import { matchesStatus, needsOperator } from './status'
 import { basename } from './time'
 export type SessionGrouping = 'hat' | 'host'
 export type ProjectGrouping = 'project' | 'none'
@@ -31,7 +31,7 @@ export function projectLabel(path: string) {
   return name.endsWith('.git') ? name.slice(0, -4) || name : name
 }
 function compareFamilies(sort: SessionSort) {
-  return (a: SessionFamily, b: SessionFamily) => (sort === 'attention' ? Number(b.waiting > 0) - Number(a.waiting > 0) : 0) || (sort !== 'started' ? b.lastActivity - a.lastActivity : 0) || compareStarted(a.root, b.root)
+  return (a: SessionFamily, b: SessionFamily) => Number(b.running > 0) - Number(a.running > 0) || (sort === 'attention' ? Number(b.waiting > 0) - Number(a.waiting > 0) : 0) || (sort !== 'started' ? b.lastActivity - a.lastActivity : 0) || compareStarted(a.root, b.root)
 }
 /** The root decides every grouping boundary, including across hosts and worktrees.
  * Input may be a partially paged list: missing parents become visible roots;
@@ -60,7 +60,7 @@ export function overviewGroups(rows: readonly SessionSummary[], by: SessionGroup
     for (const row of members) {
       lastActivity = Math.max(lastActivity, Date.parse(row.last_event_at) || 0)
       if (needsOperator(row)) waiting++
-      if (row.lifecycle === 'active' && row.activity === 'running') running++
+      if (matchesStatus(row, 'running') || matchesStatus(row, 'background')) running++
     }
     families.push({ root, members, lastActivity, waiting, running })
   }

@@ -561,7 +561,8 @@ async fn serve(mut socket: WebSocket, state: AppState, nonce: [u8; 32], permit: 
             HostFrame::ResendComplete => tracing::warn!(%host_id, "ignoring repeated resend_complete"),
             // Probe replies answer the probe of this connection that they
             // name, if it still waits (ACP core §3.3).
-            frame @ (HostFrame::Projects { .. }
+            frame @ (HostFrame::WorkGithubResult { .. }
+            | HostFrame::Projects { .. }
             | HostFrame::Catalog { .. }
             | HostFrame::Directory { .. }
             | HostFrame::File { .. }
@@ -687,7 +688,18 @@ pub(crate) fn ready(
     // submitted meanwhile is either read here or sent by its own handler
     // (or both; the host dedupes by pending id).
     for frame in state.store.answers_to_send(host_id)? {
-        let _ = tx.send(frame);
+        let (session, pending) = match &frame {
+            CollectorFrame::AnswerPermission {
+                session_id, pending_id, ..
+            }
+            | CollectorFrame::AnswerElicitation {
+                session_id, pending_id, ..
+            } => (session_id.clone(), pending_id.clone()),
+            _ => continue,
+        };
+        state.store.deliver_answer_if_current(&session, &pending, || {
+            let _ = tx.send(frame);
+        })?;
     }
     Ok(())
 }

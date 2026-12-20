@@ -1107,7 +1107,7 @@ async fn discovery_advertises_the_complete_tool_surface_and_withheld_scopes_stay
         }
     };
     let all = list(h.token.clone()).await;
-    assert_eq!(all.len(), 30);
+    assert_eq!(all.len(), 31);
     for name in [
         "session_pending",
         "session_answer",
@@ -1119,6 +1119,7 @@ async fn discovery_advertises_the_complete_tool_surface_and_withheld_scopes_stay
         "session_usage",
         "session_update",
         "session_clone",
+        "session_archive",
         "attachment_upload_begin",
         "attachment_upload_chunk",
         "attachment_upload_finish",
@@ -1930,5 +1931,34 @@ async fn revoked_external_grant_prevents_late_confirmed_miss_from_requeuing() {
         .unwrap();
     assert_eq!(row, ("cancelled".into(), "{}".into(), None));
     assert_eq!(h.log("session/prompt"), 1);
+    h.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn archive_and_close_archive_execute_without_additional_confirmation() {
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("archive-existing").await;
+    let session = created["session_id"].as_str().unwrap();
+    h.action("session_close", "close-existing", session).await;
+    let archived = h.action("session_archive", "archive", session).await;
+    assert_eq!(archived["result"]["lifecycle"], "archived");
+    let retry = h
+        .rpc("session_archive", json!({"request_key":"archive","session_id":session}))
+        .await;
+    assert_eq!(retry["operation_id"], archived["operation_id"]);
+    let created = h.create("close-and-archive").await;
+    let session = created["session_id"].as_str().unwrap();
+    let queued = h
+        .rpc(
+            "session_close",
+            json!({"request_key":"close-archive","session_id":session,"archive":true}),
+        )
+        .await;
+    let closed = h.done(queued["operation_id"].as_str().unwrap()).await;
+    assert_eq!(closed["result"]["lifecycle"], "archived");
+    assert_eq!(
+        h.state.store.find_session(session).unwrap().unwrap().lifecycle,
+        "archived"
+    );
     h.finish().await;
 }

@@ -57,6 +57,13 @@ original result, even if the source file has since changed.
 ## Bounds and lifecycle
 
 - A prompt takes up to 20 binary attachments, 5 MiB each and 16 MiB in total.
+- The session queue holds up to 32 messages, 1 MiB of serialized message
+  content and metadata, and a separate 64 MiB of decoded attachments. Removing
+  a queued message releases its budget. Attachment bytes are not charged to
+  the message content budget.
+- File limits apply before base64 encoding. The prompt HTTP body allows 24 MiB
+  and the collector/host WebSocket frames allow 32 MiB to accommodate transport
+  encoding and message metadata.
 - A published artifact revision takes up to 16 MiB.
 - Publication reads regular files below the session's working directory.
   Symlinks and special files are refused.

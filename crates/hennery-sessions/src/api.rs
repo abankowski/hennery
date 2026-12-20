@@ -1813,12 +1813,27 @@ async fn answer(
 ) -> Response {
     match state.store.submit_answer(&id, &pending_id, &req) {
         Ok(AnswerSubmission::Queued(queued)) => {
-            state.hub.publish(queued.event);
-            state.hub.notify(&queued.host_id, queued.frame);
-            let body = AnswerResponse {
-                pending_id,
-                request_id: queued.request_id,
-            };
+            let crate::store::QueuedAnswer {
+                event,
+                host_id,
+                frame,
+                request_id,
+            } = *queued;
+            state.hub.publish(event);
+            match state.store.deliver_answer_if_current(&id, &pending_id, || {
+                state.hub.notify(&host_id, frame);
+            }) {
+                Ok(true) => {}
+                Ok(false) => {
+                    return error(
+                        StatusCode::CONFLICT,
+                        "work_assignment_changed",
+                        "The assignment changed before this answer was sent",
+                    );
+                }
+                Err(e) => return internal(e),
+            }
+            let body = AnswerResponse { pending_id, request_id };
             (StatusCode::ACCEPTED, Json(body)).into_response()
         }
         Ok(AnswerSubmission::NotFound) => error(StatusCode::NOT_FOUND, "not_found", "no such pending request"),
@@ -1856,25 +1871,6 @@ fn lifecycle_response(state: &AppState, id: &str) -> Response {
         )
             .into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "no such session"),
-        Err(err) => internal(err),
-    }
-}
-
-/// Close collector-side: the session has no adapter the collector can
-/// reach (ACP core §4.8).
-fn close_unattached_authorized(
-    state: &AppState,
-    id: &str,
-    external: Option<&crate::external_control::Command>,
-    judged: &Unattached,
-) -> Response {
-    match state.store.close_now_authorized(id, external, Some(judged)) {
-        Ok(events) => {
-            for event in events {
-                state.hub.publish(event);
-            }
-            lifecycle_response(state, id)
-        }
         Err(err) => internal(err),
     }
 }
@@ -1967,6 +1963,14 @@ async fn close_through_host_authorized(
     session: &SessionRow,
     external: Option<&crate::external_control::Command>,
 ) -> Closing {
+    close_through_host_with_archive_authorized(state, session, false, external).await
+}
+async fn close_through_host_with_archive_authorized(
+    state: &AppState,
+    session: &SessionRow,
+    archive: bool,
+    external: Option<&crate::external_control::Command>,
+) -> Closing {
     let judged = Unattached {
         lifecycle: session.lifecycle.clone(),
         presumed_parked: session.presumed_parked,
@@ -1985,8 +1989,15 @@ async fn close_through_host_authorized(
         _ => return Closing::Unattached(judged),
     }
     let id = &session.id;
-    match state.store.record_close_authorized(id, external) {
+    match state.store.record_close_with_archive_authorized(id, archive, external) {
         Ok(event) => state.hub.publish(event),
+        Err(err) if err.to_string() == "attachment_changed" => {
+            return Closing::Answer(error(
+                StatusCode::CONFLICT,
+                "attachment_changed",
+                "the session changed while closing",
+            ));
+        }
         Err(err) => return Closing::Answer(internal(err)),
     }
     let request_id = uuid::Uuid::now_v7().to_string();
@@ -2023,12 +2034,85 @@ async fn close_through_host_authorized(
 
 /// Close: attached sessions are closed by their host (`session_closed`);
 /// anything else is closed immediately.
-async fn close(State(state): State<AppState>, Path(id): Path<String>) -> Response {
-    close_authorized(state, id, None).await
+#[derive(Default)]
+struct CloseOptions {
+    archive: bool,
+}
+
+impl<'de> Deserialize<'de> for CloseOptions {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            #[serde(default)]
+            archive: bool,
+        }
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = CloseOptions;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("close options object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                let fields = Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))?;
+                Ok(CloseOptions {
+                    archive: fields.archive,
+                })
+            }
+        }
+        deserializer.deserialize_map(Object)
+    }
+}
+async fn close(State(state): State<AppState>, Path(id): Path<String>, request: axum::extract::Request) -> Response {
+    use axum::extract::FromRequest;
+    let (parts, body) = request.into_parts();
+    let bytes = match tokio::time::timeout(Duration::from_secs(30), axum::body::to_bytes(body, 1024)).await {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(_)) => {
+            return error(
+                StatusCode::PAYLOAD_TOO_LARGE,
+                "body_too_large",
+                "the request body is too large",
+            );
+        }
+        Err(_) => {
+            let mut response = error(
+                StatusCode::REQUEST_TIMEOUT,
+                "request_timeout",
+                "request body deadline exceeded",
+            );
+            response
+                .headers_mut()
+                .insert(header::CONNECTION, HeaderValue::from_static("close"));
+            return response;
+        }
+    };
+    let options = if bytes.is_empty() {
+        CloseOptions::default()
+    } else {
+        let request = axum::extract::Request::from_parts(parts, axum::body::Body::from(bytes));
+        match ApiJson::<CloseOptions>::from_request(request, &state).await {
+            Ok(ApiJson(options)) => options,
+            Err(rejection) => return rejection.into_response(),
+        }
+    };
+    if options.archive {
+        close_with_archive_authorized(state, id, true, None).await
+    } else {
+        close_authorized(state, id, None).await
+    }
 }
 pub(crate) async fn close_authorized(
     state: AppState,
     id: String,
+    external: Option<crate::external_control::Command>,
+) -> Response {
+    close_with_archive_authorized(state, id, false, external).await
+}
+pub(crate) async fn close_with_archive_authorized(
+    state: AppState,
+    id: String,
+    archive: bool,
     external: Option<crate::external_control::Command>,
 ) -> Response {
     let session = match state.store.find_session(&id) {
@@ -2036,9 +2120,35 @@ pub(crate) async fn close_authorized(
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such session"),
         Err(err) => return internal(err),
     };
-    match close_through_host_authorized(&state, &session, external.as_ref()).await {
+    if archive && matches!(session.lifecycle.as_str(), "closed" | "archived") {
+        let response = crate::workspaces::archive_authorized(state.clone(), id.clone(), external).await;
+        return if response.status().is_success() {
+            lifecycle_response(&state, &id)
+        } else {
+            response
+        };
+    }
+    match close_through_host_with_archive_authorized(&state, &session, archive, external.as_ref()).await {
         Closing::Closed => lifecycle_response(&state, &id),
-        Closing::Unattached(judged) => close_unattached_authorized(&state, &id, external.as_ref(), &judged),
+        Closing::Unattached(judged) => {
+            match state
+                .store
+                .close_now_with_archive_authorized(&id, archive, external.as_ref(), Some(&judged))
+            {
+                Ok(events) => {
+                    for event in events {
+                        state.hub.publish(event);
+                    }
+                    lifecycle_response(&state, &id)
+                }
+                Err(err) if err.to_string() == "attachment_changed" => error(
+                    StatusCode::CONFLICT,
+                    "attachment_changed",
+                    "the session changed while closing",
+                ),
+                Err(err) => internal(err),
+            }
+        }
         Closing::Answer(response) => response,
     }
 }

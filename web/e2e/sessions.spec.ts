@@ -193,6 +193,26 @@ for (const width of [1280, 390]) {
       expect(await item.evaluate((el) => getComputedStyle(el).listStyleType)).toBe('disc')
     })
 
+    test('the session stays inside the viewport after focusing the mobile composer', async () => {
+      test.skip(!narrow, 'Mobile viewport regression')
+      const textarea = page.locator('.composer textarea')
+      await textarea.focus()
+      await page.setViewportSize({ width, height: 400 })
+      await textarea.blur()
+      await page.setViewportSize({ width, height: 844 })
+      await page.evaluate(() => window.scrollTo(0, 100000))
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0)
+      expect(await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight)).toBe(true)
+      // The document can stay fixed while the outer page scrolls the entire
+      // session away. Only the transcript should consume wheel/touch scroll.
+      await expect(page.locator('.main')).toHaveCSS('overflow-y', 'hidden')
+      const composerBox = await page.locator('.composer').boundingBox()
+      await page.mouse.move(composerBox!.x + 4, composerBox!.y + 4)
+      await page.mouse.wheel(0, 100000)
+      await expect.poll(() => page.locator('.main').evaluate(el => el.scrollTop)).toBe(0)
+      await expect(textarea).toBeInViewport()
+    })
+
     test('usage follows real host observations and the meter opens its responsive panel', async ({}, testInfo) => {
       await expect(page.locator('.usage-meter-button')).toHaveText('62%')
       await page.locator('.usage-meter-button').click()
@@ -507,7 +527,7 @@ for (const width of [1280, 390]) {
       // An active session: Close, Delete, and Park if its host can park.
       const list = page.locator('.session-menu-list')
       const names = await list.getByRole('button').allTextContents()
-      expect(names.filter((n) => n !== 'Park')).toEqual(['Rename', 'New like this', 'Close', 'Delete session'])
+      expect(names.filter((n) => n !== 'Park')).toEqual(['Rename', 'New like this', 'Close', 'Close & Archive', 'Delete session'])
       expect((await list.getByRole('switch', { name: 'Pin to sidebar', exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
       expect((await list.getByRole('switch', { name: 'Do not park', exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
       for (const name of names) {
