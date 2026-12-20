@@ -14,7 +14,7 @@ type Selection = 'selected' | 'current' | 'future'
 interface Grant {
   client_id: string; label: string; hat_id: string | null; scope?: GrantScope; roots: { host_id: string; root: string }[]
   read_metadata: boolean; existing_sessions: boolean; expires_at: number; revoked: boolean
-  read_transcript?: boolean; control_sessions?: boolean; session_capacity?: number
+  read_transcript?: boolean; read_events?: boolean; control_sessions?: boolean; session_capacity?: number
 }
 function callbackHost(uri: string): string { try { return new URL(uri).host } catch { return 'Invalid callback' } }
 
@@ -49,6 +49,7 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
   const [capacity, setCapacity] = useState('32')
   const capacityValue = /^\d+$/.test(capacity) ? Number(capacity) : NaN
   const capacityValid = Number.isInteger(capacityValue) && capacityValue >= 1 && capacityValue <= 1024
+  const [events, setEvents] = useState(false)
   const [existing, setExisting] = useState(false)
   const [days, setDays] = useState(7)
   const [error, setError] = useState('')
@@ -60,7 +61,7 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
     const epoch = ++generation.current
     const abort = new AbortController()
     locked.current = null
-    setBusy(false); setPending(null); setGrants([]); setAfter(null); setError(''); setHats([]); setHosts([]); setHatMode('selected'); setHostMode('selected'); setAllWorkspaces(false); setRoot(''); setExisting(false); setMetadata(false); setTranscript(false); setControl(false); setCapacity('32'); setDays(7)
+    setBusy(false); setPending(null); setGrants([]); setAfter(null); setError(''); setHats([]); setHosts([]); setHatMode('selected'); setHostMode('selected'); setAllWorkspaces(false); setRoot(''); setExisting(false); setMetadata(false); setTranscript(false); setControl(false); setEvents(false); setCapacity('32'); setDays(7)
     const operation = consent
       ? client.request<Pending>('GET', '/api/external-oauth/requests/' + encodeURIComponent(requestId), undefined, { signal: abort.signal }).then(p => {
         if (abort.signal.aborted || epoch !== generation.current) return
@@ -87,6 +88,7 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
         } } : {}),
         read_metadata: metadata, existing_sessions: existing && metadata, expires_in_days: days,
         ...(transcript && metadata ? { read_transcript: true } : {}),
+        ...(events && metadata && allow ? { read_events: true } : {}),
         ...(control && metadata ? { control_sessions: true, session_capacity: capacityValue } : {}),
       }, { signal: controller.signal })
       if (!controller.signal.aborted && epoch === generation.current) window.location.assign(result.redirect_uri)
@@ -159,8 +161,10 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
           <p>{allWorkspaces ? 'All directories on the selected hosts, within the allowed hats.' : 'This root and its subdirectories apply to each selected host, within the allowed hats.'}</p>
         </>}
         <label className="field"><span className="field-label">Access expires in</span><select aria-label="Access expires in" disabled={busy} value={days} onChange={e => setDays(Number(e.target.value))}>{[1, 7, 30, 90].map(d => <option key={d} value={d}>{d} days</option>)}</select></label>
-        <label className="field"><span><input type="checkbox" checked={metadata} disabled={busy || !pending.request.scope.split(' ').includes('hennery:sessions:read')} onChange={e => { setMetadata(e.target.checked); if (!e.target.checked) { setExisting(false); setTranscript(false); setControl(false) } }} /> Read session metadata</span></label>
+        <label className="field"><span><input type="checkbox" checked={metadata} disabled={busy || !pending.request.scope.split(' ').includes('hennery:sessions:read')} onChange={e => { setMetadata(e.target.checked); if (!e.target.checked) { setExisting(false); setTranscript(false); setControl(false); setEvents(false) } }} /> Read session metadata</span></label>
         <label className="field"><span><input type="checkbox" checked={transcript} disabled={busy || !metadata || !pending.request.scope.split(' ').includes('hennery:sessions:transcript')} onChange={e => setTranscript(e.target.checked)} /> Read session conversations</span></label>
+        <label className="field"><span><input type="checkbox" checked={events} disabled={busy || !metadata || !pending.request.scope.split(' ').includes('hennery:events:subscribe')} onChange={e => setEvents(e.target.checked)} /> Send session events to this app</span></label>
+        {events && <p>Allows this app to subscribe to session updates and receive them while you are away. This does not grant session control.</p>}
         <label className="field"><span><input type="checkbox" checked={control} disabled={busy || !metadata || !pending.request.scope.split(' ').includes('hennery:sessions:control')} onChange={e => setControl(e.target.checked)} /> Create, prompt and control sessions</span></label>
         {control && <p>Session control includes changing the model and permission mode, answering ordinary forms, sending images, editing queued prompts, and renaming, pinning or cloning sessions. Agent actions follow that mode; permission requests still require approval in Hennery.</p>}
         {control && <>
@@ -180,6 +184,7 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
       {g.roots.map(r => <p key={r.host_id + r.root}><bdi>{r.host_id}: {r.root}</bdi></p>)}
       <p>{g.existing_sessions ? 'Existing sessions included' : 'Created by this client only'}; {g.read_metadata ? 'metadata enabled' : 'discovery only'}.</p>
       <p>{g.read_transcript ? 'Conversation access enabled' : 'No conversation access'}; {g.control_sessions ? `session control enabled, up to ${g.session_capacity ?? 32} live sessions` : 'no session control'}.</p>
+      <p>{g.read_events ? 'Session events enabled' : 'No session events'}</p>
       <p>Expires: {new Date(g.expires_at * 1000).toLocaleString()}</p>
       {g.revoked ? <p>Revoked</p> : <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void revoke(g.client_id)}>Revoke access to {g.label}</button>}
     </li>)}</ul>}

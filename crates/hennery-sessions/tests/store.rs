@@ -3031,6 +3031,9 @@ fn rows_of(
             "delegation_attention" => format!("child_id = '{id}'"),
             "delegation_notices" => format!("child_id = '{id}' OR parent_id = '{id}' OR root_id = '{id}'"),
             "external_operations" => format!("session_id = '{id}' OR source_session_id = '{id}'"),
+            // Deliveries reference subscriptions indirectly; retain an independent
+            // key after their subscription has been deleted to detect orphan rows.
+            "external_event_deliveries" => format!("subscription_id = 'events-sub-{id}'"),
             "external_upload_chunks" | "external_operation_uploads" => format!("upload_id IN ({})", quoted(uploads)),
             "runtime_catalog" => format!("source_session_id = '{id}' OR defaults_source_session_id = '{id}'"),
             "event_attachments" => format!("event_id IN ({})", list(events.iter().map(i64::to_string).collect())),
@@ -3123,6 +3126,8 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
             payload: json!({"sessionId":"a0","update":{"sessionUpdate":"terminal_update","terminalId":"fixture-terminal","command":"background fixture","output":{"data":"Zml4dHVyZQ=="}}}),
         }).unwrap();
     }
+    // Give the surviving control session an authoritative Events fact too.
+    store.ingest("s2", 7, &ended("t9")).unwrap();
     for id in ["s1", "s2"] {
         let checked = hennery_sessions::content::check(vec![json!({"type":"text","text":"receipt fixture"})]).unwrap();
         let key = hennery_sessions::prompt_receipts::PromptRequestKey::new("delete-receipt", &checked).unwrap();
@@ -3254,6 +3259,28 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
         conn.execute("INSERT INTO work_attempts(owner_id,ticket_id,generation,session_id,host_id,agent,cwd,phase,budget,checkpoint,effect_pending) SELECT owner_id,?2,1,id,host_id,agent,cwd,'running',1,'private checkpoint',1 FROM sessions WHERE id=?1",rusqlite::params![session,ticket.id]).unwrap();
         tickets.push((hat, ticket.id));
     }
+    // Seed both a deletion target and an independent retained Events queue,
+    // using real projected facts and protected destination/secret values.
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    let key = hennery_gateway::key::MasterKey::from_bytes([42; 32]);
+    conn.execute(
+        "UPDATE external_clients SET read_events=1 WHERE id='delete-external'",
+        [],
+    )
+    .unwrap();
+    for session in ["s1", "s2"] {
+        let subscription = format!("events-sub-{session}");
+        let destination = hennery_gateway::crypto::seal(
+            &key,
+            &subscription,
+            "events.destination",
+            b"https://example.com/delete-fixture",
+        );
+        let secret =
+            hennery_gateway::crypto::seal(&key, &subscription, "events.secret", b"synthetic cleanup fixture bytes");
+        conn.execute("INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,key_version,destination,secret,generation,expires_at,state,activation_watermark,scan_watermark) SELECT owner_id,?2,'delete-external',1,?2,id,'hennery.turn.ended',1,?3,?4,1,9999999999,'active',0,0 FROM sessions WHERE id=?1",rusqlite::params![session,subscription,destination,secret]).unwrap();
+        assert_eq!(conn.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,next_attempt_at) SELECT owner_id,?2,sequence,1,0 FROM external_event_facts WHERE session_id=?1 AND name='hennery.turn.ended'",rusqlite::params![session,subscription]).unwrap(),1);
+    }
     store.close_now("s1").unwrap();
     let s1_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s1");
     let s2_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s2");
@@ -3286,6 +3313,9 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
         "session_attach_evidence",
         "session_workspace_members",
         "external_client_sessions",
+        "external_event_facts",
+        "external_event_subscriptions",
+        "external_event_deliveries",
         "external_operations",
         "external_uploads",
         "external_upload_chunks",

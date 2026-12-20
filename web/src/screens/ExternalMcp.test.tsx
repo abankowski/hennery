@@ -217,6 +217,28 @@ it('capacity must be a whole number and clearing it does not leave a stray zero'
   expect(s.sent.at(-1)?.body).toMatchObject({ control_sessions: true, session_capacity: 64 })
   expect(s.sent.length).toBe(2)
 })
+it('requires requested Events scope and explicit consent, and clears it with metadata', async () => {
+  const p = pending(); p.request.scope += ' hennery:events:subscribe'
+  const s = stubServer({ [load]: json(200, p), [consent]: json(400, { code: 'expired', message: 'Expired' }) })
+  render(<App fetchImpl={s.fetch} />)
+  await fill()
+  const events = screen.getByLabelText('Send session events to this app')
+  expect(events).not.toBeChecked()
+  await userEvent.click(events)
+  await userEvent.click(screen.getByLabelText('Read session metadata'))
+  expect(events).not.toBeChecked(); expect(events).toBeDisabled()
+  await userEvent.click(screen.getByLabelText('Read session metadata'))
+  await userEvent.click(events)
+  await userEvent.click(screen.getByRole('button', { name: 'Allow selected access' }))
+  await screen.findByRole('alert')
+  expect(s.sent.at(-1)?.body).toMatchObject({ read_metadata: true, read_events: true })
+})
+it('disables Events consent when the app did not request its scope', async () => {
+  const s = stubServer({ [load]: json(200, pending()) })
+  render(<App fetchImpl={s.fetch} />)
+  const events = await screen.findByLabelText('Send session events to this app')
+  expect(events).not.toBeChecked(); expect(events).toBeDisabled()
+})
 
 it('shows the configured public MCP endpoint instead of the browser origin', async () => {
   history.replaceState(null, '', '/external-mcp')

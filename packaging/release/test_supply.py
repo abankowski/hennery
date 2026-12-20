@@ -172,6 +172,22 @@ class Supply(unittest.TestCase):
                 supply.freeze(root, metadata)
             generation.assert_not_called()
 
+    def test_standardwebhooks_missing_archive_text_uses_exact_reviewed_mit_source(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            package = {'name': 'standardwebhooks', 'version': '1.0.1', 'license': 'MIT',
+                       'manifest_path': str(Path(tmp) / 'Cargo.toml'),
+                       'source': 'registry+https://github.com/rust-lang/crates.io-index',
+                       'repository': 'https://github.com/standard-webhooks/standard-webhooks'}
+            packages, notices, findings = supply.components({'packages': [package]}, {})
+            self.assertEqual(findings, [])
+            self.assertEqual(packages[0]['licenseDeclared'], 'MIT')
+            text = ''.join(notices)
+            self.assertIn('Copyright (c) 2023 Svix', text)
+            self.assertIn('/2ad47f0bc71b914ae2955decf8b7771a3179ee3c/libraries/LICENSE', text)
+            package['version'] = 'unreviewed-version'
+            _, _, findings = supply.components({'packages': [package]}, {})
+            self.assertEqual(findings, ['cargo:standardwebhooks@unreviewed-version: missing licence expression or text'])
+
     def test_supplemental_licence_hash_cannot_drift(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

@@ -1032,6 +1032,8 @@ fn foreign_owner_rows_and_future_cursor_never_reach_projection() {
         // Move the owner-bound inbox row together with the deliberately
         // foreign session; validate the composite reference at commit.
         core.execute_batch("PRAGMA defer_foreign_keys=ON;").unwrap();
+        core.execute("INSERT INTO owners(id,created_at,set_up_at) VALUES ('other-owner',9223372036854775807,0)",[]).unwrap();
+        core.execute("UPDATE external_event_facts SET owner_id='other-owner' WHERE session_id='foreign-session'",[]).unwrap();
         core.execute("UPDATE session_reviews SET owner_id='other-owner' WHERE session_id='foreign-session'", [])
             .unwrap();
         core.execute(
@@ -1047,6 +1049,7 @@ fn foreign_owner_rows_and_future_cursor_never_reach_projection() {
         core.execute("UPDATE turns SET owner_id='other-owner' WHERE session_id='foreign-turn'",[]).unwrap();
         core.execute("UPDATE events SET owner_id='other-owner' WHERE session_id='foreign-prompt' AND kind='user_turn'",[]).unwrap();
         core.execute("INSERT INTO events(session_id,kind,body,ts,owner_id) VALUES('mine','hat_reassigned','{}','2026-10-14T00:00:00Z','other-owner')",[]).unwrap();
+        assert_eq!(core.query_row("SELECT count(*) FROM pragma_foreign_key_check",[],|row|row.get::<_,i64>(0)).unwrap(),0);
     });
     let page = w.sessions.activity_page(&w.token, None, 1).unwrap();
     assert_eq!(page.items.len(), 1);

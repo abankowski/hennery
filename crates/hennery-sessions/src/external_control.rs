@@ -939,6 +939,7 @@ mod tests {
                 session_capacity: None,
                 expires_in_days: 1,
                 inbox_worker: false,
+                read_events: false,
             })
             .unwrap();
         let identity = state.store.authenticate_external(&token).unwrap().unwrap();
@@ -964,6 +965,7 @@ mod tests {
                 session_capacity: Some(capacity),
                 expires_in_days: 1,
                 inbox_worker: false,
+                read_events: false,
             })
             .unwrap();
         let identity = state.store.authenticate_external(&token).unwrap().unwrap();
@@ -1035,6 +1037,7 @@ mod tests {
                 session_capacity: None,
                 expires_in_days: 1,
                 inbox_worker: false,
+                read_events: false,
             })
             .unwrap();
         state
@@ -1126,6 +1129,7 @@ mod tests {
                 session_capacity: None,
                 expires_in_days: 1,
                 inbox_worker: false,
+                read_events: false,
             })
             .unwrap();
         let identity = state.store.authenticate_external(&token).unwrap().unwrap();

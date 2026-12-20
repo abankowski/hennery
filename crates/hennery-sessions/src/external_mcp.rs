@@ -161,7 +161,7 @@ fn invoke(state: &AppState, identity: &ExternalIdentity, call: Call) -> anyhow::
         "hennery_capabilities" => {
             let _: std::collections::BTreeMap<String, Value> = arguments(call.arguments.clone())?;
             anyhow::ensure!(call.arguments == json!({}), "invalid_arguments");
-            json!({"client_id":identity.client.client_id,"hat_id":identity.client.hat_id,"scope":identity.client.scope,"hats":state.store.external_hats(identity)?,"revision":identity.client.revision,"expires_at":identity.client.expires_at,"existing_sessions":identity.client.existing_sessions,"read_metadata":identity.client.read_metadata,"read_transcript":identity.client.read_transcript,"execution":identity.client.control_sessions,"prompt_delivery":if identity.client.control_sessions {json!({"modes":["auto","queue"],"default":"auto"})}else{Value::Null},"max_page":50,"limits":{"session_capacity":identity.client.session_capacity,"create_rate":{"limit":crate::external_control_store::CREATE_RATE_LIMIT,"window_secs":crate::external_control_store::CREATE_RATE_WINDOW_SECS},"pending_operations":crate::external_control_store::PENDING_OPERATION_LIMIT,"operation_receipts":crate::external_control_store::OPERATION_RECEIPT_LIMIT,"max_page":50},"permissions":"operator_ui","source_policy":"server_resolved_per_hat_actual_acp"})
+            json!({"client_id":identity.client.client_id,"hat_id":identity.client.hat_id,"scope":identity.client.scope,"hats":state.store.external_hats(identity)?,"revision":identity.client.revision,"expires_at":identity.client.expires_at,"existing_sessions":identity.client.existing_sessions,"read_events":identity.client.read_events,"read_metadata":identity.client.read_metadata,"read_transcript":identity.client.read_transcript,"execution":identity.client.control_sessions,"prompt_delivery":if identity.client.control_sessions {json!({"modes":["auto","queue"],"default":"auto"})}else{Value::Null},"max_page":50,"limits":{"session_capacity":identity.client.session_capacity,"create_rate":{"limit":crate::external_control_store::CREATE_RATE_LIMIT,"window_secs":crate::external_control_store::CREATE_RATE_WINDOW_SECS},"pending_operations":crate::external_control_store::PENDING_OPERATION_LIMIT,"operation_receipts":crate::external_control_store::OPERATION_RECEIPT_LIMIT,"max_page":50},"permissions":"operator_ui","source_policy":"server_resolved_per_hat_actual_acp"})
         }
         "host_list" => {
             anyhow::ensure!(call.arguments == json!({}), "invalid_arguments");
@@ -271,12 +271,7 @@ async fn endpoint(
     {
         return private(StatusCode::UNSUPPORTED_MEDIA_TYPE);
     }
-    if headers
-        .get("mcp-protocol-version")
-        .is_some_and(|v| !v.to_str().is_ok_and(|version| PROTOCOL_VERSIONS.contains(&version)))
-    {
-        return private(StatusCode::BAD_REQUEST);
-    }
+    let protocol_headers = headers.clone();
     let bytes =
         match tokio::time::timeout(Duration::from_secs(5), axum::body::to_bytes(req.into_body(), MAX_BODY)).await {
             Ok(Ok(b)) => b,
@@ -288,6 +283,10 @@ async fn endpoint(
         Err(_) => return rpc(Value::Null, -32700, "parse_error"),
     };
     let id = request.get("id").cloned().unwrap_or(Value::Null);
+    let profile = match crate::external_mcp_profile::validate(&protocol_headers, &request) {
+        Ok(profile) => profile,
+        Err(response) => return *response,
+    };
     if state.store.external_roots(&identity).is_err() {
         return crate::external_oauth::challenge(&state);
     }
@@ -301,8 +300,17 @@ async fn endpoint(
     if request.get("id").is_none() {
         return private(StatusCode::ACCEPTED);
     }
-    match request.get("method").and_then(Value::as_str) {
-        Some("initialize") => {
+    let response = match request.get("method").and_then(Value::as_str) {
+        Some("server/discover") if profile == crate::external_mcp_profile::Profile::Modern => {
+            let mut discovery = crate::external_mcp_profile::discover();
+            if !identity.client.read_events {
+                discovery["capabilities"]
+                    .as_object_mut()
+                    .map(|caps| caps.remove("events"));
+            }
+            result(id, discovery)
+        }
+        Some("initialize") if profile == crate::external_mcp_profile::Profile::Legacy => {
             let offered = request
                 .pointer("/params/protocolVersion")
                 .and_then(Value::as_str)
@@ -320,8 +328,90 @@ async fn endpoint(
             );
             result(
                 id,
-                json!({"protocolVersion":version,"capabilities":{"tools":{}},"serverInfo":{"name":"hennery-external","version":env!("CARGO_PKG_VERSION")},"instructions":instructions}),
+                json!({"protocolVersion":version,"capabilities":if identity.client.read_events {json!({"tools":{},"events":{}})}else{json!({"tools":{}})},"serverInfo":{"name":"hennery-external","version":env!("CARGO_PKG_VERSION")},"instructions":instructions}),
             )
+        }
+        Some("events/list" | "events/subscribe" | "events/unsubscribe" | "events/stream")
+            if !identity.client.read_events =>
+        {
+            crate::external_oauth::scope_challenge(
+                &state,
+                "hennery:discover hennery:sessions:read hennery:events:subscribe",
+            )
+        }
+        Some("events/list") => {
+            let valid = request.get("params").is_none_or(|params| {
+                params.as_object().is_some_and(|p| {
+                    p.iter()
+                        .all(|(key, value)| key == "_meta" || key == "cursor" && value.is_null())
+                })
+            });
+            if valid {
+                result(id, crate::external_events_http::catalog())
+            } else {
+                rpc(id, -32602, "InvalidParams")
+            }
+        }
+        Some("events/subscribe") if identity.client.read_events => {
+            match crate::external_events_webhook::subscribe(
+                &state,
+                &identity,
+                request.get("params").cloned().unwrap_or(Value::Null),
+            )
+            .await
+            {
+                Ok(value) => result(id, value),
+                Err(error) => match error.to_string().as_str() {
+                    "external_forbidden" | "external_unauthenticated" => rpc(id, -32024, "Forbidden"),
+                    "invalid_arguments" => rpc(id, -32602, "InvalidParams"),
+                    "subscription_limit" => rpc(id, -32025, "ResourceExhausted"),
+                    "resubscribe_required" => rpc(id, -32026, "ResubscribeRequired"),
+                    reason @ ("timeout"
+                    | "connection_refused"
+                    | "tls_error"
+                    | "http_4xx"
+                    | "http_5xx"
+                    | "http_429"
+                    | "challenge_failed"
+                    | "challenge_rate_limit") => {
+                        let reason = match reason {
+                            "http_429" => "http_4xx",
+                            "challenge_rate_limit" => "challenge_failed",
+                            other => other,
+                        };
+                        tracing::warn!(target:"hennery_events",failure=reason,lifecycle="verification_failed","Events callback verification failed");
+                        private(Json(
+                            json!({"jsonrpc":"2.0","id":id,"error":{"code":if profile==crate::external_mcp_profile::Profile::Modern{-32027}else{-32015},"message":"CallbackEndpointError","data":{"reason":reason}}}),
+                        ))
+                    }
+                    _ => rpc(id, -32603, "InternalError"),
+                },
+            }
+        }
+        Some("events/unsubscribe") if identity.client.read_events => {
+            match crate::external_events_webhook::unsubscribe(
+                &state,
+                &identity,
+                request.get("params").cloned().unwrap_or(Value::Null),
+            ) {
+                Ok(value) => result(id, value),
+                Err(_) => rpc(id, -32602, "InvalidParams"),
+            }
+        }
+        Some("events/stream") if identity.client.read_events => {
+            match crate::external_events_http::stream(
+                state.clone(),
+                identity,
+                id.clone(),
+                request.get("params").cloned().unwrap_or(Value::Null),
+            ) {
+                Ok(response) => response,
+                Err(error) => match error.to_string().as_str() {
+                    "external_forbidden" | "external_unauthenticated" => rpc(id, -32024, "Forbidden"),
+                    "unsupported_cursor" => rpc(id, -32026, "Unsupported"),
+                    _ => rpc(id, -32602, "InvalidParams"),
+                },
+            }
         }
         Some("ping") => result(id, json!({})),
         Some("tools/list") => result(id, json!({"tools":tools(&identity)})),
@@ -357,10 +447,10 @@ async fn endpoint(
                 Err(e) if e.to_string() == "unknown_tool" => rpc(id, -32602, "unknown_tool"),
                 Err(e) => {
                     if let Some(refusal) = e.downcast_ref::<crate::external_control_store::LimitRefusal>() {
-                        return result(
+                        return crate::external_mcp_profile::finish(result(
                             id,
                             json!({"content":[{"type":"text","text":refusal.text}],"structuredContent":{"data":refusal.data},"isError":true}),
-                        );
+                        ),profile).await;
                     }
                     let code = match e.to_string().as_str() {
                         "invalid_arguments" => "invalid_arguments",
@@ -393,5 +483,6 @@ async fn endpoint(
             }
         }
         _ => rpc(id, -32601, "method_not_found"),
-    }
+    };
+    crate::external_mcp_profile::finish(response, profile).await
 }

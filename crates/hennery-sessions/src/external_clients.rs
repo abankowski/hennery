@@ -46,6 +46,9 @@ pub struct NewClient {
     pub scope: Option<GrantScope>,
     #[serde(default)]
     pub read_metadata: bool,
+    /// Explicit consent for outbound MCP Events; never inferred from read access.
+    #[serde(default)]
+    pub read_events: bool,
     #[serde(default)]
     pub read_transcript: bool,
     #[serde(default)]
@@ -71,6 +74,9 @@ pub struct ClientRecord {
     pub roots: Vec<RootGrant>,
     pub scope: GrantScope,
     pub read_metadata: bool,
+    /// Explicit consent for outbound MCP Events; never inferred from read access.
+    #[serde(default)]
+    pub read_events: bool,
     pub read_transcript: bool,
     pub control_sessions: bool,
     pub existing_sessions: bool,
@@ -136,7 +142,7 @@ pub fn valid_token(token: &str) -> bool {
 pub(crate) fn record(conn: &rusqlite::Connection, owner: &str, id: &str) -> Result<Option<ClientRecord>> {
     let row = conn
         .query_row(
-            "SELECT id,label,hat_id,read_metadata,existing_sessions,revision,expires_at,revoked_at IS NOT NULL,read_transcript,control_sessions,all_hats,all_hosts,session_capacity,inbox_worker
+            "SELECT id,label,hat_id,read_metadata,existing_sessions,revision,expires_at,revoked_at IS NOT NULL,read_transcript,control_sessions,all_hats,all_hosts,session_capacity,inbox_worker,read_events
         FROM external_clients WHERE owner_id = ?1 AND id = ?2",
             params![owner, id],
             |r| {
@@ -155,6 +161,7 @@ pub(crate) fn record(conn: &rusqlite::Connection, owner: &str, id: &str) -> Resu
                     expires_at: r.get(6)?,
                     revoked: r.get(7)?,
                     inbox_worker: r.get(13)?,
+                    read_events: r.get(14)?,
                 })
             },
         )
@@ -195,6 +202,32 @@ impl Store {
         let result = issue_in(&tx, self.owner_id(), input)?;
         tx.commit()?;
         Ok(result)
+    }
+    /// Recover current durable grant authority for an existing Events subscription.
+    /// The caller must additionally check the selected session scope before sending.
+    pub(crate) fn external_events_identity(&self, grant_id: &str, revision: i64) -> Result<Option<ExternalIdentity>> {
+        let conn = self.conn();
+        let Some(client) = record(&conn, self.owner_id(), grant_id)? else {
+            return Ok(None);
+        };
+        if client.revision != revision
+            || !client.read_events
+            || !client.read_metadata
+            || !active_grant(&conn, self.owner_id(), grant_id)?
+        {
+            return Ok(None);
+        }
+        let hash: String = conn.query_row(
+            "SELECT token_hash FROM external_clients WHERE owner_id=?1 AND id=?2",
+            params![self.owner_id(), grant_id],
+            |r| r.get(0),
+        )?;
+        Ok(Some(ExternalIdentity {
+            owner: self.owner_id().into(),
+            hash,
+            oauth_hash: None,
+            client,
+        }))
     }
     pub fn external_clients(&self) -> Result<Vec<ClientRecord>> {
         self.external_clients_after("")
@@ -431,7 +464,7 @@ pub(crate) fn issue_in(
     );
     ensure!(!input.existing_sessions || input.read_metadata, "invalid_grant");
     ensure!(
-        !(input.read_transcript || input.control_sessions) || input.read_metadata,
+        !(input.read_transcript || input.control_sessions || input.read_events) || input.read_metadata,
         "invalid_grant"
     );
     let scope = match &input.scope {
@@ -496,8 +529,8 @@ pub(crate) fn issue_in(
     let id = uuid::Uuid::now_v7().to_string();
     let token = format!("{TOKEN_PREFIX}{}", hex::encode(random_bytes::<32>()));
     let expires = unix_now() + i64::from(input.expires_in_days) * 86400;
-    tx.execute("INSERT INTO external_clients(owner_id,id,label,hat_id,token_hash,read_metadata,existing_sessions,revision,expires_at,read_transcript,control_sessions,all_hats,all_hosts,session_capacity,inbox_worker)
-          VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11,?12,?13,?14)",params![owner,id,input.label.trim(),input.scope.is_none().then_some(&input.hat_id),sha256_hex(token.as_bytes()),input.read_metadata,input.existing_sessions,expires,input.read_transcript,input.control_sessions,scope.all_hats,scope.all_hosts,input.session_capacity.unwrap_or(DEFAULT_SESSION_CAPACITY),input.inbox_worker])?;
+    tx.execute("INSERT INTO external_clients(owner_id,id,label,hat_id,token_hash,read_metadata,existing_sessions,revision,expires_at,read_transcript,control_sessions,all_hats,all_hosts,session_capacity,inbox_worker,read_events)
+          VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11,?12,?13,?14,?15)",params![owner,id,input.label.trim(),input.scope.is_none().then_some(&input.hat_id),sha256_hex(token.as_bytes()),input.read_metadata,input.existing_sessions,expires,input.read_transcript,input.control_sessions,scope.all_hats,scope.all_hosts,input.session_capacity.unwrap_or(DEFAULT_SESSION_CAPACITY),input.inbox_worker,input.read_events])?;
     for hat in &scope.hat_ids {
         tx.execute(
             "INSERT OR IGNORE INTO external_client_hats(owner_id,client_id,hat_id) VALUES(?1,?2,?3)",
@@ -558,6 +591,7 @@ mod tests {
                     root: "/project".into(),
                 }],
                 read_metadata: true,
+                read_events: false,
                 read_transcript: false,
                 control_sessions: false,
                 existing_sessions: existing,
@@ -1330,5 +1364,42 @@ mod tests {
         let c: crate::external_oauth_store::Consent =
             serde_json::from_value(serde_json::json!({"request_id":"r","allow":true,"session_capacity":7})).unwrap();
         assert_eq!(c.session_capacity, Some(7));
+    }
+    #[test]
+    fn events_consent_defaults_off_requires_metadata_and_rechecks_revocation() {
+        let w = World::new();
+        let (old, _) = w.store.issue_external_client(&w.grant(true)).unwrap();
+        assert!(!old.read_events);
+        assert!(
+            w.store
+                .external_events_identity(&old.client_id, old.revision)
+                .unwrap()
+                .is_none()
+        );
+        let mut grant = w.grant(true);
+        grant.read_events = true;
+        grant.read_metadata = false;
+        assert!(w.store.issue_external_client(&grant).is_err());
+        grant.read_metadata = true;
+        let (enabled, _) = w.store.issue_external_client(&grant).unwrap();
+        let identity = w
+            .store
+            .external_events_identity(&enabled.client_id, enabled.revision)
+            .unwrap()
+            .unwrap();
+        assert!(identity.client.read_events);
+        assert!(
+            w.store
+                .external_events_identity(&enabled.client_id, enabled.revision + 1)
+                .unwrap()
+                .is_none()
+        );
+        w.store.revoke_external_client(&enabled.client_id).unwrap();
+        assert!(
+            w.store
+                .external_events_identity(&enabled.client_id, enabled.revision)
+                .unwrap()
+                .is_none()
+        );
     }
 }

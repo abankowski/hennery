@@ -192,6 +192,13 @@
       "source": "https://raw.githubusercontent.com/RustCrypto/KDFs/a163784aa7d04b9496e3fb7afb56ef8fdeb35512/hkdf/LICENSE-APACHE (repository-wide licensing: https://github.com/RustCrypto/KDFs/blob/a163784aa7d04b9496e3fb7afb56ef8fdeb35512/README.md#license)"
     }
   ],
+  "cargo:standardwebhooks@1.0.1": [
+    {
+      "file": "5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27.txt",
+      "sha256": "5ec8c7b26b64d881a6706617bed25c049f97f2f35de034c756de8546fd6dbe27",
+      "source": "https://raw.githubusercontent.com/standard-webhooks/standard-webhooks/2ad47f0bc71b914ae2955decf8b7771a3179ee3c/libraries/LICENSE"
+    }
+  ],
   "cargo:ts-rs-macros@12.0.1": [
     {
       "file": "db7f7f8e7236a2d0b41b855b2501b7b913caebbcda6ce498637a304ad1706ce1.txt",

@@ -166,6 +166,26 @@ const SOURCES: &[(&str, &str, usize)] = &[
         13,
     ),
     (
+        "hennery-sessions/src/external_events.rs",
+        include_str!("../../hennery-sessions/src/external_events.rs"),
+        15,
+    ),
+    (
+        "hennery-sessions/src/external_events_diagnostics.rs",
+        include_str!("../../hennery-sessions/src/external_events_diagnostics.rs"),
+        1,
+    ),
+    (
+        "hennery-sessions/src/external_events_http.rs",
+        include_str!("../../hennery-sessions/src/external_events_http.rs"),
+        2,
+    ),
+    (
+        "hennery-sessions/src/external_events_webhook.rs",
+        include_str!("../../hennery-sessions/src/external_events_webhook.rs"),
+        23,
+    ),
+    (
         "hennery-sessions/src/external_oauth_store.rs",
         include_str!("../../hennery-sessions/src/external_oauth_store.rs"),
         21, // Grant liveness is shared with external_clients instead of duplicated here.
@@ -1052,6 +1072,27 @@ fn workspace_membership_trigger_problems(conn: &mut rusqlite::Connection, name: 
     // The textual audit requires spaces around a parameter comparison.
     body = body.replace("=?", " = ?");
     problems(conn, &body)
+}
+
+#[test]
+fn events_query_inventory_covers_every_production_statement() {
+    for (path, count) in [
+        ("hennery-sessions/src/external_events.rs", 15),
+        ("hennery-sessions/src/external_events_diagnostics.rs", 1),
+        ("hennery-sessions/src/external_events_http.rs", 2),
+        ("hennery-sessions/src/external_events_webhook.rs", 23),
+    ] {
+        let (_, source, minimum) = SOURCES
+            .iter()
+            .find(|(candidate, _, _)| *candidate == path)
+            .unwrap_or_else(|| panic!("{path}: Events source missing from owner audit"));
+        assert_eq!(*minimum, count, "{path}: audited minimum changed");
+        assert_eq!(
+            statements(source).len(),
+            count,
+            "{path}: update the audited statement inventory deliberately"
+        );
+    }
 }
 
 #[test]
