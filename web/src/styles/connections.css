@@ -35,25 +35,44 @@
 .fx > div { display:flex; justify-content:space-between; gap:12px; }
 .fx dt { color:var(--hn-fg-3); }
 .fx dd { margin:0; text-align:right; overflow-wrap:anywhere; }
-.md { padding:16px 20px; font:400 14px/22px var(--font-body); color:var(--hn-fg-1); }
-.md h3 { margin:0 0 6px; font:500 16px/22px var(--font-display); }
+.md { padding:16px 20px; font:400 14px/22px var(--font-body); color:var(--hn-fg-1); overflow-wrap:anywhere; }
+.md h1, .md h2, .md h3, .md h4 { margin:0 0 6px; font:500 16px/22px var(--font-display); }
+.md h1 { font-size:17px; }
 .md p { margin:0 0 10px; }
+.md ol, .md ul { margin:0 0 10px; padding-left:22px; }
+.md ol { list-style:decimal; }
+.md ul { list-style:disc; }
+.md li { margin:2px 0; }
+.md code { font:400 13px/18px var(--font-mono, ui-monospace, monospace); background:var(--hn-sunken); padding:1px 4px; border-radius:4px; }
+.md pre { overflow:auto; padding:10px 12px; border-radius:8px; background:var(--hn-sunken); }
+.md pre code { padding:0; background:none; }
+.md > :last-child { margin-bottom:0; }
 @media (max-width:767px) {
   .hrow { grid-template-columns:minmax(0,1fr) auto 44px; }
   .hrow > .hr-v, .hrow > .hr-s, .hrow .hh-v, .hrow .hh-s { display:none; }
   .hrow > .hr-hat { grid-column:1 / 4; }
   .hrow > .hmenu { grid-row:1; grid-column:3; }
   .hlist .hh { display:none; }
-  .mrow { grid-template-columns:minmax(0,1fr) auto; }
-  .mrow > .mr-hat, .mrow > .mr-hosts { grid-column:1 / 3; }
+  .mrow { grid-template-columns:minmax(0,1fr) auto; row-gap:10px; }
+  .mrow > .mr-hat { grid-column:1; grid-row:2; align-self:center; }
+  .mrow > .mr-hosts { display:none; }
+  .mrow > .btn { grid-column:2; grid-row:2; justify-self:end; min-height:44px; }
   .krow { grid-template-columns:minmax(0,1fr) auto; }
   .krow > .kr-hosts { grid-column:1 / 3; }
   .hmenu-pop .btn, .cmd .btn { min-height:44px; }
 }
 /* Rows that stack a whole control under their label: the hosts of a
    server, its token form, its sign-in. */
-.ui-row-stack { flex-direction:column; align-items:stretch; gap:10px; }
+.ui-row.ui-row-stack { flex-direction:column; align-items:stretch; gap:10px; }
 .ui-row-stack .ui-row-text { width:100%; }
+.cmd { width:100%; }
+.mcp-server .mcp-hosts { flex-wrap:wrap; }
+.mcp-server .mounts-compact { display:flex; flex-direction:column; align-items:stretch; gap:6px; flex:1 1 auto; min-width:0; }
+.mcp-server .mounts-ticks { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px 16px; }
+.mcp-server .mounts-compact .check { border:0; background:none; padding:0; min-height:32px; font:400 13px/18px var(--font-body); gap:8px; }
+.mcp-server .mounts-compact .check input { width:18px; height:18px; }
+.mcp-server .mounts-compact .mount-predictions { font-size:12px; line-height:16px; color:var(--hn-fg-2); }
+.mcp-server .mounts-compact .mount-predictions summary { color:var(--hn-fg-3); }
 .hlist-plain { border-radius:0; box-shadow:none; background:none; }
 .mcp-server .mounts, .mcp-server .token-form, .mcp-server .oauth-client, .mcp-server .oauth-connect, .mcp-server .mcp-report { margin:0; padding:0; border:0; }
 .mcp-server .mounts legend { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
@@ -65,9 +84,12 @@
 .mcp-server .token-form .hint, .mcp-server .token-form [role=status], .mcp-server .token-form .form-error { grid-column:1 / -1; margin:0; font-size:12px; line-height:16px; }
 .mcp-server .fx dd .ui-status { vertical-align:middle; }
 .sp-sec .stdio-servers { margin:0; padding:0; border:0; background:none; }
-.sp-sec .stdio-servers > h2 { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
-.sp-sec .stdio-servers > p { margin:0 0 8px; font-size:12px; line-height:16px; color:var(--hn-fg-3); }
-.sp-sec .stdio-servers > label { display:grid; gap:4px; margin:8px 0; font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }
+.sp-sec .stdio-servers { display:grid; grid-template-columns:1fr 1fr; gap:4px 12px; }
+.sp-sec .stdio-servers > h2, .sp-sec .stdio-servers > p:first-of-type { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
+.sp-sec .stdio-servers > p { grid-column:1 / -1; margin:0 0 4px; font-size:12px; line-height:16px; color:var(--hn-fg-3); }
+.sp-sec .stdio-servers > label { display:grid; gap:4px; margin:0; font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }
+.sp-sec .stdio-servers > form, .sp-sec .stdio-servers > [role=alert], .sp-sec .stdio-servers > p:last-of-type { grid-column:1 / -1; }
+.sp-sec .stdio-servers > form { margin-top:8px; border:1px solid var(--hn-line); border-radius:8px; overflow:hidden; }
 .sp-sec .stdio-servers select { font:400 13px/18px var(--font-body); }
 @media (max-width:767px) {
   .mcp-server .token-form { grid-template-columns:1fr; }
@@ -78,7 +100,7 @@
 .hc .ui-row-end { gap:10px; }
 .hc-hat .ui-row-end { flex-wrap:wrap; justify-content:flex-end; }
 .hc-hat .ui-select { min-width:140px; }
-.sp-actions { display:flex; justify-content:flex-end; gap:8px; }
+.sp-actions { display:flex; justify-content:flex-start; gap:8px; }
 .ui-group > .md { border-radius:0; }
 .ui-group .hook-set-editor { display:grid; gap:10px; width:100%; }
 .ui-group .hook-set-editor .field { display:grid; gap:4px; font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }

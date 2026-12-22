@@ -18,11 +18,11 @@ import OauthConnect from '../../components/OauthConnect'
 import TokenForm from '../../components/TokenForm'
 import { HatChip } from '../../components/ui'
 import type { HatItem, HostItem, McpConnectionItem, UpdateMcpConnectionRequest } from '../../generated/protocol'
-import { safeColour } from '../../lib/manage'
+import { safeColour, whenLabel } from '../../lib/manage'
 import { capped, changeOf, dropsToken, formOf, kindLabel, serverName, type ConnectionForm as Form } from '../../lib/mcp'
 import { Text, visible } from '../../lib/text'
 import { statusChip } from '../Mcp'
-import { Callout, Group, Row, SettingsPage } from './shared'
+import { Callout, Group, Row, SettingsPage, SwitchRow } from './shared'
 
 type Pending =
   | { kind: 'delete' }
@@ -116,19 +116,20 @@ export default function McpServer({ connection: c, loaded, hats, hosts, oauth, r
         <Row title="Hat" hint="Cannot be changed. Add the server again for another hat.">
           {hat ? <HatChip colour={safeColour(hat.colour)}>{visible(hat.name)}</HatChip> : <Text>{c.hat_id}</Text>}
         </Row>
-        <div className="ui-row ui-row-stack">
+        <div className="ui-row mcp-hosts">
           <div className="ui-row-text"><span className="ui-row-title">Hosts</span><span className="ui-row-desc">Sessions of <Text>{hatName ?? c.hat_id}</Text> on these hosts get it.</span></div>
-          <Mounts hat={hat} connection={c} hosts={hosts} onChanged={onChanged} />
+          <Mounts hat={hat} connection={c} hosts={hosts} onChanged={onChanged} compact />
         </div>
       </Group>
-      <Group title="What agents may use" hint="Changed with Edit.">
-        <Row title="Tools" hint={<Text>{tools}</Text>} />
-        <Row title="Internal network" hint={c.internal_network ? 'The gateway may reach addresses on your own network for this server.' : 'Only public addresses.'}>{c.internal_network ? 'On' : 'Off'}</Row>
+      <Group title="What agents may use">
+        <Row title="Tools" hint={<Text>{tools}</Text>}><button type="button" className="btn btn-secondary btn-sm" onClick={() => { if (updating.current) return; setEditError(null); setEditing(c) }}>Choose tools</button></Row>
+        <SwitchRow title="Internal network" hint="Lets this server be an address in your own network, and plain http to it." checked={c.internal_network} disabled={editBusy} onChange={(on) => void update({ internal_network: on })} />
       </Group>
       <Group title="Connection" foot={<><button type="button" className="btn btn-danger" onClick={() => setPending({ kind: 'delete' })}>Delete server</button><button type="button" className="btn btn-secondary" ref={editButton} onClick={() => { if (updating.current) return; setEditError(null); setEditing(c) }}>Edit</button></>}>
         <dl className="fx">
           <div><dt>Address</dt><dd><Text className="mono">{c.url}</Text></dd></div>
           <div><dt>Agents see it as</dt><dd><Text className="mono">{serverName(c.slug)}</Text></dd></div>
+          <div><dt>Checked</dt><dd>{c.checked_at ? whenLabel(c.checked_at) : 'Never checked'}</dd></div>
           <div><dt>Status</dt><dd><span className={`ui-status ui-status-${chip.tone}`}>{chip.word}</span></dd></div>
           <div><dt>Authentication</dt><dd>{c.cred_kind === 'static' ? <>Token in <Text className="mono">{c.static_header}</Text>{c.static_prefix !== '' && <> after <Text className="mono">{JSON.stringify(c.static_prefix)}</Text></>}</> : kindLabel(c.cred_kind)}</dd></div>
           {c.cred_kind === 'static' && <div><dt>Token</dt><dd>{c.has_credential ? 'Set' : 'Not set yet'}</dd></div>}

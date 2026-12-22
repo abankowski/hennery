@@ -1,7 +1,7 @@
 import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useClient } from '../app-client'
 import { messageOf } from '../api/errors'
-import { hats as listHats } from '../api/manage'
+import { hats as listHats, hosts as listHosts } from '../api/manage'
 import { Icon } from '../components/ui'
 import { useResource } from '../hooks/useResource'
 import { visible } from '../lib/text'
@@ -60,6 +60,7 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
     return () => abort.abort()
   }, [client, consent])
   const hatList = useResource(() => (consent ? Promise.resolve(null) : listHats(client)), [consent])
+  const hostList = useResource(() => (consent ? Promise.resolve(null) : listHosts(client)), [consent])
   const [pending, setPending] = useState<Pending | null>(null)
   const [grants, setGrants] = useState<Grant[]>([])
   const [loaded, setLoaded] = useState(false)
@@ -151,11 +152,17 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
     void Promise.resolve().then(() => navigator.clipboard.writeText(endpoint)).then(() => setCopyStatus('Address copied.'), () => setCopyStatus('Copy unavailable. Select the address above to copy it.'))
   }
   const hatName = (hatId: string) => hatList.data?.find(h => h.id === hatId)?.name ?? hatId
+  const hostName = (hostId: string) => hostList.data?.find(h => h.host_id === hostId)?.name ?? hostId
+  // "Every hat and host, also new ones"; "Private, on studio, in /home/dev/notes".
   const where = (g: Grant) => {
     const hatIds = g.scope?.hat_ids ?? (g.hat_id ? [g.hat_id] : [])
+    if (g.scope?.all_hats && g.scope.all_hosts) return <span>Every hat and host, also new ones</span>
+    const hats = g.scope?.all_hats ? <span>Every hat, also new ones</span> : hatIds.length === 0 ? <span>No hat</span> : <span>{hatIds.map((hid, i) => <Fragment key={hid}>{i > 0 && ', '}<bdi>{visible(hatName(hid))}</bdi></Fragment>)}</span>
     return <>
-      <span>{g.scope?.all_hats ? 'Every hat, also new ones' : hatIds.length === 0 ? 'No hat' : hatIds.map((hid, i) => <Fragment key={hid}>{i > 0 && ', '}<bdi>{visible(hatName(hid))}</bdi></Fragment>)}</span>
-      {g.scope?.all_hosts ? <span>All workspaces on all current and future hosts.</span> : g.roots.map(r => <span key={r.host_id + r.root}><bdi>{visible(r.host_id)}: {visible(r.root)}</bdi></span>)}
+      {hats}
+      {g.scope?.all_hosts
+        ? <><br /><span>All workspaces on all current and future hosts.</span></>
+        : g.roots.map(r => <Fragment key={r.host_id + r.root}>, on <bdi>{visible(hostName(r.host_id))}</bdi>, in <code>{visible(r.root)}</code></Fragment>)}
     </>
   }
   if (!consent) {

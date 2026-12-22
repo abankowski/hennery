@@ -10,10 +10,10 @@ import { useClient } from '../app-client'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Pairing, { type Minted } from '../components/Pairing'
 import { useSessionScope } from '../components/SessionScope'
-import { Button, Icon } from '../components/ui'
+import { Button, Icon, type IconName } from '../components/ui'
 import type { HatItem, HostItem } from '../generated/protocol'
 import { useResource } from '../hooks/useResource'
-import { HOST_STATE_LABEL, hostState, type HostState } from '../lib/manage'
+import { HOST_STATE_LABEL, hostState, platformLabel, whenLabel, type HostState } from '../lib/manage'
 import { Text, visible } from '../lib/text'
 import { navigate, useLocation } from '../router'
 import { Callout, Outcome, SettingsPage } from './settings/shared'
@@ -189,24 +189,7 @@ export default function Hosts() {
  *  gone. */
 type Back = () => HTMLElement | null
 
-const STATUS: Record<HostState, string> = { online: 'run', offline: 'idle', revoked: 'fail' }
-
-/** "linux-x64" → "Linux": the platform as a person says it. */
-export function platformLabel(platform: string): string {
-  const p = platform.toLowerCase()
-  if (p.startsWith('linux')) return 'Linux'
-  if (p.startsWith('darwin') || p.startsWith('mac')) return 'macOS'
-  if (p.startsWith('win')) return 'Windows'
-  return platform
-}
-
-/** "3 Oct" this year, "3 Oct 2025" another, "17:20" today. */
-export function whenLabel(at: string, now = new Date()): string {
-  const d = new Date(at)
-  if (Number.isNaN(d.getTime())) return visible(at)
-  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
-  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })
-}
+const STATUS: Record<HostState, { tone: string; icon: IconName | null }> = { online: { tone: 'run', icon: 'play-circle' }, offline: { tone: 'idle', icon: 'minus-circle' }, revoked: { tone: 'fail', icon: null } }
 
 interface RowProps {
   host: HostItem
@@ -279,7 +262,7 @@ function HostRow({ host, hats, hatName, sessions, onRename, onDefaultHat, onRevo
         )}
         <small title={platform === host.platform ? undefined : visible(host.platform)}><Text>{platform}</Text>, {since}</small>
       </div>
-      <span className={`ui-status ui-status-${STATUS[state]}`}>{HOST_STATE_LABEL[state]}</span>
+      <span className={`ui-status ui-status-${STATUS[state].tone}`}>{STATUS[state].icon && <Icon name={STATUS[state].icon} size={12} />}{HOST_STATE_LABEL[state]}</span>
       <span className="hr-v"><Text>{host.host_version}</Text></span>
       <div className="hr-hat">
         {state !== 'revoked' ? (

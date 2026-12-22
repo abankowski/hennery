@@ -46,7 +46,11 @@ const sent = (server: ReturnType<typeof stubServer>, method: string, path: strin
 /** The server's row on the list. */
 const row = (name: string) => screen.findByRole('listitem', { name })
 /** The server's own page. */
-const serverPage = (name: string) => screen.findByRole('region', { name })
+const serverPage = async (name: string) => {
+  const page = await screen.findByRole('region', { name })
+  for (const details of page.querySelectorAll('details')) details.open = true
+  return page
+}
 /** Opens the server's page from its row. */
 const openServer = async (name: string) => {
   await userEvent.click(within(await row(name)).getByRole('link', { name: `Open ${name}` }))
