@@ -142,9 +142,10 @@ for (const width of [390, 1280]) {
       await expect(dialog).toBeVisible()
       releaseDelete()
       await expect(dialog).toHaveCount(0)
-      await expect(page.getByRole('status').filter({ hasText: 'This session was deleted.' })).toBeVisible()
+      await expect(page.getByRole('status').filter({ hasText: /was deleted\./ })).toBeVisible()
       await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeFocused()
-      expect((await request.get(path)).status()).toBe(404)
+      // A deleted session is told from an unknown one.
+      expect((await request.get(path)).status()).toBe(410)
       expect(errors).toEqual([])
     } finally { releaseDelete(); await context.close(); await host.stop(); await collector.stop() }
   })

@@ -214,7 +214,7 @@ for (const width of [1280, 390]) {
     })
 
     test('usage follows real host observations and the meter opens its responsive panel', async ({}, testInfo) => {
-      await expect(page.locator('.usage-meter-button')).toHaveText('62%')
+      await expect(page.locator('.usage-meter-button')).toHaveText('Context 62%')
       await page.locator('.usage-meter-button').click()
       const panel = page.locator('.usage-panel')
       await expect(panel).toBeVisible()
@@ -257,6 +257,7 @@ for (const width of [1280, 390]) {
       await page.screenshot({ path: test.info().outputPath('session-identifiers.png') })
       await panel.getByRole('button', { name: 'Close session details', exact: true }).click()
       await page.goto(`${collector.origin}/sessions`)
+      if (width === 390) await page.getByRole('button', { name: 'Find sessions', exact: true }).click()
       const search = page.getByRole('searchbox', { name: 'Search sessions', exact: true })
       const found = page.waitForResponse(response => {
         const url = new URL(response.url())
@@ -270,6 +271,7 @@ for (const width of [1280, 390]) {
       await expect(page).toHaveURL(sessionUrl)
       // Leave the shared fixture's list scope ready for the remaining cases.
       await page.goto(`${collector.origin}/sessions`)
+      if (width === 390) await page.getByRole('button', { name: 'Find sessions', exact: true }).click()
       await search.fill('')
       await page.goto(sessionUrl)
     })
@@ -278,7 +280,8 @@ for (const width of [1280, 390]) {
       const composer = page.locator('.composer')
       // Full-width input and a separate action row; the former one-row 88px
       // bound squeezed the phone textarea between settings and buttons.
-      expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(narrow ? 112 : 104)
+      // One box: a 48px line to write in over a 36px row of controls (redesign SPEC §4.3).
+      expect((await composer.boundingBox())!.height).toBeLessThanOrEqual(128)
       const prompt = page.getByRole('textbox', { name: 'Prompt', exact: true })
       expect((await prompt.boundingBox())!.width).toBeGreaterThan((await page.locator('.composer-box').boundingBox())!.width * 0.85)
       const idleHeight = (await prompt.boundingBox())!.height
@@ -391,10 +394,8 @@ for (const width of [1280, 390]) {
       else {
         const inputBox = (await page.getByRole('textbox', { name: 'Session name', exact: true }).boundingBox())!
         const resetBox = (await reset.boundingBox())!
-        const backBox = (await page.getByRole('link', { name: 'Back to sessions', exact: true }).boundingBox())!
         const centre = (box: { y: number; height: number }) => box.y + box.height / 2
         expect(Math.abs(centre(inputBox) - centre(resetBox))).toBeLessThan(2)
-        expect(Math.abs(centre(inputBox) - centre(backBox))).toBeLessThan(2)
       }
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
       await page.screenshot({ path: test.info().outputPath('rename-reset.png') })
@@ -610,15 +611,19 @@ for (const width of [1280, 390]) {
         await page.getByRole('button', { name: 'Delete session', exact: true }).click()
         await expect(page.getByRole('dialog', { name: 'Delete this session?', exact: true })).toContainText('1 unsent queued message and its images will also be deleted.')
         await page.getByRole('dialog', { name: 'Delete this session?', exact: true }).getByRole('button', { name: 'Delete', exact: true }).click()
+        // Both windows say what is left (the host's own transcript goes
+        // later, and the draft is kept); a session with nothing left would
+        // send its own window back to the list with a toast instead.
+        const sessionUrl = other.url()
         for (const window of [page, other]) {
-          await expect(window.getByRole('heading', { name: 'This session was deleted', exact: true })).toBeVisible()
+          await expect(window.getByRole('heading', { name: /was deleted$/ })).toBeVisible()
           await expect(window.getByText('Erase this unsent message on deletion.', { exact: true })).toHaveCount(0)
           await expect(window.getByRole('textbox', { name: 'Prompt', exact: true })).toHaveCount(0)
           await expect(window.getByRole('region', { name: 'Queued messages', exact: true })).toHaveCount(0)
         }
-        await page.reload()
+        await page.goto(sessionUrl)
         await expect(page.getByText('Erase this unsent message on deletion.', { exact: true })).toHaveCount(0)
-        await expect(page.getByRole('heading', { name: 'This session was deleted', exact: true })).toBeVisible()
+        await expect(page.getByRole('heading', { name: /was deleted$/ })).toBeVisible()
       } finally { await other.close() }
     })
 
@@ -769,11 +774,14 @@ test.describe('redesigned session', () => {
         await expect(page.getByText('Review the parser and report what needs changing.', { exact: true })).toBeVisible()
         const userBubble = page.locator('.bubble.user').first(), agentBubble = page.locator('.bubble:not(.user)').first()
         expect(await userBubble.evaluate(el => getComputedStyle(el).backgroundColor)).not.toBe(await agentBubble.evaluate(el => getComputedStyle(el).backgroundColor))
-        expect(await agentBubble.evaluate(el => getComputedStyle(el).borderTopWidth)).toBe('1px')
+        // The agent's words are plain: no box around them (redesign SPEC §4.3).
+        expect(await agentBubble.evaluate(el => getComputedStyle(el).borderTopWidth)).toBe('0px')
         if (width === 1280) {
           await page.setViewportSize({ width: 1920, height: 900 })
+          // The column keeps its reading width on a wide screen (redesign SPEC §4.3: 760px).
           const inner = (await page.locator('.transcript-inner').boundingBox())!
-          expect(inner.width).toBeGreaterThan(1000)
+          expect(inner.width).toBeGreaterThan(700)
+          expect(inner.width).toBeLessThanOrEqual(760)
           expect((await page.getByRole('button', { name: 'Read Done', exact: true }).boundingBox())!.width).toBeGreaterThan(inner.width - 70)
           expect((await page.locator('.bubble table').boundingBox())!.width).toBeGreaterThan(inner.width - 100)
           expect((await page.locator('.bubble pre').boundingBox())!.width).toBeGreaterThan(inner.width - 100)

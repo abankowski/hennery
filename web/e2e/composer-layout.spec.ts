@@ -54,7 +54,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       const composer = page.locator('.composer')
       const box = page.locator('.composer-box')
       const send = composer.getByRole('button', { name: 'Send', exact: true })
-      const stop = composer.getByRole('button', { name: 'Cancel', exact: true })
+      const stop = composer.getByRole('button', { name: 'Stop', exact: true })
       const settings = composer.getByRole('button', { name: 'Session settings', exact: true })
       await expect(stop).toBeVisible()
       const geometry = await box.evaluate(element => {

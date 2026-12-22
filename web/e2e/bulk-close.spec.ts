@@ -71,6 +71,7 @@ for (const width of [390, 1280]) test(`bulk Close exact IDs, resync, partial ret
     expect(await box('Parent').evaluate(node => !node.closest('a'))).toBe(true)
     expect(await box('Parent').locator('..').evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
     await expect(page.getByRole('button', { name: 'Session actions', exact: true })).toHaveCount(0)
+    if (width === 390) await page.getByRole('button', { name: 'Find sessions', exact: true }).click()
     const search = page.getByRole('searchbox', { name: 'Search sessions', exact: true })
     await search.fill('Parent')
     await expect(page.getByRole('group', { name: 'Selected session actions', exact: true })).toContainText('0 selected')
