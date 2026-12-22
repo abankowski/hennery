@@ -9,6 +9,7 @@ import { messageOf } from '../api/errors'
 import { useClient } from '../app-client'
 import ConfirmDialog from '../components/ConfirmDialog'
 import Dialog from '../components/Dialog'
+import SignOut from '../components/SignOut'
 import { Button, Icon, Input } from '../components/ui'
 import type { AuthSessionItem, PasskeyItem, PushSubscriptionItem } from '../generated/protocol'
 import { useResource } from '../hooks/useResource'
@@ -71,7 +72,7 @@ function SignedIn() {
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [out, setOut] = useState<AuthSessionItem | null>(null)
   return <>
     <Group title="Where you are signed in" hint="Signing a device out also stops its notifications.">
-      {logins.error && <Row title="Signed-in devices could not be read" hint={<Text>{logins.error}</Text>}><Button small variant="ghost" onClick={logins.reload}>Retry devices</Button></Row>}
+      {logins.error && <Row title="Signed-in devices could not be read" hint={<Text>{logins.error}</Text>}><Button small variant="ghost" onClick={logins.reload}>Retry devices</Button><SignOut className="btn btn-secondary btn-sm" /></Row>}
       {!logins.data && !logins.error && <Row title="Loading signed-in devices…" />}
       {logins.data?.map(row => <Row key={row.id} icon={<span className="sp-row-icon" aria-hidden="true"><Icon name="computer-desktop" size={18} /></span>} title={<Text>{browserName(row.user_agent)}</Text>} hint={`${row.current ? 'Active now' : `Active ${agoWords(row.last_seen_at)}`}, signs out on ${dayWords(row.expires_at)}`}>
         {row.current && <span className="ui-status ui-status-run"><Icon name="check-circle" size={14} />This device</span>}

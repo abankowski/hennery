@@ -102,7 +102,8 @@ for (const width of [1280, 390]) {
     test('the path tester asks the host, and a saved rule changes its answer', async () => {
       const project = realpathSync(host.dir)
       mkdirSync(join(project, 'work'), { recursive: true })
-      await page.goto('/settings/hats')
+      // New hat is in the Settings menu; on a phone the menu is More.
+      await page.goto(width === 390 ? '/more' : '/settings/hats')
       await page.getByRole('button', { name: 'New hat', exact: true }).first().click()
       const creation = page.getByRole('dialog', { name: 'New hat', exact: true })
       await creation.getByRole('textbox', { name: 'Name' }).fill('Work')

@@ -66,9 +66,10 @@ describe('the hats in Settings', () => {
   })
   it('creates a hat from the menu with no step-up, and opens it', async () => {
     const created = hat({ id: 'hat-c', name: 'Club', colour: '#0f7b1f' })
+    let made = false
     const server = open('/settings/hats/hat-b', {
-      'POST /api/hats': json(201, created),
-      'GET /api/hats': [json(200, [PERSONAL, WORK]), json(200, [PERSONAL, WORK]), json(200, [PERSONAL, WORK, created])],
+      'POST /api/hats': () => { made = true; return json(201, created) },
+      'GET /api/hats': () => json(200, made ? [PERSONAL, WORK, created] : [PERSONAL, WORK]),
       'GET /api/hats/hat-c/session-tools': json(200, { hat_id: 'hat-c', delegation_enabled: false, revision: 1 }),
       'GET /api/hats/hat-c/peer-access': json(200, { hat_id: 'hat-c', access: 'off', revision: 0 }),
     })
@@ -78,6 +79,7 @@ describe('the hats in Settings', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Colour 2' }))
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create hat' }))
     await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-c'))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Club' })).toBeVisible()
     expect(sent(server, 'POST', '/api/hats')[0].body).toEqual({ name: 'Club', colour: '#0f7b1f', mcp_source_overrides: { claude: 'managed_only' } })
     expect(screen.queryByRole('dialog', { name: 'Confirm it is you' })).toBeNull()
   })

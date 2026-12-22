@@ -12,7 +12,12 @@ afterEach(() => history.replaceState(null, '', '/'))
 
 describe('a hat’s name, colour and folders', () => {
   it('renames and recolours after a step-up, sending the same change again', async () => {
-    const server = open('/settings/hats/hat-b/edit', { 'PATCH /api/hats/hat-b': [STEP_UP, json(200, hat({ name: 'Job', colour: '#0f7b1f' }))] })
+    // The server as it is: the list answers with the hat as renamed once it is.
+    let renamed = false
+    const server = open('/settings/hats/hat-b/edit', {
+      'GET /api/hats': () => json(200, [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), renamed ? hat({ name: 'Job', colour: '#0f7b1f' }) : hat()]),
+      'PATCH /api/hats/hat-b': [STEP_UP, () => { renamed = true; return json(200, hat({ name: 'Job', colour: '#0f7b1f' })) }],
+    })
     const form = await screen.findByRole('form', { name: 'Look' })
     const name = within(form).getByLabelText('Name')
     expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled()
@@ -135,10 +140,11 @@ describe('MCP sources and deleting', () => {
   })
   it('shows what goes, then deletes after a step-up, and leaves for the hats', async () => {
     const result = { sessions: 3, rules: 2, unconfirmed: ['s-9'], host_transcripts: { removed: 2, partial: 0, pending: 1, pending_sessions: ['s-9'] } }
+    let gone = false
     const server = open('/settings/hats/hat-b/edit', {
       'GET /api/hats/hat-b/purge': json(200, preview()),
-      'POST /api/hats/hat-b/purge': [STEP_UP, json(200, result)],
-      'GET /api/hats': [json(200, [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat()]), json(200, [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat()]), json(200, [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true })])],
+      'POST /api/hats/hat-b/purge': [STEP_UP, () => { gone = true; return json(200, result) }],
+      'GET /api/hats': () => json(200, gone ? [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true })] : [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat()]),
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Delete hat' }))
     const dialog = await screen.findByRole('dialog', { name: 'Delete Work for good?' })

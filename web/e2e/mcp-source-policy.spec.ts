@@ -47,7 +47,8 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     }).toPass({ timeout: 30_000 })
     await page.goto(`/settings/hats/${hatId}`)
     const agents = page.getByRole('region', { name: 'Agents in this hat', exact: true })
-    await expect(agents.getByText('Same as all hats', { exact: true })).toHaveCount(2)
+    await expect(agents.getByText('Same as all hats', { exact: true }).first()).toBeVisible()
+    await expect(agents.getByText(/^Set here/)).toHaveCount(0)
     await page.goto(`/settings/hats/${hatId}/edit`)
     const sources = page.getByRole('form', { name: 'MCP sources', exact: true })
     await sources.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('managed_only')
@@ -104,6 +105,7 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     // A new hat starts Claude on "Only MCP configured in Hennery"; the
     // dialog itself offers no source choice (the hat's page does).
     await page.goto(`/settings/hats/${hatId}`)
+    if (width === 390) await page.goto('/more')
     await page.getByRole('button', { name: 'New hat', exact: true }).first().click()
     const dialog = page.getByRole('dialog', { name: 'New hat', exact: true })
     await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Restricted')

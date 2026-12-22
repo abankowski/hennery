@@ -139,7 +139,8 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
             await expect(page.locator('.sp .ui-row-title').first()).toHaveCSS('font-family', /Roboto/)
           }
           if (name === 'hats') {
-            await expect(page.getByRole('combobox', { name: 'Access to other sessions', exact: true })).toHaveCSS('font-family', /Inter/)
+            await expect(page.getByRole('heading', { level: 1 })).toHaveCSS('font-family', /Roboto/)
+            await expect(page.getByRole('link', { name: 'Name, colour and folders', exact: true })).toHaveCSS('font-family', /Roboto/)
           }
           await expect(page.getByText('Could not render this item', { exact: true })).toHaveCount(0)
           await capture(page, name, width, theme)

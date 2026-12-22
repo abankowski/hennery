@@ -97,7 +97,7 @@ test('the shell: a rail from 1280 px, a bottom tab bar at 390 px', async () => {
   await tab.click()
   await expect(page).toHaveURL(`${collector.origin}/work`)
   await navigation.getByRole('link', { name: 'More' }).click()
-  await page.getByRole('navigation', { name: 'More navigation' }).getByRole('link', { name: 'Hosts' }).click()
+  await page.getByRole('navigation', { name: 'More navigation' }).getByRole('link', { name: /^Hosts/ }).click()
   await expect(page).toHaveURL(`${collector.origin}/settings/hosts`)
   // A settings page on a phone: a top bar with the way back to More, the More tab current.
   await expect(page.locator('main').getByRole('link', { name: 'Back to settings' })).toHaveAttribute('href', '/more')
