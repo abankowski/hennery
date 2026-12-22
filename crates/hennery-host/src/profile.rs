@@ -319,7 +319,8 @@ impl Secrets {
             | SessionBody::PendingResolved { .. }
             | SessionBody::AnswerResult { .. }
             | SessionBody::GitState { .. }
-            | SessionBody::ProjectRoot { .. }) => body,
+            | SessionBody::ProjectRoot { .. }
+            | SessionBody::QuotaStatus { .. }) => body,
         }
     }
 }

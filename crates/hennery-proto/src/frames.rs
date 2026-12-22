@@ -74,6 +74,9 @@ pub enum Capability {
     Skills,
     /// Per-session hook delivery: `hooks` on start/resume/delegated attach, acknowledged in `Indexed.hook_sets_applied` (skills spec §8).
     HookSets,
+    /// Account limits: `quota_status` session frames from the adapters'
+    /// unstable `quota/status` and `auth/status` (redesign 2026-12 §11.8).
+    UnstableQuota,
 }
 
 /// The longest agent data root a host may report (plan 9d, O12's shape
@@ -903,6 +906,11 @@ pub enum SessionBody {
     /// git common dir's parent joins linked worktrees and subdirectories;
     /// outside git or on lookup failure this is cwd. Display metadata only.
     ProjectRoot { project_root: String },
+    /// The account the session bills and its limits, as the adapter last
+    /// reported them (redesign 2026-12 §8, §11.8): after the start, after
+    /// each turn, and when the adapter pushes a change. A whole snapshot:
+    /// the collector keeps the latest per session.
+    QuotaStatus { report: crate::usage::QuotaReport },
 }
 
 impl SessionBody {

@@ -32,6 +32,118 @@ export type FamilyUsage = { totals: UsageTotals, sessions: number, reporting_ses
 
 export type RetentionState = { supported: boolean, requested: CacheRetention, attached_request: CacheRetention | null, };
 
+/**
+ * The account an adapter's traffic bills, from the agent's `auth/status`
+ * (ACP unstable; redesign 2026-12 §8). The host sends what the adapter
+ * said; nothing here is verified by the collector beyond its shape.
+ */
+export type AgentAccount = {
+/**
+ * The adapter's own name for the account, e.g. "Claude Max" or
+ * "ChatGPT Plus".
+ */
+label: string, email?: string | undefined, organization?: string | undefined,
+/**
+ * The raw plan name when the adapter gives one (`max`, `team`, `plus`).
+ */
+plan?: string | undefined, };
+
+/**
+ * One window or balance of a quota pool (ACP unstable `QuotaMeter`).
+ * Numbers are the adapter's; `used_percent` is a whole or tenth percent.
+ */
+export type QuotaMeter = { meter_id: string, label?: string | undefined, used_percent?: number | undefined, used?: number | undefined, limit?: number | undefined, remaining?: number | undefined, unit?: string | undefined,
+/**
+ * An ISO 8601 duration, e.g. `PT5H` or `P7D`.
+ */
+window?: string | undefined,
+/**
+ * RFC 3339.
+ */
+resets_at?: string | undefined,
+/**
+ * `ok`, `warning`, `exceeded`, or a word this version does not know.
+ */
+status?: string | undefined, };
+
+/**
+ * A limit the account shares across its sessions (ACP unstable
+ * `QuotaPool`): a plan's windows, a model's weekly window, credits.
+ */
+export type QuotaPool = { pool_id: string, label?: string | undefined,
+/**
+ * `available`, `exhausted`, `unavailable`, or unknown.
+ */
+state?: string | undefined, meters: Array<QuotaMeter>, };
+
+/**
+ * What a session's adapter last said about its account and its limits
+ * (redesign 2026-12 §8, §11.8): the whole snapshot each time, so the
+ * collector keeps the latest per session and nothing is merged.
+ */
+export type QuotaReport = {
+/**
+ * Absent while the adapter has not answered `auth/status`, or is not
+ * signed in.
+ */
+account?: AgentAccount | undefined,
+/**
+ * Empty until the adapter has read a limit; a Claude adapter has none
+ * before its first turn.
+ */
+pools: Array<QuotaPool>,
+/**
+ * When the host took this snapshot, RFC 3339.
+ */
+observed_at: string, };
+
+/**
+ * A hat that uses an account, on which hosts (redesign 2026-12 §8).
+ */
+export type AccountHat = { hat_id: string, host_ids: Array<string>, };
+
+/**
+ * One account of one agent, as `GET /api/usage/accounts` lists it: the
+ * latest report of the sessions that bill it, and the hats that use it.
+ */
+export type AccountUsage = {
+/**
+ * `<agent>:<key>`; the key is the lowercased email, else the label.
+ */
+id: string,
+/**
+ * The adapter profile: `claude`, `codex`.
+ */
+agent: string, account: AgentAccount, pools: Array<QuotaPool>,
+/**
+ * When the latest report was taken, RFC 3339.
+ */
+reported_at: string, hats: Array<AccountHat>, };
+
+/**
+ * Which account a hat's sessions of one agent use on one host (redesign
+ * 2026-12 §8): read from the latest session of that hat, host and agent.
+ */
+export type HatAccount = { hat_id: string, host_id: string, agent: string,
+/**
+ * An `AccountUsage.id`; absent when that session reported no account.
+ */
+account_id?: string | undefined, session_id: string,
+/**
+ * When that session last reported, RFC 3339; absent when it never did.
+ */
+observed_at?: string | undefined, };
+
+/**
+ * `GET /api/usage/accounts` (redesign 2026-12 §11.8).
+ */
+export type UsageAccounts = { accounts: Array<AccountUsage>, hats: Array<HatAccount>,
+/**
+ * Hosts whose version reports no account limits (no `unstable_quota`
+ * capability), by id.
+ */
+hosts_without_quota: Array<string>, generated_at: string, };
+
 export type HatSessionDefaults = { hat_id: string, agent: string, revision: number, config: SessionConfig, };
 
 export type PutHatSessionDefaults = { revision: number, config: SessionConfig, };
@@ -306,7 +418,7 @@ export type AcpProtocolPreference = "v1" | "v2" | "v2-v1";
  * collector never sends a frame that needs a capability to a host that
  * lacks it.
  */
-export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "work_github_read" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets";
+export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "work_github_read" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets" | "unstable_quota";
 
 /**
  * `hello.capabilities`. Deserialized leniently: a capability this build
@@ -562,7 +674,7 @@ head?: string | undefined,
  * On the first state after a new session's start: the commit it
  * started from. The collector records it once.
  */
-base_commit?: string | undefined, } | { "kind": "project_root", project_root: string, };
+base_commit?: string | undefined, } | { "kind": "project_root", project_root: string, } | { "kind": "quota_status", report: QuotaReport, };
 
 /**
  * One git repository `list_projects` found under a workspace root (ACP

@@ -586,6 +586,8 @@ fn launch_inner(
         probe: Mutex::new(None),
         base_probe: Mutex::new(None),
         project_probe: Mutex::new(None),
+        quota: Mutex::new(crate::quota::Snapshot::default()),
+        quota_probe: Mutex::new(None),
         ending: ending.clone(),
         secrets: Secrets::of(&launch.mcp_servers),
     };
@@ -645,6 +647,14 @@ enum Inbound {
     QuestionWithdrawn {
         pending_id: String,
     },
+    /// What the adapter said of its account and limits (redesign 2026-12
+    /// §11.8): an answer to `auth/status` and `quota/status`, or a push.
+    /// `None` is a part not read this time; `Some(None)` an account the
+    /// adapter has none of.
+    Quota {
+        account: Option<Option<hennery_proto::usage::AgentAccount>>,
+        pools: Option<Vec<hennery_proto::usage::QuotaPool>>,
+    },
     /// What a git probe found (ACP core §7); `base`: the first after a new
     /// session's start, so `head` is the commit it started from.
     Git {
@@ -665,6 +675,32 @@ struct Question {
 }
 
 /// The kind of question an adapter request is, if it is one.
+/// How long the adapter has to answer `auth/status` or `quota/status`
+/// (Claude's reads its usage through a live session, itself bounded at 5 s).
+const QUOTA_READ_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The `Inbound::Quota` of a pushed account or limit change
+/// (`quota/status_update`, `auth/status_update`, and the adapters' older
+/// `_auth/status_update`); `None` for any other notification, or one whose
+/// shape is not the method's.
+fn quota_push(method: &str, params: &Value) -> Option<Inbound> {
+    match method {
+        "quota/status_update" => Some(Inbound::Quota {
+            account: None,
+            pools: Some(crate::quota::pools(params)?),
+        }),
+        "auth/status_update" => Some(Inbound::Quota {
+            account: Some(crate::quota::account(params)?),
+            pools: None,
+        }),
+        "_auth/status_update" => Some(Inbound::Quota {
+            account: Some(crate::quota::legacy_account(params)?),
+            pools: None,
+        }),
+        _ => None,
+    }
+}
+
 fn question_kind(method: &str) -> Option<PendingKind> {
     match method {
         "session/request_permission" => Some(PendingKind::Permission),
@@ -948,6 +984,7 @@ impl Replay {
             | Inbound::SwitchAnswer { .. }
             | Inbound::QuestionWithdrawn { .. }
             | Inbound::Git { .. }
+            | Inbound::Quota { .. }
             | Inbound::ProjectRoot(_) => {}
         }
     }
@@ -1018,6 +1055,12 @@ struct Actor {
     base_probe: Mutex<Option<(Watcher, watch::Receiver<bool>)>>,
     /// The bounded start-time repository lookup, aborted with the actor.
     project_probe: Mutex<Option<Watcher>>,
+    /// The account and limits read so far, and what was last sent of them
+    /// (redesign 2026-12 §11.8).
+    quota: Mutex<crate::quota::Snapshot>,
+    /// The `auth/status` + `quota/status` read in flight, if any: a newer
+    /// one replaces it, and the actor's end aborts it.
+    quota_probe: Mutex<Option<Watcher>>,
     /// Shared with the handle (`SessionHandle::is_ending`).
     ending: Arc<AtomicBool>,
     /// Shared with the handle (`SessionHandle::agent_session_id`).
@@ -1514,6 +1557,8 @@ impl Actor {
                             {
                                 hooks.update_queued();
                             }
+                        } else if let Some(inbound) = quota_push(&msg.method, &msg.params) {
+                            let _ = updates_tx.send(inbound);
                         }
                         Ok(())
                     },
@@ -1693,6 +1738,7 @@ impl Actor {
                     | Inbound::SwitchAnswer { .. }
                     | Inbound::QuestionWithdrawn { .. }
                     | Inbound::Git { .. }
+                    | Inbound::Quota { .. }
                     | Inbound::ProjectRoot(_),
                 ) => {}
                 Err(_) => break,
@@ -1728,6 +1774,7 @@ impl Actor {
         // one).
         self.probe_git(&probe_cwd, matches!(attach, Attach::New));
         self.probe_project_root(&probe_cwd);
+        self.probe_quota(&conn);
 
         // Prompts are deduplicated by turn_id: a retried delivery after a
         // lost acknowledgement must never run the same turn twice. Only a
@@ -1959,6 +2006,7 @@ impl Actor {
                             let outcome = prompt_outcome(&response);
                             self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile));
                             self.probe_git(&probe_cwd, false);
+                            self.probe_quota(&conn);
                         }
                         Err(err) => {
                             #[cfg(feature = "test-hooks")]
@@ -1980,6 +2028,7 @@ impl Actor {
                                 .then(|| "auth_required".into());
                             self.end_turn(ended.id, outcome, reason, Some(err.to_string()));
                             self.probe_git(&probe_cwd, false);
+                            self.probe_quota(&conn);
                         }
                     }
                 }
@@ -2286,6 +2335,17 @@ impl Actor {
                 self.withdraw_question(pending_id);
                 true
             }
+            Inbound::Quota { account, pools } => {
+                let report = {
+                    let mut quota = self.quota.lock().expect("quota lock");
+                    quota.observe(account, pools);
+                    quota.report(crate::quota::now())
+                };
+                if let Some(report) = report {
+                    self.emit(SessionBody::QuotaStatus { report });
+                }
+                false
+            }
             Inbound::Git { state, base } => {
                 self.emit(SessionBody::GitState {
                     base_commit: state.head.clone().filter(|_| base),
@@ -2338,6 +2398,52 @@ impl Actor {
     /// B1): it has a slot of its own, and a turn's probe first waits for it
     /// to be over (it is bounded too), so a quick first turn cannot cost the
     /// base and the states stay in order. Turns' probes replace each other.
+    /// Read the account and its limits (redesign 2026-12 §11.8): `auth/status`
+    /// and `quota/status`, each only if the adapter advertised it, off the
+    /// actor, bounded, and in through the inbound channel as
+    /// `Inbound::Quota`. A newer read replaces one still running; the
+    /// actor's end aborts it. A read that fails leaves the last one.
+    fn probe_quota(&self, conn: &ConnectionTo) {
+        let (quota, auth) = conn.quota_advertised();
+        let Some(inbound) = self.inbound.lock().expect("inbound lock").clone() else {
+            return;
+        };
+        if !quota && !auth {
+            return;
+        }
+        let conn = conn.clone();
+        let task = tokio::spawn(async move {
+            let read = async |method: &str| {
+                let request = UntypedMessage::new(method, serde_json::json!({})).expect("an empty object serializes");
+                match tokio::time::timeout(QUOTA_READ_TIMEOUT, conn.send_request(request).block_task()).await {
+                    Ok(Ok(value)) => Some(value),
+                    Ok(Err(err)) => {
+                        tracing::debug!(%method, error = %err, "the adapter did not answer");
+                        None
+                    }
+                    Err(_) => {
+                        tracing::debug!(%method, "the adapter did not answer in time");
+                        None
+                    }
+                }
+            };
+            let account = if auth {
+                read("auth/status").await.and_then(|v| crate::quota::account(&v))
+            } else {
+                None
+            };
+            let pools = if quota {
+                read("quota/status").await.and_then(|v| crate::quota::pools(&v))
+            } else {
+                None
+            };
+            if account.is_some() || pools.is_some() {
+                let _ = inbound.send(Inbound::Quota { account, pools });
+            }
+        });
+        *self.quota_probe.lock().expect("probe lock") = Some(Watcher(Some(task)));
+    }
+
     fn probe_git(&self, cwd: &std::path::Path, base: bool) {
         let (Some(git), Some(inbound)) = (
             self.options.git.clone(),
@@ -2888,6 +2994,7 @@ async fn negotiate(
                         | Inbound::SwitchAnswer { .. }
                         | Inbound::QuestionWithdrawn { .. }
                         | Inbound::Git { .. }
+                        | Inbound::Quota { .. }
                         | Inbound::ProjectRoot(_),
                     ) => {}
                     Err(_) => break,

@@ -288,6 +288,19 @@ pub struct FakeScript {
     /// without them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_hooks: Option<FakeCodexHooks>,
+    /// Advertise `quota` in `initialize` and answer `quota/status` with
+    /// this `{pools}` (redesign 2026-12 §11.8); with `None` the method is
+    /// not advertised and `-32601 Method not found`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_status: Option<serde_json::Value>,
+    /// Sent as a `quota/status_update` notification before each prompt's
+    /// answer, as an adapter that learnt of a limit during the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_update: Option<serde_json::Value>,
+    /// Advertise `auth.status` in `initialize` and answer `auth/status`
+    /// with this `{state, accounts}`; with `None`, as `quota_status`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auth_status: Option<serde_json::Value>,
 }
 
 /// What the fake answers `_codex/hooks/list` and `_codex/hooks/trust` with.
@@ -479,6 +492,9 @@ impl Default for FakeScript {
             echo_servers: false,
             echo_prompt: false,
             codex_hooks: None,
+            quota_status: None,
+            quota_update: None,
+            auth_status: None,
         }
     }
 }
