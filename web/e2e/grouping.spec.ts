@@ -29,6 +29,7 @@ for (const width of [1280, 1024, 390]) for (const theme of ['light', 'dark'] as 
     if (path === '/api/hats') return json([{ id: 'personal', name: 'Personal', colour: '#8050d0', created_at: ts, purging: false, default_for_new_hosts: false }])
     if (path === '/api/view/sessions') return json({ sessions: rows, epoch: 'list', revision: 1, waiting: 1 })
     if (path.startsWith('/api/stream/')) { streams.push(route); return }
+    if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
     if (path === '/api/delegation/attention' || path === '/api/push/subscriptions') return json([])
     const session = rows.find(row => path === `/api/sessions/${row.session_id}`)
     if (session) return json({ ...session, pending: [] })

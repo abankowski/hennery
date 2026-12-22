@@ -293,7 +293,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await expect(visual.locator('.mtopbar')).toHaveCount(0)
     const more = visual.getByRole('navigation', { name: 'More navigation', exact: true })
     // The Settings menu: You, the hats, Connections and System. No Defaults without its capability, no Skills without its feature.
-    await expect(more.getByRole('link')).toHaveText([/^Account/, /^This browser/, /^Personal/, /^Other/, /^Hosts/, /^MCP servers/, /^Connected apps/, /^Session limits/, /^Worktrees/, /^Collector/])
+    await expect(more.getByRole('link')).toHaveText([/^Account/, /^This browser/, /^Usage/, /^Personal/, /^Other/, /^Hosts/, /^MCP servers/, /^Connected apps/, /^Session limits/, /^Worktrees/, /^Collector/])
     await expect(more.getByRole('link', { name: 'Defaults', exact: true })).toHaveCount(0)
     if (width === 1280) await expect(visual.getByRole('navigation', { name: 'Main navigation', exact: true }).getByRole('link', { name: 'Defaults', exact: true })).toHaveCount(0)
     await capture('more')
@@ -302,7 +302,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await capture('defaults-placeholder')
     defaults = true
     await visual.goto(collector.origin + '/more')
-    await expect(more.getByRole('link')).toHaveCount(11)
+    await expect(more.getByRole('link')).toHaveCount(12)
     await more.getByRole('link', { name: /^Defaults/ }).click()
     await expect(visual.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
     defaults = false

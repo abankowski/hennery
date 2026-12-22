@@ -1,0 +1,76 @@
+import { act, fireEvent, render, screen, within } from '@testing-library/react'
+import { describe, expect, it } from 'vitest'
+import UsageTiles, { cardPlace } from './UsageTiles'
+import type { AccountUsage, UsageAccounts } from '../generated/protocol'
+import { hat } from '../test-fixtures'
+
+const NOW = Date.parse('2026-12-22T15:00:00Z')
+const at = (hours: number) => new Date(NOW + hours * 3600_000).toISOString()
+const HATS = [hat({ id: 'acme', name: 'Acme', colour: '#295eca' }), hat({ id: 'private', name: 'Private', colour: '#0f7b1f' }), hat({ id: 'robot', name: 'Robot', colour: '#a94c00' }), hat({ id: 'club', name: 'Club', colour: '#333333' })]
+function account(over: Partial<AccountUsage>): AccountUsage {
+  return { id: 'claude:me@example.com', agent: 'claude', account: { label: 'Claude Max', email: 'me@example.com', plan: 'max' }, pools: [{ pool_id: 'plan', label: 'Plan usage', meters: [{ meter_id: 'five_hour', label: '5-hour limit', used_percent: 62, window: 'PT5H', resets_at: at(2) }, { meter_id: 'seven_day', label: 'Weekly limit', used_percent: 31, window: 'P7D', resets_at: at(72) }] }], reported_at: at(-4 / 60), hats: [{ hat_id: 'acme', host_ids: ['dev'] }, { hat_id: 'private', host_ids: ['studio'] }], ...over }
+}
+const USAGE: UsageAccounts = {
+  accounts: [
+    account({ id: 'claude:robot@example.com', account: { label: 'Claude Team', email: 'robot@example.com' }, pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', label: '5-hour limit', used_percent: 91, window: 'PT5H', resets_at: at(2) }] }], hats: [{ hat_id: 'robot', host_ids: ['robot-dev'] }] }),
+    account({}),
+    account({ id: 'codex:me@example.com', agent: 'codex', account: { label: 'ChatGPT Plus', email: 'me@example.com' }, pools: [{ pool_id: 'codex', meters: [{ meter_id: 'secondary', used_percent: 44, window: 'P7D' }] }], reported_at: at(-3), hats: [{ hat_id: 'acme', host_ids: ['dev'] }, { hat_id: 'private', host_ids: ['studio'] }, { hat_id: 'robot', host_ids: ['robot-dev'] }, { hat_id: 'club', host_ids: ['dev'] }] }),
+    account({ id: 'codex:new', agent: 'codex', account: { label: 'ChatGPT Pro' }, pools: [], hats: [] }),
+    account({ id: 'claude:over', account: { label: 'Claude Pro' }, pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', label: '5-hour limit', used_percent: 100, status: 'exceeded', window: 'PT5H', resets_at: at(2) }] }], hats: [] }),
+  ],
+  hats: [], hosts_without_quota: [], generated_at: at(0),
+}
+
+describe('the rail\'s usage rings', () => {
+  it('shows one ring per account grouped by agent, the current hat\'s framed, with the hats\' letters', () => {
+    render(<UsageTiles usage={USAGE} hats={HATS} hosts={null} hat="acme" now={NOW} />)
+    const section = screen.getByRole('region', { name: 'Usage by account' })
+    expect(within(section).getAllByText(/^(Claude|Codex)$/).map(e => e.textContent)).toEqual(['Claude', 'Codex'])
+    const max = within(section).getByRole('link', { name: 'Claude Max, 62% of 5-hour limit used. Acme, Private' })
+    expect(max).toHaveClass('cur'); expect(max).toHaveAttribute('href', '/settings/usage')
+    expect(max.querySelector('.ring')).toHaveClass('l2')
+    expect(max.querySelector('.arc')?.getAttribute('stroke-dasharray')).toBe('42.8 69.1')
+    expect(max.querySelectorAll('.use-c i')).toHaveLength(2)
+    const team = within(section).getByRole('link', { name: 'Claude Team, 91% of 5-hour limit used. Robot' })
+    expect(team).not.toHaveClass('cur'); expect(team.querySelector('.ring')).toHaveClass('l4'); expect(team).toHaveTextContent('91%')
+  })
+  it('shows a dashed ring with no reading, a faded one for an old report, the reset time once a limit is reached, and +N past three hats', () => {
+    render(<UsageTiles usage={USAGE} hats={HATS} hosts={null} hat="" now={NOW} />)
+    const none = screen.getByRole('link', { name: 'ChatGPT Pro, no usage reported.' })
+    expect(none.querySelector('.ring')).toHaveClass('none'); expect(none).toHaveTextContent('—'); expect(none.querySelector('.arc')).toBeNull()
+    const old = screen.getByRole('link', { name: 'ChatGPT Plus, 44% of weekly limit used, reported 3 h ago. Acme, Private, Robot, Club' })
+    expect(old.querySelector('.ring')).toHaveClass('old')
+    expect(old.querySelectorAll('.use-c i')).toHaveLength(2); expect(old.querySelector('.use-c b')).toHaveTextContent('+2')
+    const over = screen.getByRole('link', { name: /^Claude Pro, limit reached, works again / })
+    expect(over).not.toHaveTextContent('%'); expect(over.querySelector('.arc')?.getAttribute('stroke-dasharray')).toBe('69.1 69.1')
+    expect(screen.queryByRole('link', { name: /cur/ })).toBeNull()
+  })
+  it('opens the account\'s card on hover or focus and closes it on Escape', async () => {
+    render(<UsageTiles usage={USAGE} hats={HATS} hosts={null} hat="" now={NOW} />)
+    const max = screen.getByRole('link', { name: /^Claude Max/ })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    fireEvent.mouseEnter(max)
+    const card = await screen.findByRole('dialog', { name: 'Claude Max' })
+    expect(within(card).getByText('Claude')).toBeVisible(); expect(within(card).getByText('Max')).toBeVisible()
+    expect(within(card).getAllByText(/^(Acme|Private)$/)).toHaveLength(2)
+    expect(within(card).getByRole('meter', { name: '5-hour limit' })).toHaveAttribute('aria-valuenow', '62')
+    expect(within(card).getByRole('meter', { name: 'Weekly limit' })).toHaveAttribute('aria-valuenow', '31')
+    expect(within(card).getByText(/^5h resets .* · Reported 4 min ago$/)).toBeVisible()
+    expect(within(card).queryByRole('link')).toBeNull()
+    fireEvent.keyDown(card, { key: 'Escape' })
+    expect(screen.queryByRole('dialog')).toBeNull()
+    act(() => { max.focus() })
+    expect(await screen.findByRole('dialog', { name: 'Claude Max' })).toBeVisible()
+  })
+  it('renders nothing without accounts', () => {
+    const { container } = render(<UsageTiles usage={{ ...USAGE, accounts: [] }} hats={HATS} hosts={null} hat="" now={NOW} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+  it('places the card above the tiles, and beside them when the rail is collapsed, clear of the rail\'s clipping', () => {
+    const section = document.createElement('section')
+    section.getBoundingClientRect = () => ({ left: 8, right: 215, top: 700, bottom: 820, width: 207, height: 120, x: 8, y: 700, toJSON: () => ({}) })
+    Object.defineProperty(window, 'innerHeight', { value: 900, configurable: true })
+    expect(cardPlace(section, false)).toEqual({ left: 18, bottom: 184 })
+    expect(cardPlace(section, true)).toEqual({ left: 215, bottom: 80 })
+  })
+})

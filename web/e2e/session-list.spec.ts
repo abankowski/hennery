@@ -36,6 +36,7 @@ for (const width of [1280, 390]) for (const count of [1, 100]) test(`${count} ch
       return json({ summary: parent, children: all.slice(offset, offset + 20).map(summary => ({ summary, operations: [], questions: [], routing: 'active' })), next_cursor: all.length > offset + 20 ? String(offset + 20) : undefined, questions: [] })
     }
     if (path === '/api/stream/view/sessions/parent') { streams.push(route); return }
+    if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
     if (path === '/api/delegation/attention' || path === '/api/push/subscriptions') return json([])
     unmatched.push(path); return route.fulfill({ status: 404, contentType: 'application/json', body: '{"code":"not_found"}' })
   })

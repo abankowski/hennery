@@ -25,6 +25,7 @@ for (const width of [390, 1440]) {
         ticket = { ...ticket, criteria: body.criteria, version: 4 }
         return json(ticket)
       }
+      if (url.pathname === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
       if (url.pathname === '/api/capabilities') return json({ mode: 'full', features: ['native_work'] })
       if (url.pathname === '/api/hats') return json([{ id: 'demo', name: 'Demo', colour: '#8a3cbd' }])
       if (url.pathname === '/api/hosts') return json([])

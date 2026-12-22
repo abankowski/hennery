@@ -32,6 +32,7 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
     if (path === '/api/sessions/question/usage') return route.fulfill({ status: 404, body: '{"code":"not_found"}' })
     if (path === '/api/view/sessions/question/family') return json({ summary: base, children: [], questions: [] })
     if (path === '/api/stream/view/sessions/question') { held.push(route); return }
+    if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
     if (path === '/api/delegation/attention') return json(acknowledged ? [] : [{ id: 'report', child_id: 'child', hat_id: 'hat', pending_id: null, reason: 'endpoint_unavailable' }])
     if (path === '/api/delegation/attention/report/acknowledge') { acknowledged = true; return route.fulfill({ status: 204 }) }
     if (path === '/api/auth/logout') return route.fulfill({ status: 204 })

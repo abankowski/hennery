@@ -693,6 +693,7 @@ test.describe('redesigned session', () => {
         if (path.endsWith('/idle-hold')) { if (route.request().method() === 'PATCH') pinned = route.request().postDataJSON().pinned; return json({ pinned, family_active: true, notices_pending: false, held: true }) }
         if (path.endsWith('/config')) return json(catalog(), 202)
         if (path.endsWith('/answer')) return json({ pending_id: path.includes('/permission/') ? 'permission' : 'question', request_id: 'answer' }, 202)
+        if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
         if (path === '/api/delegation/attention') return json([])
         throw new Error(`Unmatched session acceptance route: ${path}`)
       })
