@@ -1,0 +1,77 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { describe, expect, it, vi } from 'vitest'
+import Limits from './Limits'
+import { Client } from '../../api/client'
+import { StepUpCancelled } from '../../api/errors'
+import { ClientContext } from '../../app-client'
+import { json, stubServer, type Answer } from '../../test-server'
+
+function page(routes: Record<string, Answer | Answer[]> = {}, confirm = vi.fn(async () => {})) {
+  const server = stubServer({
+    'GET /api/settings/idle-parking': json(200, { idle_timeout_secs: null }),
+    'PUT /api/settings/idle-parking': json(200, { idle_timeout_secs: 3600 }),
+    'GET /api/settings/delegation-limits': json(200, { children: 8, starts_per_operator_epoch: 32, automatic_wakes_per_operator_epoch: 20 }),
+    'PATCH /api/settings/delegation-limits': json(200, { children: 4, starts_per_operator_epoch: 32, automatic_wakes_per_operator_epoch: 20 }),
+    ...routes,
+  })
+  const client = new Client({ fetch: server.fetch, here: () => ({ pathname: '/settings/limits', search: '' }), navigate: vi.fn(), stepUp: confirm })
+  render(<ClientContext.Provider value={client}><Limits /></ClientContext.Provider>)
+  return { server, confirm }
+}
+
+describe('the Session limits page', () => {
+  it('saves the idle choice as it changes and shows the value read back', async () => {
+    const { server } = page()
+    const select = await screen.findByRole('combobox', { name: 'Park idle sessions' })
+    expect(select).toHaveValue('host')
+    await userEvent.selectOptions(select, '3600')
+    await waitFor(() => expect(server.sent.find(row => row.method === 'PUT')?.body).toEqual({ idle_timeout_secs: 3600 }))
+    expect(await screen.findByRole('status')).toHaveTextContent('Parking settings saved.')
+    expect(select).toHaveValue('3600')
+  })
+  it('offers a saved value none of the choices has', async () => {
+    page({ 'GET /api/settings/idle-parking': json(200, { idle_timeout_secs: 600 }) })
+    expect(await screen.findByRole('option', { name: 'After 10 minutes' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Park idle sessions' })).toHaveValue('600')
+  })
+  it('saves the child limits together after a confirmation, no step-up in the write', async () => {
+    const { server, confirm } = page()
+    const form = await screen.findByRole('form', { name: 'Child sessions' })
+    const field = within(form).getByLabelText('Open at once, per parent')
+    expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled()
+    await userEvent.clear(field); await userEvent.type(field, '4')
+    await userEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(server.sent.filter(row => row.method === 'PATCH')).toHaveLength(1))
+    expect(confirm).toHaveBeenCalledTimes(1)
+    expect(server.sent.find(row => row.method === 'PATCH')?.body).toEqual({ children: 4, starts_per_operator_epoch: 32, automatic_wakes_per_operator_epoch: 20 })
+    expect(await within(form).findByRole('status')).toHaveTextContent('Child limits saved.')
+    expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled()
+  })
+  it('refuses a value outside 1 to 64 and says why', async () => {
+    const { server } = page()
+    const form = await screen.findByRole('form', { name: 'Child sessions' })
+    const field = within(form).getByLabelText('Started per message from you')
+    await userEvent.clear(field); await userEvent.type(field, '65')
+    expect(within(form).getByText('Each limit must be a whole number from 1 to 64.')).toBeVisible()
+    expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled()
+    expect(server.sent.filter(row => row.method === 'PATCH')).toEqual([])
+  })
+  it('keeps the typed values when the confirmation is cancelled', async () => {
+    const { server } = page({}, vi.fn(async () => { throw new StepUpCancelled() }))
+    const form = await screen.findByRole('form', { name: 'Child sessions' })
+    const field = within(form).getByLabelText('Times children can wake their parent')
+    await userEvent.clear(field); await userEvent.type(field, '5')
+    await userEvent.click(within(form).getByRole('button', { name: 'Save' }))
+    expect(await within(form).findByRole('alert')).toHaveTextContent('Save cancelled.')
+    expect(field).toHaveValue(5)
+    expect(server.sent.filter(row => row.method === 'PATCH')).toEqual([])
+  })
+  it('resets to the defaults, which then need saving', async () => {
+    page({ 'GET /api/settings/delegation-limits': json(200, { children: 2, starts_per_operator_epoch: 3, automatic_wakes_per_operator_epoch: 4 }) })
+    const form = await screen.findByRole('form', { name: 'Child sessions' })
+    await userEvent.click(within(form).getByRole('button', { name: 'Reset to defaults' }))
+    expect(within(form).getByLabelText('Open at once, per parent')).toHaveValue(8)
+    expect(within(form).getByRole('button', { name: 'Save' })).toBeEnabled()
+  })
+})
