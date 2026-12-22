@@ -107,6 +107,8 @@ it('offers every shortcut from the footer and keeps the status line for a runnin
   await user.type(screen.getByRole('combobox'), 'zzz')
   await screen.findByText('Session search complete.', { exact: true })
   expect(screen.getByRole('status')).toHaveTextContent('Session search complete.')
+  // Said to screen readers only: on screen, a status shows while a search runs.
+  expect(screen.getByRole('status')).toHaveClass('sr-only')
   expect(screen.getByText('No matches in the sessions loaded so far.', { exact: true })).toBeInTheDocument()
   await user.click(screen.getByRole('button', { name: 'All keyboard shortcuts' }))
   expect(help).toHaveBeenCalledOnce()

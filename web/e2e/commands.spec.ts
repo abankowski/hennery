@@ -107,7 +107,9 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     }
     await palette.getByRole('button', { name: 'Load more matches', exact: true }).click()
     await expect(palette.getByRole('option', { name: 'Parser remote second /srv/project', exact: true })).toBeVisible()
-    await expect(palette.getByText('Session search complete.', { exact: true })).toBeVisible()
+    // For screen readers only: it is in the page, out of sight.
+    await expect(palette.getByText('Session search complete.', { exact: true })).toBeAttached()
+    await expect(palette.getByText('Session search complete.', { exact: true })).toHaveClass(/sr-only/)
     await input.focus(); await input.press('End'); const selectedId = await palette.getByRole('option', { selected: true }).getAttribute('id'); expect(selectedId).not.toBeNull(); await expect(input).toHaveAttribute('aria-activedescendant', selectedId!)
     await input.press('Home'); await input.press('ArrowDown'); await input.press('ArrowUp')
     await capture('palette-search')

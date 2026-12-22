@@ -155,7 +155,7 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
       const input = page.getByRole('combobox', { name: 'Jump to a session or command', exact: true })
       await input.fill('sett')
       await expect(page.getByRole('option', { name: 'Settings', exact: true })).toBeVisible()
-      await expect(page.getByRole('status').filter({ hasText: 'Session search complete.' })).toBeVisible()
+      await expect(page.getByRole('status').filter({ hasText: 'Session search complete.' })).toBeAttached()
     }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await fonts(page)

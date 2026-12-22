@@ -160,6 +160,35 @@ describe('MCP sources and deleting', () => {
     expect(await screen.findByText(/Deleted Work: 3 sessions and 2 folders, 1 session closed when their host is back\./)).toBeVisible()
     await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-a'))
   })
+  it('puts the focus on the next hat\'s title once the deleted one is gone', async () => {
+    let gone = false
+    open('/settings/hats/hat-b/edit', {
+      'GET /api/hats/hat-b/purge': json(200, preview()),
+      'POST /api/hats/hat-b/purge': () => { gone = true; return json(200, { sessions: 0, rules: 0, unconfirmed: [], host_transcripts: { removed: 0, partial: 0, pending: 0, pending_sessions: [] } }) },
+      'GET /api/hats': () => json(200, gone ? [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true })] : [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat()]),
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete hat' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Work for good?' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete hat' }))
+    await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-a'))
+    const title = await screen.findByRole('heading', { level: 1, name: 'Personal' })
+    await waitFor(() => expect(document.activeElement).toBe(title))
+  })
+  it('keeps the dialog with the reason when a deletion fails, so it can be tried again', async () => {
+    const server = open('/settings/hats/hat-b/edit', {
+      'GET /api/hats/hat-b/purge': json(200, preview()),
+      'POST /api/hats/hat-b/purge': [json(500, { code: 'internal', message: 'The host did not answer.' }), json(200, { sessions: 3, rules: 2, unconfirmed: [], host_transcripts: { removed: 2, partial: 0, pending: 0, pending_sessions: [] } })],
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete hat' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Work for good?' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete hat' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('The host did not answer.')
+    expect(within(dialog).getByRole('button', { name: 'Delete hat' })).toBeEnabled()
+    expect(location.pathname).toBe('/settings/hats/hat-b/edit')
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete hat' }))
+    await waitFor(() => expect(sent(server, 'POST', '/api/hats/hat-b/purge')).toHaveLength(2))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
   it('cannot delete while a session runs, and names it', async () => {
     open('/settings/hats/hat-b/edit', { 'GET /api/hats/hat-b/purge': json(200, preview({ running: ['s-1'] })) })
     await userEvent.click(await screen.findByRole('button', { name: 'Delete hat' }))

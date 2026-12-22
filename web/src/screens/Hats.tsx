@@ -29,6 +29,14 @@ export default function Hats({ id, edit = false, push = true }: { id?: string; e
   const hats = listed?.map(h => over[h.id] ?? h) ?? null
   const [creating, setCreating] = useState(false)
   const hat = id ? hats?.find(h => h.id === id) : undefined
+  // After a deletion the page is another hat's: its title takes the focus
+  // the dialog's button had.
+  const [focusTitle, setFocusTitle] = useState(false)
+  useEffect(() => {
+    if (!focusTitle || !hat || edit) return
+    const title = document.querySelector<HTMLElement>('.sp h1')
+    if (title) { title.tabIndex = -1; title.focus(); setFocusTitle(false) }
+  }, [focusTitle, hat, edit])
   // No hat named: the first one, and the menu's entry for it.
   useEffect(() => { if (!id && hats?.length) navigate(`/settings/hats/${encodeURIComponent(hats[0].id)}`, { replace: true }) }, [id, hats])
   const reload = () => { if (scope) scope.reloadHats(); else own.reload() }
@@ -45,6 +53,6 @@ export default function Hats({ id, edit = false, push = true }: { id?: string; e
       {creating && <NewHatDialog hosts={hosts.data} onCreated={next => { setCreating(false); reload(); navigate(`/settings/hats/${encodeURIComponent(next.id)}`) }} onClose={() => setCreating(false)} />}
     </SettingsPage>
   }
-  if (edit) return <HatEdit hat={hat} hats={hats} hosts={hosts.data} onChanged={replace} onDeleted={() => { reload(); navigate('/settings/hats') }} />
+  if (edit) return <HatEdit hat={hat} hats={hats} hosts={hosts.data} onChanged={replace} onDeleted={() => { reload(); setFocusTitle(true); navigate('/settings/hats') }} />
   return <Hat hat={hat} hosts={hosts.data} push={push} />
 }

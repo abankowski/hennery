@@ -92,7 +92,8 @@ function Children({ saved }: { saved: OperatorDelegationLimits }) {
     {FIELDS.map(({ key, title, hint }) => <Row key={key} title={title} hint={hint}>
       <input className="text-input sp-num" type="number" inputMode="numeric" min={1} max={64} step={1} required aria-label={title} value={values[key]} disabled={busy} onChange={e => { setValues(old => ({ ...old, [key]: e.target.value })); setNotice(null) }} />
     </Row>)}
-    {!valid && <div className="ui-row"><p className="sp-outcome form-error" aria-live="polite">Each limit must be a whole number from 1 to 64.</p></div>}
+    {/* Always in the page, so a screen reader hears the text when it comes. */}
+    <div className="ui-row sp-live"><p className="sp-outcome form-error" aria-live="polite">{valid ? '' : 'Each limit must be a whole number from 1 to 64.'}</p></div>
     {(error || notice) && <div className="ui-row"><Outcome error={error} notice={notice} /></div>}
     <div className="ui-row-foot">
       <Button variant="ghost" disabled={busy} onClick={() => { setValues({ children: '8', starts_per_operator_epoch: '32', automatic_wakes_per_operator_epoch: '20' }); setNotice(null) }}>Reset to defaults</Button>

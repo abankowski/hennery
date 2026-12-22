@@ -24,6 +24,8 @@
 .sp-row-icon { flex:none; color:var(--hn-fg-3); }
 .sp-outcome { margin:0; font:400 13px/18px var(--font-body); color:var(--hn-fg-2); }
 .sp-outcome.form-error { color:var(--st-fail-fg); }
+/* A live region with nothing to say takes no room, yet stays in the page. */
+.sp-live:has(> p:empty) { min-height:0; padding:0; border:0; }
 .sp-hat-dot { display:inline-block; flex:none; border-radius:3px; }
 .sp-empty { display:flex; flex-direction:column; align-items:center; gap:4px; padding:28px 16px; text-align:center; }
 .sp-empty h3 { margin:0; font:500 14px/20px var(--font-display); color:var(--hn-fg-1); }

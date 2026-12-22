@@ -177,7 +177,7 @@ export default function CommandPalette({ actions, loaded, close, help }: {
         </div>
       </div>
       {results.length === 0 && <p className="command-note">{q ? 'No matches in the sessions loaded so far.' : 'Type to search sessions, pages and actions.'}</p>}
-      <p className="command-note" role="status">{status}</p>
+      <p className={'command-note' + (status === 'Session search complete.' ? ' sr-only' : '')} role="status">{status}</p>
       {q && current?.error && <p className="command-note" role="alert"><bdi>{current.error}</bdi><button type="button" className="btn btn-ghost" onClick={() => retry(n => n + 1)}>Retry search</button></p>}
       {q && current?.cursor && <button type="button" className="btn btn-ghost command-more" disabled={current.loading} onClick={more}>Load more matches</button>}
       <footer className="command-footer"><span><Keycap>↑</Keycap><Keycap>↓</Keycap> choose</span><span><Keycap>↵</Keycap> open</span>{help && <button type="button" className="command-help" aria-label="All keyboard shortcuts" onClick={help}><Keycap>?</Keycap> all shortcuts</button>}</footer>

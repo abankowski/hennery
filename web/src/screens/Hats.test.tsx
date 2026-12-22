@@ -40,6 +40,59 @@ describe('the hats in Settings', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('Session access could not be saved. Changed elsewhere.')
     expect(select).toHaveValue('off')
   })
+  it('sends no write and keeps the saved value when the confirmation is cancelled', async () => {
+    const server = open('/settings/hats/hat-b')
+    await userEvent.click(await screen.findByRole('switch', { name: 'Start child sessions' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Change cancelled. The saved setting is unchanged.')
+    expect(screen.getByRole('switch', { name: 'Start child sessions' })).not.toBeChecked()
+    expect(sent(server, 'PATCH', '/api/hats/hat-b/session-tools')).toEqual([])
+    // Turning children on never probes the hosts.
+    expect(server.sent.some(row => row.path.includes('runtime-catalog'))).toBe(false)
+  })
+  it('does not report success when the collector saved another value than the one chosen', async () => {
+    const server = open('/settings/hats/hat-b', { 'PATCH /api/hats/hat-b/peer-access': json(200, { hat_id: 'hat-b', access: 'off', revision: 2 }) })
+    const select = await screen.findByRole('combobox', { name: 'Access to other sessions' })
+    await userEvent.selectOptions(select, 'read')
+    await stepUp()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Session access could not be saved. The collector did not save the requested access.')
+    expect(select).toHaveValue('off')
+    expect(screen.queryByRole('status')).toBeNull()
+    expect(sent(server, 'PATCH', '/api/hats/hat-b/peer-access')).toHaveLength(1)
+  })
+  it('refuses a second step-up instead of asking again', async () => {
+    const server = open('/settings/hats/hat-b', { 'PATCH /api/hats/hat-b/session-tools': json(403, { code: 'step_up_required', message: 'Confirm again' }) })
+    await userEvent.click(await screen.findByRole('switch', { name: 'Start child sessions' }))
+    await stepUp()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Child sessions could not be saved.')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(screen.getByRole('switch', { name: 'Start child sessions' })).not.toBeChecked()
+    expect(sent(server, 'PATCH', '/api/hats/hat-b/session-tools')).toHaveLength(1)
+  })
+  it('does not show a failed read as switched off, and reads again on request', async () => {
+    open('/settings/hats/hat-b', { 'GET /api/hats/hat-b/session-tools': [json(500, { code: 'internal', message: 'Temporarily unavailable' }), json(200, { hat_id: 'hat-b', delegation_enabled: true, revision: 1 })] })
+    expect(await screen.findByText('Child sessions could not be read')).toBeVisible()
+    expect(screen.queryByRole('switch', { name: 'Start child sessions' })).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Retry session tools' }))
+    expect(await screen.findByRole('switch', { name: 'Start child sessions' })).toBeChecked()
+  })
+  it('keeps a hat that is being deleted read-only', async () => {
+    const server = open('/settings/hats/hat-b', { 'GET /api/hats': json(200, [PERSONAL, { ...WORK, purging: true }]) })
+    expect(await screen.findByRole('alert')).toHaveTextContent('This hat is being deleted. Its settings are read-only.')
+    expect(await screen.findByRole('switch', { name: 'Start child sessions' })).toBeDisabled()
+    expect(screen.getByRole('combobox', { name: 'Access to other sessions' })).toBeDisabled()
+    expect(server.sent.filter(row => row.method === 'PATCH')).toEqual([])
+  })
+  it('says when an agent\'s saved values could not be read, rather than showing none', async () => {
+    open('/settings/hats/hat-b', {
+      'GET /api/hats/hat-b/session-defaults?agent=claude': json(500, { code: 'internal', message: 'Temporarily unavailable' }),
+      'GET /api/hats/hat-b/session-defaults?agent=codex': json(404, { code: 'not_found', message: 'none' }),
+    })
+    const agents = await screen.findByRole('region', { name: 'Agents in this hat' })
+    expect(await within(agents).findByText('Its saved values could not be read.')).toBeVisible()
+    expect(within(agents).getAllByText('Same as all hats')).toHaveLength(1)
+  })
   it('names what each agent has set here, and links to its page', async () => {
     open('/settings/hats/hat-b', {
       'GET /api/hosts': json(200, [host({ mcp_delivery: { custom: 'isolated' } })]),
