@@ -1,5 +1,5 @@
 import { useState } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { routed, json } from '../test-stream'
 import WhereItWorks, { PrepFailed, type PreviewState, type WorkspaceOptions } from './WhereItWorks'
@@ -103,18 +103,34 @@ it('tells the folder card its branch and who works there, without a worktree', a
   expect(server.fetch.mock.calls.filter(call => String(call[0]).includes('/api/workspace-profile'))).toHaveLength(0)
 })
 
-it('says what failed in the kept worktree and offers the three ways on', () => {
-  const onRetry = vi.fn(), onSkip = vi.fn(), onRemove = vi.fn()
-  render(<PrepFailed failure={{ workspace_id: 'w1', root: '/r/.git/hennery-workspaces/w1', branch: 'hennery/w1', cwd: '/r/.git/hennery-workspaces/w1', command: 'npm ci', error: 'preparation command failed with exit code 1', output: 'npm ERR! missing script', exit_code: 1 }} busy={false} onRetry={onRetry} onSkip={onSkip} onRemove={onRemove} />)
+const FAILURE = { workspace_id: 'w1', root: '/r/.git/hennery-workspaces/w1', branch: 'hennery/w1', cwd: '/r/.git/hennery-workspaces/w1', command: 'npm ci', error: 'preparation command failed with exit code 1', output: 'npm ERR! missing script', exit_code: 1 }
+
+it('says what failed in the kept worktree and offers the three ways on, asking before the worktree goes', async () => {
+  const onRetry = vi.fn(), onSkip = vi.fn(), onRemove = vi.fn(async () => {})
+  render(<PrepFailed failure={FAILURE} busy={false} onRetry={onRetry} onSkip={onSkip} onRemove={onRemove} />)
   const alert = screen.getByRole('alert')
   expect(alert).toHaveTextContent('The worktree is ready, but npm ci failed (exit code 1).')
   expect(alert).toHaveTextContent('The agent did not start. Your message is still here.')
+  expect(alert).not.toHaveTextContent('preparation command failed')
   fireEvent.click(screen.getByRole('button', { name: 'What it said' }))
   expect(screen.getByText('npm ERR! missing script')).toBeVisible()
   fireEvent.click(screen.getByRole('button', { name: 'Run it again' }))
   fireEvent.click(screen.getByRole('button', { name: 'Start without it' }))
   fireEvent.click(screen.getByRole('button', { name: 'Remove the worktree' }))
-  expect(onRetry).toHaveBeenCalledOnce(); expect(onSkip).toHaveBeenCalledOnce(); expect(onRemove).toHaveBeenCalledOnce()
+  expect(onRemove).not.toHaveBeenCalled()
+  const dialog = screen.getByRole('dialog', { name: 'Remove the worktree?' })
+  expect(dialog).toHaveTextContent('Every file in /r/.git/hennery-workspaces/w1 goes')
+  fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+  expect(screen.queryByRole('dialog')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Remove the worktree' }))
+  fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Remove the worktree' }))
+  await waitFor(() => expect(onRemove).toHaveBeenCalledOnce())
+  expect(onRetry).toHaveBeenCalledOnce(); expect(onSkip).toHaveBeenCalledOnce()
+})
+
+it('says what stopped the preparation when it was not the command’s exit code', () => {
+  render(<PrepFailed failure={{ ...FAILURE, error: 'preparation file .env is already in the worktree with other content', output: undefined, exit_code: undefined }} busy={false} onRetry={vi.fn()} onSkip={vi.fn()} onRemove={vi.fn(async () => {})} />)
+  expect(screen.getByRole('alert')).toHaveTextContent('preparation file .env is already in the worktree with other content')
 })
 
 it('drops the previous project’s preparation when the project changes, applies an empty answer, and holds start until the profile is read', async () => {

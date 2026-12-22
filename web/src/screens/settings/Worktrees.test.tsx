@@ -42,6 +42,17 @@ describe('the Worktrees page', () => {
     await waitFor(() => expect(screen.queryByRole('region', { name: 'Need a decision' })).toBeNull())
     expect(server.sent.filter(row => row.method === 'POST').map(row => row.path)).toEqual(['/api/workspaces/ws-1/discard'])
   })
+  it('removes a kept worktree whose preparation failed, after the same confirmation', async () => {
+    const server = page({ 'GET /api/workspaces': json(200, [FAILED, { ...USED, id: 'ws-4', state: 'preparing', users: 0 }]), 'POST /api/workspaces/ws-3/discard': json(200, {}) })
+    const used = await screen.findByRole('region', { name: 'In use' })
+    expect(within(used).getByText('Being prepared')).toBeVisible()
+    await userEvent.click(within(used).getByRole('button', { name: 'Remove' }))
+    const dialog = screen.getByRole('dialog', { name: 'Discard the files and remove the worktree?' })
+    expect(within(dialog).getByText('/srv/wt/club-c3')).toBeVisible()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Discard and remove' }))
+    await waitFor(() => expect(within(used).queryByText('Preparation failed')).toBeNull())
+    expect(server.sent.filter(row => row.method === 'POST').map(row => row.path)).toEqual(['/api/workspaces/ws-3/discard'])
+  })
   it('says when there is nothing in use, and when the list cannot be read', async () => {
     page({ 'GET /api/workspaces': json(200, []) })
     expect(await screen.findByText('No worktree in use')).toBeVisible()

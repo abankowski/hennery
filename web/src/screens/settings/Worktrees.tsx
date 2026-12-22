@@ -10,6 +10,14 @@ import { Group, SettingsPage } from './shared'
 
 interface Workspace { id: string; root: string; branch: string; state: string; users: number }
 const needsDecision = (w: Workspace) => w.state === 'blocked' && w.users === 0
+/** What a worktree in use is doing. A kept one whose preparation failed
+ *  waits a day for another try, or can be removed here. */
+function stateWords(w: Workspace): string {
+  if (w.users > 0) return `Used by ${w.users} session${w.users === 1 ? '' : 's'}`
+  if (w.state === 'failed') return 'Preparation failed'
+  if (w.state === 'preparing') return 'Being prepared'
+  return w.state
+}
 
 export default function Worktrees() {
   const client = useClient()
@@ -29,7 +37,7 @@ export default function Worktrees() {
     </Group>}
     <Group title="In use" hint="Removed on their own when the last session lets go. Branches are kept." label="In use">
       {rows && used.length === 0 && <div className="sp-empty"><h3>No worktree in use</h3><p>A session that asks for a new worktree makes one here.</p></div>}
-      {used.map(w => <Tree key={w.id} tree={w}><span className="sp-value">{w.users > 0 ? `Used by ${w.users} session${w.users === 1 ? '' : 's'}` : w.state === 'failed' ? 'Preparation failed' : w.state}</span></Tree>)}
+      {used.map(w => <Tree key={w.id} tree={w}><span className="sp-value">{stateWords(w)}</span>{w.state === 'failed' && w.users === 0 && <Button small variant="danger" className="btn-outline" onClick={() => setDiscard(w)}>Remove</Button>}</Tree>)}
     </Group>
     {discard && <ConfirmDialog title="Discard the files and remove the worktree?" confirm="Discard and remove" danger action={async () => {
       await client.request('POST', `/api/workspaces/${encodeURIComponent(discard.id)}/discard`)

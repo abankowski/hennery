@@ -80,10 +80,11 @@ export default function NewLikeThisDialog({ id, lifecycle, onClose, sourceIsCurr
       await like.start({ existing: kept.workspace_id }, prompt)
     } catch (error) { like.setError(messageOf(error)) } finally { setKeptBusy(false) }
   }
+  // Asked and confirmed in the panel; a refusal shows there.
   async function remove() {
     if (!kept) return
-    setKeptBusy(true)
-    try { await removeWorktree(client, kept); like.setKept(null) } catch (error) { like.setError(messageOf(error)) } finally { setKeptBusy(false) }
+    await removeWorktree(client, kept)
+    like.setKept(null)
   }
 
   const agentWord = detail ? agentLabel(detail.agent) : 'The agent'
@@ -99,7 +100,7 @@ export default function NewLikeThisDialog({ id, lifecycle, onClose, sourceIsCurr
           <button type="button" className="btn btn-ghost btn-icon" aria-label="Close" onClick={onClose}><Icon name="x-mark" size={18} /></button>
         </header>
         <form id={formId} className="ns-body" onSubmit={submit} aria-busy={busy}>
-          {kept && <PrepFailed failure={kept} busy={busy} onRetry={() => void retry()} onSkip={() => void like.start({ existing: kept.workspace_id }, prompt)} onRemove={() => void remove()} />}
+          {kept && <PrepFailed failure={kept} busy={busy} onRetry={() => void retry()} onSkip={() => void like.start({ existing: kept.workspace_id }, prompt)} onRemove={remove} />}
           <div className="like">
             <div><Icon name="document-text" size={18} /><span>Same setup as <Link to={sessionPath(id)}><bdi>{detail?.title || 'this session'}</bdi></Link>. The conversation is not copied.</span></div>
             {detail && (

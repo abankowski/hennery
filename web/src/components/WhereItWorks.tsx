@@ -10,6 +10,7 @@
 // the form showed. The preview also tells the folder's branch and whether it
 // is dirty, which the folder card and the note show.
 import { useEffect, useId, useRef, useState } from 'react'
+import ConfirmDialog from './ConfirmDialog'
 import { ApiFailure, messageOf } from '../api/errors'
 import { useClient } from '../app-client'
 import type { WorkspacePreparationFailure } from '../generated/protocol'
@@ -293,24 +294,34 @@ export function baseWords(choice: BaseChoice, preview: WorkspacePreview | null, 
   return <>from where the folder is now{name ? <> ({mono(name)})</> : null}</>
 }
 
-/** The worktree is ready, but its preparation failed: what to do with it. */
-export function PrepFailed({ failure, busy, onRetry, onSkip, onRemove }: { failure: WorkspacePreparationFailure; busy: boolean; onRetry: () => void; onSkip: () => void; onRemove: () => void }) {
+/** The worktree is ready, but its preparation failed: what to do with it.
+ *  Removing it asks first: the files in it go. */
+export function PrepFailed({ failure, busy, onRetry, onSkip, onRemove }: { failure: WorkspacePreparationFailure; busy: boolean; onRetry: () => void; onSkip: () => void; onRemove: () => Promise<void> }) {
   const [showOutput, setShowOutput] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  // The command's exit code is in the heading already; anything else that
+  // stopped the preparation (a file it could not copy, a timeout) is said.
+  const exitOnly = failure.command != null && /^preparation command failed/.test(failure.error)
   return (
     <div className="ui-callout ui-callout-fail prep-failed" role="alert">
       <Icon name="exclamation-circle" size={18} />
       <div>
         <p><strong>The worktree is ready, but {failure.command ? <code>{failure.command}</code> : 'getting it ready'} failed{failure.exit_code != null ? ` (exit code ${failure.exit_code})` : ''}.</strong></p>
         <p>The agent did not start. Your message is still here.</p>
-        {!failure.command && <p><bdi>{failure.error}</bdi></p>}
+        {!exitOnly && <p><bdi>{failure.error}</bdi></p>}
         {failure.output && <p><button type="button" className="btn btn-ghost btn-sm" aria-expanded={showOutput} onClick={() => setShowOutput(on => !on)}>{showOutput ? 'Hide what it said' : 'What it said'}</button></p>}
         {showOutput && failure.output && <pre className="prep-output"><bdi>{failure.output}</bdi></pre>}
         <div className="prep-failed-actions">
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={onRetry}>Run it again</button>
           <button type="button" className="btn btn-secondary" disabled={busy} onClick={onSkip}>Start without it</button>
-          <button type="button" className="btn btn-ghost" disabled={busy} onClick={onRemove}>Remove the worktree</button>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => setRemoving(true)}>Remove the worktree</button>
         </div>
       </div>
+      {removing && (
+        <ConfirmDialog title="Remove the worktree?" confirm="Remove the worktree" danger action={onRemove} onClose={() => setRemoving(false)}>
+          <p>Every file in <bdi><code>{failure.root}</code></bdi> goes: what the preparation copied in, and anything changed there. This cannot be undone. The branch <bdi><code>{failure.branch}</code></bdi> is kept.</p>
+        </ConfirmDialog>
+      )}
     </div>
   )
 }

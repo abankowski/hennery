@@ -496,10 +496,11 @@ export default function NewSession() {
     setKept(null)
     await launch(form.current, picks, id)
   }
+  // Asked and confirmed in the panel; a refusal shows there.
   async function removeKept() {
     if (!kept) return
-    setKeptBusy(true)
-    try { await removeWorktree(client, kept); if (liveRef.current) setKept(null) } catch (err) { if (liveRef.current) setError(messageOf(err)) } finally { if (liveRef.current) setKeptBusy(false) }
+    await removeWorktree(client, kept)
+    if (liveRef.current) setKept(null)
   }
 
   function retryWithDefault(key: string) {
@@ -542,7 +543,7 @@ export default function NewSession() {
     <form ref={form} className="ns-form hn-accent-scope" style={{ ...accent, minHeight: startHeight }} data-start-pending={pendingStart !== null ? '' : undefined} onSubmit={start} aria-busy={busy} aria-label="New session" aria-labelledby={NEW_SESSION_TITLE} onChangeCapture={cancelPendingStart} onKeyDown={e => { if (!e.defaultPrevented && !e.repeat && !e.altKey && !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); if (canRequestStart) e.currentTarget.requestSubmit() } }}>
       <div className="ns-body">
         <fieldset className="ns-fields" aria-label="Session details" disabled={busy} inert={busy}>
-          {kept && <PrepFailed failure={kept} busy={keptBusy || busy} onRetry={() => void retryPreparation()} onSkip={() => void startWithoutPreparation()} onRemove={() => void removeKept()} />}
+          {kept && <PrepFailed failure={kept} busy={keptBusy || busy} onRetry={() => void retryPreparation()} onSkip={() => void startWithoutPreparation()} onRemove={removeKept} />}
           {notice !== null && (
             <p className="ns-note" role="status">
               <Icon name="information-circle" size={16} /><bdi>{notice}</bdi>
