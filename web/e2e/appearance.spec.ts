@@ -120,8 +120,8 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
           await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
           await expect(page.locator('main')).toBeVisible()
           if (name === 'sessions') {
-            await expect(page.locator('.session-table td').first()).toHaveCSS('font-family', /Inter/)
-            await expect(page.locator('.session-table th').first()).toHaveCSS('font-family', /Roboto/)
+            await expect(page.locator('.srow .sess-name').first()).toHaveCSS('font-family', /Roboto/)
+            await expect(page.locator('.s-n').first()).toHaveCSS('font-family', /Inter/)
           }
           if (name === 'session-permission') {
             await expect(page.getByText('Read project files', { exact: true })).toBeVisible()

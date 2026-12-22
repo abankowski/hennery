@@ -257,7 +257,6 @@ for (const width of [1280, 390]) {
       await page.screenshot({ path: test.info().outputPath('session-identifiers.png') })
       await panel.getByRole('button', { name: 'Close session details', exact: true }).click()
       await page.goto(`${collector.origin}/sessions`)
-      if (narrow) await page.getByRole('button', { name: 'Filters', exact: true }).click()
       const search = page.getByRole('searchbox', { name: 'Search sessions', exact: true })
       const found = page.waitForResponse(response => {
         const url = new URL(response.url())
@@ -265,16 +264,13 @@ for (const width of [1280, 390]) {
       })
       await search.fill(native)
       expect((await found).ok()).toBe(true)
-      if (narrow) await page.getByRole('button', { name: 'Close filters', exact: true }).click()
       const match = page.locator(`[data-session-id="${id}"] [data-session-link]`)
       await expect(match).toHaveCount(1)
       await match.click()
       await expect(page).toHaveURL(sessionUrl)
       // Leave the shared fixture's list scope ready for the remaining cases.
       await page.goto(`${collector.origin}/sessions`)
-      if (narrow) await page.getByRole('button', { name: 'Filters', exact: true }).click()
       await search.fill('')
-      if (narrow) await page.getByRole('button', { name: 'Close filters', exact: true }).click()
       await page.goto(sessionUrl)
     })
 

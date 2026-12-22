@@ -40,7 +40,7 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
     unmatched.push(path); return route.fulfill({ status: 404, body: '{}' })
   })
   try {
-    const page = await context.newPage(); await page.goto(collector.origin + (width === 1280 ? '/sessions' : '/needs-you'))
+    const page = await context.newPage(); await page.goto(collector.origin + '/needs-you')
     const queue = page.getByRole('region', { name: 'Attention queue', exact: true })
     await expect(queue.getByText('2 sessions need you', { exact: true })).toBeVisible()
     await expect(queue.getByText("Couldn't deliver this child's report to its parent", { exact: true })).toBeVisible()
@@ -78,8 +78,7 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
     await expect(queue.getByText('0 sessions need you', { exact: true })).toBeVisible()
     await page.goto(collector.origin + '/sessions')
     await expect(page.locator('[data-session-id="question"]')).toBeVisible()
-    if (width === 390) await page.getByRole('button', { name: 'Filters', exact: true }).click()
-    await page.getByRole('button', { name: 'Needs you 0', exact: true }).click()
+    await page.getByRole('button', { name: 'Needs you', exact: true }).click()
     await expect(page.locator('[data-session-id="question"]')).toHaveCount(0)
     await page.goto(collector.origin + '/needs-you')
     await queue.getByRole('button', { name: 'Show 1 dismissed', exact: true }).click()
@@ -143,7 +142,8 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
       const label = row.session_id === 'question' ? 'Open to answer Choose parser' : 'Open Run tests'
       const open = card.getByRole('link', { name: label, exact: true })
       await expect(open).toBeVisible()
-      await expect(open).toHaveClass(/btn-primary/)
+      // Answer is the primary action; a permission card's buttons are, so Open stays secondary.
+      await expect(open).toHaveClass(row.session_id === 'question' ? /btn-primary/ : /btn-secondary/)
       await expect(open).not.toHaveCSS('background-color', 'rgba(0, 0, 0, 0)')
       await expect(open).toHaveAttribute('href', `/sessions/${row.session_id}?pending=${row.session_id}`)
       expect(await card.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
