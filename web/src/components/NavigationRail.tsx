@@ -17,7 +17,7 @@ import { recentStatus } from '../lib/recentStatus'
 import { isMac } from '../lib/commands'
 import type { SessionSummary } from '../generated/view'
 import type { HatItem } from '../generated/protocol'
-export const NAV_ICON: Record<View, IconName> = { work: 'list-bullet', 'needs-you': 'hand-raised', sessions: 'chat-bubble-left-right', new: 'plus', defaults: 'command-line', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'document-text', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', more: 'ellipsis-horizontal' }
+export const NAV_ICON: Record<View, IconName> = { work: 'list-bullet', 'needs-you': 'hand-raised', sessions: 'chat-bubble-left-right', new: 'plus', defaults: 'command-line', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'document-text', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'folder', collector: 'server', more: 'ellipsis-horizontal' }
 
 function RecentRow({ row, hats, mixed, current, hint, pinned = false }: { row: SessionSummary; hats: HatItem[] | null; mixed: boolean; current: boolean; hint?: string; pinned?: boolean }) {
   const status = recentStatus(row), name = sessionName(row), hat = hats?.find(h => h.id === row.hat_id)

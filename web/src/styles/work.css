@@ -18,7 +18,7 @@
 .wk-top-actions { display:flex; margin-left:auto; padding-bottom:4px; }
 .wk-quick, .wk-tools { display:flex; flex-direction:column; gap:6px; }
 .wk-quick-row, .wk-tools { display:flex; flex-direction:row; align-items:center; gap:8px; }
-.wk-page .field > .text-input, .wk-page .field > .ui-textarea, .wk-page .field > .ui-select, .wk-dlg .field > .text-input, .wk-dlg .field > .ui-textarea, .wk-dlg .field > .ui-select, .wk-inline-form .field > .ui-textarea { display:block; width:100%; box-sizing:border-box; }
+.wk-page .field > .text-input, .wk-page .field > .ui-textarea, .wk-page .field > .ui-select, .wk-inline-form .field > .ui-textarea { display:block; width:100%; box-sizing:border-box; }
 .ui-label { display:inline-flex; padding:1px 7px; border:1px solid var(--hn-control-strong); border-radius:var(--radius-xs, 4px); color:var(--hn-fg-2); font:400 12px/16px var(--font-display); white-space:nowrap; }
 .wk-quick-row .text-input, .wk-search { flex:1; min-width:0; }
 .wk-quick .ui-hint { margin:0; }
@@ -163,10 +163,6 @@
 .work-source-link { text-decoration:underline; overflow-wrap:anywhere; }
 
 /* Dialogs: New ticket, Add source, New source, Labels. */
-.wk-scrim.overlay { z-index:50; }
-.wk-dlg { width:100%; max-width:640px; }
-.wk-dlg-b { gap:16px; }
-.wk-dlg-f { display:flex; justify-content:flex-end; gap:8px; padding:12px 24px 20px; border-top:1px solid var(--hn-line); }
 .wk-editor { display:flex; flex-direction:column; gap:16px; min-width:0; }
 .wk-editor .field { min-width:0; }
 .wk-editor-row { display:flex; flex-wrap:wrap; gap:16px; }
@@ -252,11 +248,6 @@
   .tk-srcs > .btn { display:none; }
   .tk-head { flex-basis:100%; }
   .tk-acts { width:100%; justify-content:flex-end; }
-  .wk-scrim.overlay { padding:0; align-items:flex-start; background:var(--hn-surface); }
-  .wk-dlg { max-width:none; min-height:100%; border-radius:0; box-shadow:none; }
-  .wk-dlg .dlg-h { padding:4px 8px 0 4px; min-height:52px; flex-direction:row-reverse; justify-content:flex-end; gap:4px; }
-  .wk-dlg .dlg-h h2 { font-size:17px; line-height:24px; }
-  .wk-dlg .dlg-h .btn-icon { width:44px; height:44px; }
   .wk-rules-body { padding:16px 16px calc(32px + env(safe-area-inset-bottom)); }
   .wk-rules-head { padding:10px 16px; }
   .wk-rules .ui-row { flex-wrap:wrap; }

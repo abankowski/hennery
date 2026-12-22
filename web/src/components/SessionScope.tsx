@@ -42,6 +42,8 @@ export interface SessionScopeValue {
   list: SessionList
   /** The hats, or `null` until (or unless) they load. */
   hats: HatItem[] | null
+  /** Reads the hats and hosts again: a Settings page changed them. */
+  reloadHats: () => void
   /** The selected hat's id, `''` for every hat. */
   hat: string
   chooseHat: (hat: string) => void
@@ -165,6 +167,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
   // host), even for the other one (the rail shows the hats on both). No
   // event refetches them, and nothing here refetches the list (F-4).
   const [reads, setReads] = useState(0)
+  const reloadHats = useCallback(() => setReads((n) => n + 1), [])
   const routeBefore = useRef(route.name)
   useEffect(() => {
     const before = routeBefore.current
@@ -236,6 +239,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
       list: { ...list, counts: { ...list.counts, waiting: visibleWaiting } },
       attentionRows, isAttentionDismissed, reportAttentionKey,
       hats,
+      reloadHats,
       hat,
       chooseHat,
       hostNames,
@@ -250,7 +254,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
       setQuery,
       selectedId,
     }),
-    [list, recentSessions, visibleWaiting, attentionRows, isAttentionDismissed, reportAttentionKey, hats, hat, chooseHat, hostNames, hosts, host, status, group, setGroup, subgroup, setSubgroup, sort, setSort, hideClosed, setHideClosed, onlyUnread, lifecycle, query, selectedId],
+    [list, recentSessions, visibleWaiting, attentionRows, isAttentionDismissed, reportAttentionKey, hats, reloadHats, hat, chooseHat, hostNames, hosts, host, status, group, setGroup, subgroup, setSubgroup, sort, setSort, hideClosed, setHideClosed, onlyUnread, lifecycle, query, selectedId],
   )
   const targets = recentSessionTargets(recentSessions)
   return <ScopeContext.Provider value={value}>

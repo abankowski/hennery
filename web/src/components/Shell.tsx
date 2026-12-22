@@ -28,6 +28,10 @@ import { usePersistentToggle } from '../hooks/usePersistentToggle'
 import '../styles/shell.css'
 const Work = lazy(() => import('../screens/work/Work'))
 const Settings = lazy(() => import('../screens/Settings'))
+const Browser = lazy(() => import('../screens/settings/Browser'))
+const Limits = lazy(() => import('../screens/settings/Limits'))
+const Worktrees = lazy(() => import('../screens/settings/Worktrees'))
+const Collector = lazy(() => import('../screens/settings/Collector'))
 const Defaults = lazy(() => import('../screens/Defaults'))
 const NewSessionFrame = lazy(() => import('./NewSessionFrame'))
 const NewSession = lazy(() => import('../screens/NewSession'))
@@ -72,7 +76,11 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'more' ? <More views={advertised} />
       : route.name === 'defaults' ? caps.features.includes('session_defaults') ? <Defaults /> : <Placeholder title="Defaults" text="Per-hat session defaults are not part of this deployment." />
       : route.name === 'hosts' ? <Hosts />
-      : route.name === 'hats' ? <Hats />
+      : route.name === 'hats' ? <Hats id={route.id} edit={route.edit === true} push={caps.features.includes('web_push')} />
+      : route.name === 'browser' ? <Browser push={caps.features.includes('web_push')} />
+      : route.name === 'limits' ? <Limits />
+      : route.name === 'worktrees' ? <Worktrees />
+      : route.name === 'collector' ? <Collector push={caps.features.includes('web_push')} sessions={caps.mode === 'full'} />
       : route.name === 'apps' ? <ExternalMcp />
       : route.name === 'settings' ? <Settings push={caps.features.includes('web_push')} sessions={caps.mode === 'full'} />
       : route.name === 'new' ? <NewSessionFrame><NewSession /></NewSessionFrame>
@@ -85,7 +93,7 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
     <NavigationRail views={advertised} current={current} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} />
     <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
       <Suspense fallback={<p role="status">Loading…</p>}>
-      {settingsPage ? <SettingsFrame views={advertised} current={current}>{page}</SettingsFrame> : page}
+      {settingsPage ? <SettingsFrame views={advertised} current={current} hatId={route.name === 'hats' ? route.id : undefined}>{page}</SettingsFrame> : page}
       </Suspense>
     </main><Toasts /><BottomNavigation mode={caps.mode} current={current} work={advertised.includes('work')} /></div>
   </div>

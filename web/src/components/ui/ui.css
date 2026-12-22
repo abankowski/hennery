@@ -128,3 +128,16 @@
 .dlg-h h2 { margin:0; font:500 20px/28px var(--font-display); }
 .dlg-h .modal-x { position:static; width:36px; height:36px; }
 .dlg-b { display:flex; flex-direction:column; gap:16px; padding:8px 24px 24px; color:var(--hn-fg-1); }
+/* The shared dialog (components/Dialog.tsx): a card on a scrim, a sheet on a phone. */
+.wk-scrim.overlay { z-index:50; }
+.wk-dlg { width:100%; max-width:640px; }
+.wk-dlg-b { gap:16px; }
+.wk-dlg-f { display:flex; justify-content:flex-end; gap:8px; padding:12px 24px 20px; border-top:1px solid var(--hn-line); }
+.wk-dlg .field > .text-input, .wk-dlg .field > .ui-textarea, .wk-dlg .field > .ui-select { display:block; width:100%; box-sizing:border-box; }
+@media (max-width:767px) {
+  .wk-scrim.overlay { padding:0; align-items:flex-start; background:var(--hn-surface); }
+  .wk-dlg { max-width:none; min-height:100%; border-radius:0; box-shadow:none; }
+  .wk-dlg .dlg-h { padding:4px 8px 0 4px; min-height:52px; flex-direction:row-reverse; justify-content:flex-end; gap:4px; }
+  .wk-dlg .dlg-h h2 { font-size:17px; line-height:24px; }
+  .wk-dlg .dlg-h .btn-icon { width:44px; height:44px; }
+}

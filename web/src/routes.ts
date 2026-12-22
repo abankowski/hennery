@@ -15,12 +15,18 @@ export type RouteName =
   | 'hats'
   | 'apps'
   | 'settings'
+  | 'browser'
+  | 'limits'
+  | 'worktrees'
+  | 'collector'
   | 'not_found'
 
 export interface Route {
   name: RouteName
-  /** `/sessions/:id`'s id, decoded. */
+  /** `/sessions/:id`'s id, decoded; a hat's on `/settings/hats/:id`. */
   id?: string
+  /** `/settings/hats/:id/edit`: the hat's name, colour and folders. */
+  edit?: boolean
 }
 
 const STATIC: Record<string, RouteName> = {
@@ -39,6 +45,10 @@ const STATIC: Record<string, RouteName> = {
   '/settings/skills': 'skills',
   '/settings/hats': 'hats',
   '/settings/apps': 'apps',
+  '/settings/browser': 'browser',
+  '/settings/limits': 'limits',
+  '/settings/worktrees': 'worktrees',
+  '/settings/collector': 'collector',
 }
 
 /** The addresses the configuration pages had before they moved under
@@ -63,6 +73,14 @@ export function match(pathname: string): Route {
   if (session) {
     try {
       return { name: 'session', id: decodeURIComponent(session[1]) }
+    } catch {
+      return { name: 'not_found' }
+    }
+  }
+  const hat = /^\/settings\/hats\/([^/]+)(\/edit)?$/.exec(path)
+  if (hat) {
+    try {
+      return { name: 'hats', id: decodeURIComponent(hat[1]), edit: hat[2] !== undefined }
     } catch {
       return { name: 'not_found' }
     }

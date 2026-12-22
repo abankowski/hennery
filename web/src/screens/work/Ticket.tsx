@@ -33,7 +33,7 @@ import { Link, navigate } from '../../router'
 import ConfirmDialog from '../../components/ConfirmDialog'
 import { useWorkMutation } from './useWorkMutation'
 import { ResultPanel, externalDelivery } from './Results'
-import WorkDialog from './WorkDialog'
+import Dialog from '../../components/Dialog'
 import { SourceMark, ticketState } from './WorkList'
 
 export function TicketBadge({ status }: { status: TicketStatus }) {
@@ -58,9 +58,9 @@ const splitLines = (s: string) =>
 export function TicketDialog(props: Parameters<typeof TicketEditor>[0]) {
   const title = props.ticket ? 'Edit ticket' : props.parent ? 'New sub-ticket' : 'New ticket'
   return (
-    <WorkDialog title={title} onClose={props.cancel}>
+    <Dialog title={title} onClose={props.cancel}>
       <TicketEditor {...props} />
-    </WorkDialog>
+    </Dialog>
   )
 }
 

@@ -1,11 +1,11 @@
-// A dialog of the Work screen (redesign §7: New ticket, New source, Add
-// source, Manage labels). The same frame as the New session dialog: a scrim,
-// a card with a title and a close button; focus stays inside and goes back
-// where it was on close. On a phone it is a sheet on the whole screen.
+// A dialog with a title, a close button and an optional footer (redesign
+// 2026-12: New ticket, New source, New hat, Add a host). The same frame as
+// the New session dialog: a scrim and a card; focus stays inside and goes
+// back where it was on close. On a phone it is a sheet on the whole screen.
 import { useEffect, useId, useRef, type ReactNode } from 'react'
-import { Icon, useModalLayer } from '../../components/ui'
+import { Icon, useModalLayer } from './ui'
 
-export default function WorkDialog({ title, wide = false, onClose, children, footer }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export default function Dialog({ title, wide = false, onClose, children, footer }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
   const dialog = useRef<HTMLDivElement>(null)
   const { trap, holdFocus } = useModalLayer(dialog)
   const titleId = useId()

@@ -13,15 +13,15 @@ import { Button, Icon, Input, Select, StatusBadge, Textarea } from '../../compon
 import { useNow } from '../../hooks/useNow'
 import { useResource, type Resource } from '../../hooks/useResource'
 import { useWorkMutation } from './useWorkMutation'
-import WorkDialog from './WorkDialog'
+import Dialog from '../../components/Dialog'
 import WorkMarkdown from './WorkMarkdown'
 import { sourceIcons } from './WorkList'
 
 export function SourceDialog(props: Parameters<typeof TakeOver>[0]) {
   return (
-    <WorkDialog title="Add source" onClose={props.cancel}>
+    <Dialog title="Add source" onClose={props.cancel}>
       <TakeOver {...props} />
-    </WorkDialog>
+    </Dialog>
   )
 }
 
@@ -422,7 +422,7 @@ function RuleDialog({
   }
   const formId = 'rule-' + id
   return (
-    <WorkDialog title={initial ? 'Edit source' : 'New source'} onClose={cancel} footer={
+    <Dialog title={initial ? 'Edit source' : 'New source'} onClose={cancel} footer={
       <>
         <Button disabled={action.busy} onClick={cancel}>Cancel</Button>
         <Button type="submit" form={formId} variant="primary" disabled={!project.trim() || action.busy}>{submitLabel}</Button>
@@ -489,7 +489,7 @@ function RuleDialog({
         )}
         {action.error && <p role="alert" className="form-error">{action.error}</p>}
       </form>
-    </WorkDialog>
+    </Dialog>
   )
 }
 
@@ -510,7 +510,7 @@ function CategoriesDialog({ hat, project, kind, values, changed, onClose }: { ha
   }
   const word = kind === 'label' ? 'label' : 'milestone'
   return (
-    <WorkDialog title={kind === 'label' ? 'Labels' : 'Milestones'} onClose={onClose}>
+    <Dialog title={kind === 'label' ? 'Labels' : 'Milestones'} onClose={onClose}>
       <form className="wk-editor" onSubmit={async (e) => { e.preventDefault(); if (name.trim() && (await send({ name: name.trim(), action: 'create' }))) { setName(''); setNotice(`Added ${word}.`) } }}>
         <div className="wk-quick-row">
           <input className="text-input" aria-label={`New ${word}`} placeholder={kind === 'label' ? 'backend' : 'Q1 cutover'} value={name} onChange={(e) => setName(e.target.value)} />
@@ -542,6 +542,6 @@ function CategoriesDialog({ hat, project, kind, values, changed, onClose }: { ha
       )}
       {action.error && <p role="alert" className="form-error">{action.error}</p>}
       {notice && !action.error && <p role="status" className="wk-muted">{notice}</p>}
-    </WorkDialog>
+    </Dialog>
   )
 }

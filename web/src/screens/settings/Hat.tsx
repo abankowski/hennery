@@ -1,0 +1,142 @@
+// One hat's page (redesign 2026-12 §9, `SettingsHat`): what is different in
+// it. Working with other sessions (child sessions, access to the hat's
+// other sessions), the agents in it with a way to their pages, and what
+// its notifications show. Each row saves as it changes; the collaboration
+// rows are confirmed first.
+import { useEffect, useRef, useState } from 'react'
+import { sessionDefaults } from '../../api/defaults'
+import { sessionTools, setSessionTools } from '../../api/delegation'
+import { policies as listPolicies, savePolicy } from '../../api/device'
+import { ApiFailure, messageOf, StepUpCancelled } from '../../api/errors'
+import { peerPolicy, setPeerPolicy } from '../../api/peers'
+import { useClient } from '../../app-client'
+import { Button, Icon } from '../../components/ui'
+import type { HatItem, HostItem, PeerAccess, PushPolicyItem } from '../../generated/protocol'
+import { useResource } from '../../hooks/useResource'
+import { agentLabel } from '../../lib/agent'
+import { flatConfig, valueLabel } from '../../lib/defaults'
+import { safeColour } from '../../lib/manage'
+import { sourcePolicyFor } from '../../lib/mcpSourcePolicy'
+import { Text, visible } from '../../lib/text'
+import { Link } from '../../router'
+import { sourceAgents } from '../../components/AgentSourcePolicies'
+import { sourcePolicyLabel } from '../../components/McpSourcePolicy'
+import { Group, HatDot, Outcome, Row, SettingsPage, SwitchRow } from './shared'
+
+/** The agents a hat can hold values for: the known two, those with an
+ *  override, and those the live hosts deliver MCP to. */
+export function hatAgents(hat: HatItem, hosts: HostItem[] | null): string[] {
+  return sourceAgents(hat, hosts)
+}
+
+export default function Hat({ hat, hosts, push }: { hat: HatItem; hosts: HostItem[] | null; push: boolean }) {
+  const name = visible(hat.name)
+  return <SettingsPage title={<><HatDot colour={safeColour(hat.colour)} size={14} /><Text>{hat.name}</Text></>} lead={`What is different in ${name}. A new session gets its hat from the folder it starts in.`}
+    action={<Link to={`/settings/hats/${encodeURIComponent(hat.id)}/edit`} className="btn btn-secondary"><Icon name="pencil" size={16} />Name, colour and folders</Link>}>
+    {hat.purging && <p className="form-error" role="alert">This hat is being deleted. Its settings are read-only.</p>}
+    <Collaboration key={hat.id} hat={hat} />
+    <Agents key={`a-${hat.id}`} hat={hat} hosts={hosts} />
+    {push && <Notifications key={`n-${hat.id}`} hat={hat} />}
+  </SettingsPage>
+}
+
+function Collaboration({ hat }: { hat: HatItem }) {
+  const client = useClient()
+  const tools = useResource(() => sessionTools(client, hat.id), [client, hat.id])
+  const peers = useResource(() => peerPolicy(client, hat.id), [client, hat.id])
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null)
+  const running = useRef(false), live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  // One confirmation per change, whatever the hosts say; a refusal keeps
+  // the saved value, read again when the write may have landed.
+  const change = async (what: string, write: () => Promise<void>, reread: () => Promise<void>) => {
+    if (running.current || hat.purging) return
+    running.current = true; setBusy(true); setError(null); setNotice(null)
+    let writing = false
+    try {
+      await client.confirm()
+      if (!live.current) return
+      writing = true
+      await write()
+      if (live.current) setNotice(`${what} saved. Applies at the next start or resume.`)
+    } catch (err) {
+      if (live.current) {
+        setError(err instanceof StepUpCancelled ? 'Change cancelled. The saved setting is unchanged.' : `${what} could not be saved. ${messageOf(err)}`)
+        if (writing) { try { await reread() } catch { /* The last confirmed value stays. */ } }
+      }
+    } finally { running.current = false; if (live.current) setBusy(false) }
+  }
+  const delegation = (enabled: boolean) => change('Child sessions', async () => {
+    const saved = await setSessionTools(client, hat.id, { delegation_enabled: enabled }, { stepUp: false })
+    if (live.current) tools.set(saved)
+    if (saved.delegation_enabled !== enabled) throw new Error('The collector did not save the requested setting.')
+  }, async () => { const saved = await sessionTools(client, hat.id); if (live.current) tools.set(saved) })
+  const access = (value: PeerAccess) => change('Session access', async () => {
+    const saved = await setPeerPolicy(client, hat.id, value, { stepUp: false })
+    if (live.current) peers.set(saved)
+    if (saved.access !== value) throw new Error('The collector did not save the requested access.')
+  }, async () => { const saved = await peerPolicy(client, hat.id); if (live.current) peers.set(saved) })
+  return <>
+    <Group title="Working with other sessions" hint="For every agent in this hat. Applies the next time a session starts or resumes.">
+      {tools.error && <Row title="Child sessions could not be read" hint={<Text>{tools.error}</Text>}><Button small variant="ghost" onClick={tools.reload}>Retry session tools</Button></Row>}
+      {tools.data && <SwitchRow title="Start child sessions" hint={<>Children can use any model and mode, including modes that do not ask for permission. They cannot start their own. How many: <Link to="/settings/limits">Session limits</Link>.</>} checked={tools.data.delegation_enabled} disabled={busy || hat.purging} onChange={on => void delegation(on)} />}
+      {peers.error && <Row title="Session access could not be read" hint={<Text>{peers.error}</Text>}><Button small variant="ghost" onClick={peers.reload}>Retry session collaboration</Button></Row>}
+      {peers.data && <Row title={`Access to other sessions in ${visible(hat.name)}`} hint="Covers every host and closed sessions that are still kept. Agents see which session sent a message.">
+        <select className="ui-select" aria-label="Access to other sessions" value={peers.data.access} disabled={busy || hat.purging} onChange={e => void access(e.target.value as PeerAccess)}>
+          <option value="off">No access</option><option value="read">Read only</option><option value="read_write">Read and message</option>
+        </select>
+      </Row>}
+      {(!tools.data && !tools.error) || (!peers.data && !peers.error) ? <Row title="Loading…" /> : null}
+      {(error || notice) && <div className="ui-row"><Outcome error={error} notice={notice} /></div>}
+    </Group>
+  </>
+}
+
+function Agents({ hat, hosts }: { hat: HatItem; hosts: HostItem[] | null }) {
+  const client = useClient()
+  const agents = hatAgents(hat, hosts)
+  const summaries = useResource(async () => Object.fromEntries(await Promise.all(agents.map(async agent => {
+    try { return [agent, Object.entries(flatConfig((await sessionDefaults(client, hat.id, agent)).config))] as const }
+    catch (err) { return [agent, err instanceof ApiFailure && err.status === 404 ? [] : null] as const }
+  }))), [client, hat.id, agents.join(',')])
+  const words = (agent: string) => {
+    const entries = summaries.data?.[agent]
+    const source = hat.mcp_source_overrides?.[agent]?.policy ? [sourcePolicyLabel(sourcePolicyFor(hat, agent).policy)] : []
+    if (entries === undefined) return 'Reading…'
+    if (entries === null) return 'Its saved values could not be read.'
+    const set = [...entries.map(([key, value]) => `${key === 'protocol' ? 'ACP' : key === 'mode' ? 'Permission mode' : key === 'model' ? 'Model' : key}: ${valueLabel(null, key, value)}`), ...source]
+    return set.length ? `Set here: ${set.join(', ')}` : 'Same as all hats'
+  }
+  return <Group title="Agents in this hat" hint="Model, permission mode and MCP servers.">
+    {agents.map(agent => <Row key={agent} title={<Text>{agentLabel(agent)}</Text>} hint={<Text>{words(agent)}</Text>}>
+      <Link to={`/settings/defaults?hat=${encodeURIComponent(hat.id)}&agent=${encodeURIComponent(agent)}`} className="btn btn-secondary btn-sm" aria-label={`Open ${visible(agentLabel(agent))}`}>Open</Link>
+    </Row>)}
+  </Group>
+}
+
+function Notifications({ hat }: { hat: HatItem }) {
+  const client = useClient()
+  const policy = useResource(async () => (await listPolicies(client)).find(p => p.hat_id === hat.id) ?? null, [client, hat.id])
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
+  const save = async (next: PushPolicyItem) => {
+    setBusy(true); setError(null)
+    const { muted, details, generic_title, agent_notifications } = next
+    try { policy.set(await savePolicy(client, hat.id, { muted, details, generic_title, agent_notifications })) }
+    catch (err) { if (err instanceof ApiFailure && err.status === 404) policy.reload(); else setError(messageOf(err)) }
+    finally { setBusy(false) }
+  }
+  const p = policy.data
+  const off = busy || hat.purging
+  return <Group title="Notifications" hint="For every device you turned notifications on for." label={`Notifications for ${visible(hat.name)}`}>
+    {policy.error && <Row title="Notification settings could not be read" hint={<Text>{policy.error}</Text>}><Button small variant="ghost" onClick={policy.reload}>Retry privacy</Button></Row>}
+    {!p && !policy.error && <Row title="Loading notification settings…" />}
+    {p && <>
+      <SwitchRow title="Send notifications" hint={`When a session in ${visible(hat.name)} needs your answer.`} checked={!p.muted} disabled={off} onChange={on => void save({ ...p, muted: !on })} />
+      <SwitchRow title="Show the project name" hint="Off: the title only says that Hennery needs you." checked={!p.generic_title} disabled={off || p.muted} onChange={on => void save({ ...p, generic_title: !on })} />
+      <SwitchRow title="Show the question" hint="Agent text can contain secrets and appears on the lock screen." checked={p.details} disabled={off || p.muted} onChange={on => void save({ ...p, details: on })} />
+      <SwitchRow title="Let agents send their own notifications" hint="For example when a long task is done." checked={p.agent_notifications} disabled={off || p.muted} onChange={on => void save({ ...p, agent_notifications: on })} />
+      <div className="sp-preview" aria-label="Preview"><span className="sp-preview-mark" aria-hidden="true">H</span><p>Preview<strong>{p.muted ? 'No notification' : p.generic_title ? 'Hennery needs your answer' : 'Example project needs your answer'}</strong>{!p.muted && p.details && 'Example question text'}</p></div>
+    </>}
+    {error && <div className="ui-row"><Outcome error={error} /></div>}
+  </Group>
+}
