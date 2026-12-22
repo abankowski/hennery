@@ -117,6 +117,22 @@ describe('the hats in Settings', () => {
     expect(sent(server, 'PUT', '/api/push/policies/hat-b')[0].body).toEqual({ muted: false, details: true, generic_title: false, agent_notifications: false })
     expect(await within(group).findByText('Example question text')).toBeVisible()
   })
+  it('lets what notifications show be set while they are off', async () => {
+    const server = open('/settings/hats/hat-b', {
+      'GET /api/push/policies': json(200, [{ hat_id: 'hat-b', muted: true, details: false, generic_title: false, agent_notifications: false }]),
+      'PUT /api/push/policies/hat-b': json(200, { hat_id: 'hat-b', muted: true, details: true, generic_title: false, agent_notifications: false }),
+    }, ['web_push'])
+    const group = await screen.findByRole('region', { name: 'Notifications for Work' })
+    expect(await within(group).findByRole('switch', { name: 'Send notifications' })).not.toBeChecked()
+    expect(within(group).getByText('No notification')).toBeVisible()
+    const question = within(group).getByRole('switch', { name: 'Show the question' })
+    expect(question).toBeEnabled()
+    await userEvent.click(question)
+    await waitFor(() => expect(sent(server, 'PUT', '/api/push/policies/hat-b')).toHaveLength(1))
+    expect(sent(server, 'PUT', '/api/push/policies/hat-b')[0].body).toEqual({ muted: true, details: true, generic_title: false, agent_notifications: false })
+    await waitFor(() => expect(within(group).getByRole('switch', { name: 'Show the question' })).toBeChecked())
+    expect(within(group).getByText('No notification')).toBeVisible()
+  })
   it('creates a hat from the menu with no step-up, and opens it', async () => {
     const created = hat({ id: 'hat-c', name: 'Club', colour: '#0f7b1f' })
     let made = false

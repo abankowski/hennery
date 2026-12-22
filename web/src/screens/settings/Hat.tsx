@@ -128,14 +128,14 @@ function Notifications({ hat }: { hat: HatItem }) {
   }
   const p = policy.data
   const off = busy || hat.purging
-  return <Group title="Notifications" hint="For every device you turned notifications on for." label={`Notifications for ${visible(hat.name)}`}>
+  return <Group title="Notifications" hint="For every device you turned notifications on for. What they show can be set before they are on." label={`Notifications for ${visible(hat.name)}`}>
     {policy.error && <Row title="Notification settings could not be read" hint={<Text>{policy.error}</Text>}><Button small variant="ghost" onClick={policy.reload}>Retry privacy</Button></Row>}
     {!p && !policy.error && <Row title="Loading notification settings…" />}
     {p && <>
       <SwitchRow title="Send notifications" hint={`When a session in ${visible(hat.name)} needs your answer.`} checked={!p.muted} disabled={off} onChange={on => void save({ ...p, muted: !on })} />
-      <SwitchRow title="Show the project name" hint="Off: the title only says that Hennery needs you." checked={!p.generic_title} disabled={off || p.muted} onChange={on => void save({ ...p, generic_title: !on })} />
-      <SwitchRow title="Show the question" hint="Agent text can contain secrets and appears on the lock screen." checked={p.details} disabled={off || p.muted} onChange={on => void save({ ...p, details: on })} />
-      <SwitchRow title="Let agents send their own notifications" hint="For example when a long task is done." checked={p.agent_notifications} disabled={off || p.muted} onChange={on => void save({ ...p, agent_notifications: on })} />
+      <SwitchRow title="Show the project name" hint="Off: the title only says that Hennery needs you." checked={!p.generic_title} disabled={off} onChange={on => void save({ ...p, generic_title: !on })} />
+      <SwitchRow title="Show the question" hint="Agent text can contain secrets and appears on the lock screen." checked={p.details} disabled={off} onChange={on => void save({ ...p, details: on })} />
+      <SwitchRow title="Let agents send their own notifications" hint="For example when a long task is done." checked={p.agent_notifications} disabled={off} onChange={on => void save({ ...p, agent_notifications: on })} />
       <div className="sp-preview" aria-label="Preview"><span className="sp-preview-mark" aria-hidden="true">H</span><p><span className="sp-preview-kicker">Preview</span><strong>{p.muted ? 'No notification' : p.generic_title ? 'Hennery needs your answer' : 'Example project needs your answer'}</strong>{!p.muted && p.details && <span>Example question text</span>}</p></div>
     </>}
     {error && <div className="ui-row"><Outcome error={error} /></div>}
