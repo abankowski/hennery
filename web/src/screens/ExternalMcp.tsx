@@ -14,7 +14,7 @@ import '../styles/connections.css'
 interface GrantScope { hat_ids: string[]; all_hats: boolean; roots: { host_id: string; root: string }[]; all_hosts: boolean }
 interface Grant {
   client_id: string; label: string; hat_id: string | null; scope?: GrantScope; roots: { host_id: string; root: string }[]
-  read_metadata: boolean; existing_sessions: boolean; expires_at: number; revoked: boolean
+  read_metadata: boolean; existing_sessions: boolean; expires_at: number; never_expires?: boolean; revoked: boolean
   read_transcript?: boolean; read_events?: boolean; control_sessions?: boolean; session_capacity?: number
 }
 
@@ -27,8 +27,9 @@ export function grantCan(g: Grant): string {
   return `${list} ${what}${cap}.${g.read_events ? ' Gets session events.' : ''}`
 }
 
-/** When a grant ends: "In 3 days" soon, else the date. */
-export function grantEnds(g: Pick<Grant, 'expires_at'>, now = Date.now()): string {
+/** When a grant ends: "Never, until revoked" for one with no end date, "In 3 days" soon, else the date. */
+export function grantEnds(g: Pick<Grant, 'expires_at' | 'never_expires'>, now = Date.now()): string {
+  if (g.never_expires) return 'Never, until revoked'
   const at = g.expires_at * 1000
   const days = Math.ceil((at - now) / 86_400_000)
   if (days <= 0) return 'Ended'
@@ -134,6 +135,7 @@ export default function ExternalMcp() {
         </div>
         <div className="ar-end">
           {g.revoked ? <span className="ui-status ui-status-idle">Revoked</span> : <>
+            {g.never_expires && <span className="ui-status ui-status-warn">No end date</span>}
             {g.control_sessions && <span className="ui-status ui-status-warn">High impact</span>}
             <button type="button" className="btn btn-danger btn-sm" disabled={busy} aria-label={`Revoke access to ${visible(g.label)}`} onClick={() => void revoke(g.client_id)}>Revoke</button>
           </>}

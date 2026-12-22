@@ -34,7 +34,7 @@ async function fill() {
   await userEvent.click(screen.getByRole('checkbox', { name: 'Agent host' }))
   await userEvent.type(screen.getByLabelText('Folder'), '/project')
 }
-it('shows real callback identity and never grants existing sessions, conversations or control by default', async () => {
+it('shows real callback identity and never grants existing sessions, conversations, control or an endless access by default', async () => {
   const s = stubServer({ [load]: json(200, pending()) })
   render(<App fetchImpl={s.fetch} />)
   expect(await screen.findByRole('heading', { name: TITLE })).toBeVisible()
@@ -46,6 +46,7 @@ it('shows real callback identity and never grants existing sessions, conversatio
   expect(screen.getByLabelText('Get session updates while you are away')).not.toBeChecked()
   expect(screen.getByLabelText('Start and control sessions')).not.toBeChecked()
   expect(group('Access ends after').getByRole('button', { name: '7 days' })).toHaveAttribute('aria-pressed', 'true')
+  expect(group('Access ends after').getByRole('button', { name: 'Never, risky' })).toHaveAttribute('aria-pressed', 'false')
   expect(group('Hats').getByRole('button', { name: 'Choose' })).toHaveAttribute('aria-pressed', 'true')
   expect(group('Hosts').getByRole('button', { name: 'Choose' })).toHaveAttribute('aria-pressed', 'true')
   expect(allow()).toBeDisabled()
@@ -111,6 +112,7 @@ it('denies without requiring a host, root or hat and never sends an allow', asyn
   expect(s.sent.filter(r => r.method === 'POST')).toHaveLength(1)
   expect(s.sent.at(-1)?.body).toMatchObject({ request_id: 'request', allow: false, existing_sessions: false, expires_in_days: 7 })
   expect(s.sent.at(-1)?.body).not.toHaveProperty('scope')
+  expect(s.sent.at(-1)?.body).not.toHaveProperty('never_expires')
 })
 it('preserves request through login and returns only to the local consent route', async () => {
   const s = stubServer({ [load]: json(401, { code: 'unauthenticated', message: 'Sign in' }) })
@@ -286,6 +288,29 @@ it('disables Events consent when the app did not request its scope', async () =>
   const events = await screen.findByLabelText('Get session updates while you are away')
   expect(events).not.toBeChecked(); expect(events).toBeDisabled()
 })
+it('an access with no end date is an explicit choice, warned about, sent as such, and not part of a refusal', async () => {
+  const s = stubServer({ [load]: json(200, pending()), [consent]: json(400, { code: 'expired', message: 'Expired' }) })
+  render(<App fetchImpl={s.fetch} />)
+  await fill()
+  expect(screen.queryByText(/Access never ends on its own/)).toBeNull()
+  await userEvent.click(group('Access ends after').getByRole('button', { name: 'Never, risky' }))
+  expect(screen.getByText('Access never ends on its own. It lasts until you revoke it in Settings.')).toBeVisible()
+  expect(summary()).toHaveTextContent('in /project, with no end date.')
+  await userEvent.click(allow())
+  await screen.findByRole('alert')
+  expect(s.sent.at(-1)?.body).toMatchObject({ allow: true, expires_in_days: 0, never_expires: true })
+  await userEvent.click(group('Access ends after').getByRole('button', { name: '30 days' }))
+  expect(screen.queryByText(/Access never ends on its own/)).toBeNull()
+  await userEvent.click(allow())
+  await screen.findByRole('alert')
+  expect(s.sent.at(-1)?.body).toMatchObject({ allow: true, expires_in_days: 30 })
+  expect(s.sent.at(-1)?.body).not.toHaveProperty('never_expires')
+  await userEvent.click(group('Access ends after').getByRole('button', { name: 'Never, risky' }))
+  await userEvent.click(screen.getByRole('button', { name: 'Deny' }))
+  await screen.findByRole('alert')
+  expect(s.sent.at(-1)?.body).toMatchObject({ allow: false, expires_in_days: 7 })
+  expect(s.sent.at(-1)?.body).not.toHaveProperty('never_expires')
+})
 it('warns when the app is reached over plain HTTP', async () => {
   const p = pending(); p.request.redirect_uri = 'http://127.0.0.1:4455/callback'
   const s = stubServer({ [load]: json(200, p) })
@@ -293,6 +318,21 @@ it('warns when the app is reached over plain HTTP', async () => {
   expect(await screen.findByText(/reached over plain HTTP/)).toBeVisible()
   expect(screen.getByText('127.0.0.1:4455', { exact: true })).toBeVisible()
 })
+it('management says a grant with no end date never ends', async () => {
+  history.replaceState(null, '', '/settings/apps')
+  const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, [
+    { client_id: 'open', label: 'Open app', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: 9223372036854775807, never_expires: true, revoked: false },
+    { client_id: 'dated', label: 'Dated app', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: Math.floor(Date.now() / 1000) + 86400 * 3, never_expires: false, revoked: false },
+  ]) })
+  render(<App fetchImpl={s.fetch} />)
+  const open = await screen.findByRole('listitem', { name: 'Open app' })
+  expect(within(open).getByText('Never, until revoked', { exact: true })).toBeVisible()
+  expect(within(open).getByText('No end date', { exact: true })).toBeVisible()
+  const dated = screen.getByRole('listitem', { name: 'Dated app' })
+  expect(within(dated).getByText('In 3 days', { exact: true })).toBeVisible()
+  expect(within(dated).queryByText('No end date')).toBeNull()
+})
+
 it('shows the configured public MCP endpoint instead of the browser origin', async () => {
   history.replaceState(null, '', '/settings/apps')
   const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, []), 'GET /api/settings': json(200, { public_url: 'https://remote.example' }) })

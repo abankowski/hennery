@@ -1,8 +1,9 @@
 // App access (OAuth consent; redesign 2026-12 §10, boards Main, ConsentDark,
 // ConsentPhone): what the app asked for, what you allow, where, and for how
 // long. Nothing is granted by default beyond seeing which hats and hosts the
-// app may use: conversations, updates, control and existing sessions are
-// each a choice of yours, and only within the scopes the app requested.
+// app may use: conversations, updates, control, existing sessions and an
+// access that never ends are each a choice of yours, and only within the
+// scopes the app requested.
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { useClient } from '../app-client'
 import { messageOf } from '../api/errors'
@@ -23,6 +24,8 @@ const CAPACITIES = [32, 64, 128]
 const DEFAULT_CAPACITY = 32
 const DAYS = [1, 7, 30, 90]
 const DEFAULT_DAYS = 7
+/** "Never": a grant with no end date, only by this explicit choice. */
+const NEVER = 0
 const MODES: readonly { value: Selection; label: string }[] = [{ value: 'selected', label: 'Choose' }, { value: 'current', label: 'All current' }, { value: 'future', label: 'All, including new' }]
 
 function callbackHost(uri: string): string { try { return new URL(uri).host } catch { return 'an invalid address' } }
@@ -98,7 +101,9 @@ export default function Consent() {
           all_hosts: hostMode === 'future',
         } } : {}),
         read_metadata: metadata, existing_sessions: existing && metadata,
-        expires_in_days: days,
+        // A refusal carries the default: the end date is only part of a grant.
+        expires_in_days: allow ? days : DEFAULT_DAYS,
+        ...(allow && days === NEVER ? { never_expires: true } : {}),
         ...(transcript && metadata ? { read_transcript: true } : {}),
         ...(events && metadata && allow ? { read_events: true } : {}),
         ...(control && metadata ? { control_sessions: true, session_capacity: capacityValue } : {}),
@@ -128,7 +133,7 @@ export default function Consent() {
   const hostText = hostMode === 'selected' ? joinNames(chosen(shown?.hosts ?? [], hosts)) || 'no host yet' : hostMode === 'current' ? 'all current hosts' : 'every host, also new ones'
   const folderText = hostMode === 'future' ? '' : root === '/' ? ', in every folder' : root.startsWith('/') ? `, in ${root}` : ', in no folder yet'
   const what = metadata ? `${name} can ${joinNames(verbs)} ${existing ? 'all sessions' : 'sessions it starts'}` : `${name} can only see which hats and hosts it may use`
-  const summary = `${what}, in ${hatText}, on ${hostText}${folderText}${events && metadata ? ', and gets session updates' : ''}, for ${dayLabel(days)}.`
+  const summary = `${what}, in ${hatText}, on ${hostText}${folderText}${events && metadata ? ', and gets session updates' : ''}, ${days === NEVER ? 'with no end date' : `for ${dayLabel(days)}`}.`
   const formId = `${ids}-form`
 
   return <main className="consent" aria-label="App access"><div className="cs-grid">
@@ -204,6 +209,7 @@ export default function Consent() {
               <div className="ui-row-text"><span className="ui-row-title">Access ends after</span><span className="ui-row-desc">You can revoke it earlier in Settings.</span></div>
               <div className="ui-seg" role="group" aria-label="Access ends after">
                 {DAYS.map(d => <button key={d} type="button" aria-pressed={days === d} disabled={busy} onClick={() => setDays(d)}>{dayLabel(d)}</button>)}
+                <button type="button" className="cs-never" aria-pressed={days === NEVER} aria-label="Never, risky" disabled={busy} onClick={() => setDays(NEVER)}><Icon name="exclamation-triangle" size={14} />Never</button>
               </div>
             </div>
           </div>
@@ -213,6 +219,7 @@ export default function Consent() {
         <div className="ui-group cs-sum">
           <div><h2>What you are allowing</h2><p aria-live="polite">{summary}</p></div>
           {control && metadata && <Warn><bdi>{name}</bdi> can choose a permission mode in which the agent does not ask before acting. Control also covers answering forms, sending images, editing queued prompts, and renaming, pinning or cloning sessions. Permission requests the agent raises still need your approval in Hennery.</Warn>}
+          {days === NEVER && <Warn>Access never ends on its own. It lasts until you revoke it in Settings.</Warn>}
           <div className="cs-buttons">
             <button type="button" className="btn btn-secondary" disabled={busy} onClick={() => void decide(false)}>Deny</button>
             <button type="submit" form={formId} className="btn btn-primary" disabled={busy || blocked !== null}>Allow access</button>

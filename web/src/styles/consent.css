@@ -40,6 +40,8 @@
 .cs-mono { font-family:var(--font-mono, ui-monospace, monospace); }
 .cs-when { flex-wrap:wrap; }
 .cs-when .ui-row-text { flex:1 1 200px; }
+.cs-never { gap:4px; }
+.cs-never .ui-icon { color:var(--st-warn-fg); }
 .cs-form .ui-seg { flex-wrap:wrap; }
 @media (max-width:767px) {
   .consent { padding:24px 16px 32px; }
