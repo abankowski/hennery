@@ -643,18 +643,18 @@ describe('start', () => {
       expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ workspace: { existing: 'w1' } })
     })
     it('says that “Run it again” has an unknown outcome and when to try once more, keeping the worktree', async () => {
+      const unknown = 'the host did not answer, so the outcome is unknown: the preparation may still be running there. The worktree can be tried again in about 3 minutes'
       const server = mount({
         ...WORKTREE,
         'POST /api/sessions': json(409, { code: 'workspace_prep_failed', message: 'npm ci failed', workspace: failure }),
-        'POST /api/workspaces/w1/prepare': json(409, { code: 'workspace_failed', message: 'the host did not answer, so the outcome is unknown: the preparation may still be running there. The worktree can be tried again in about 3 minutes' }),
+        'POST /api/workspaces/w1/prepare': json(409, { code: 'workspace_failed', message: unknown }),
       })
       const user = await fill('/srv/work/cat', 'Fix the tests')
       await waitFor(() => expect(startButton()).toBeEnabled())
       await user.click(startButton())
       expect(await screen.findByRole('alert')).toHaveTextContent('npm ci failed')
       await user.click(screen.getByRole('button', { name: 'Run it again' }))
-      await waitFor(() => expect(screen.getByText(/outcome is unknown/)).toBeVisible())
-      expect(screen.getByText(/tried again in about 3 minutes/)).toBeVisible()
+      await waitFor(() => expect(screen.getByText(unknown, { exact: true })).toBeVisible())
       // The worktree is still kept, with its ways on; nothing started.
       expect(screen.getByRole('button', { name: 'Run it again' })).toBeEnabled()
       expect(screen.getByRole('button', { name: 'Remove the worktree' })).toBeEnabled()
