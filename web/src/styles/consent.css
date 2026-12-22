@@ -1,0 +1,51 @@
+/* App access (redesign 2026-12 §10): two columns, the request and the
+   decision on the left, the choices on the right; one column on a phone,
+   with the decision last. */
+.consent { box-sizing:border-box; min-height:100dvh; padding:40px 24px; background:var(--hn-bg); color:var(--hn-fg-1); font-family:var(--font-body); }
+.cs-grid { max-width:1000px; margin:0 auto; display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); grid-template-rows:auto auto 1fr; grid-template-areas:"head form" "decide form" ". form"; gap:20px 32px; align-items:start; }
+.cs-head { grid-area:head; display:flex; flex-direction:column; gap:20px; min-width:0; }
+.cs-head > img { border-radius:8px; }
+.cs-title { display:flex; flex-direction:column; gap:8px; }
+.cs-title h1 { margin:0; font:500 24px/30px var(--font-display); letter-spacing:-.01em; overflow-wrap:anywhere; }
+.cs-title p { margin:0; font:400 14px/21px var(--font-body); color:var(--hn-fg-2); overflow-wrap:anywhere; }
+.cs-title strong { font-weight:500; color:var(--hn-fg-1); }
+.cs-head [role="status"] { margin:0; font:400 14px/21px var(--font-body); color:var(--hn-fg-2); }
+.cs-form { grid-area:form; display:flex; flex-direction:column; gap:28px; min-width:0; }
+.cs-decide { grid-area:decide; display:flex; flex-direction:column; gap:20px; min-width:0; }
+.cs-sum { padding:16px; display:flex; flex-direction:column; gap:14px; }
+.cs-sum h2 { margin:0 0 4px; font:600 15px/20px var(--font-display); }
+.cs-sum p { margin:0; font:400 14px/21px var(--font-body); overflow-wrap:anywhere; }
+.cs-sum .ui-callout { font:400 13px/19px var(--font-body); }
+.cs-sum > .ui-hint { margin:-6px 0 0; }
+.cs-buttons { display:grid; grid-template-columns:repeat(2, minmax(0,1fr)); gap:8px; }
+.cs-buttons .btn { min-height:38px; }
+.cs-decide details summary { cursor:pointer; font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }
+.cs-decide .facts { display:grid; grid-template-columns:minmax(0,1fr); gap:2px; margin:12px 0 0; }
+.cs-decide .facts dt { font:500 12px/16px var(--font-display); color:var(--hn-fg-3); }
+.cs-decide .facts dd { margin:0 0 8px; font:400 12px/16px var(--font-mono, ui-monospace, monospace); color:var(--hn-fg-2); overflow-wrap:anywhere; }
+.cs-links { margin:0; font:400 13px/18px var(--font-body); color:var(--hn-fg-3); }
+.cs-links a { color:var(--hn-accent-fg); }
+.cs-form .ui-row { overflow-wrap:anywhere; }
+.cs-form .ui-row.cs-where { align-items:flex-start; flex-wrap:wrap; }
+.cs-where-l { flex:1 1 100px; padding-top:4px; }
+.cs-where-r { flex:4 1 320px; display:flex; flex-direction:column; gap:12px; align-items:flex-start; min-width:0; }
+.cs-folder { gap:6px; }
+.cs-folder .text-input { width:100%; box-sizing:border-box; }
+.cs-picks { display:flex; flex-wrap:wrap; gap:10px 20px; }
+.cs-pick { display:flex; align-items:center; gap:8px; min-height:24px; cursor:pointer; font:500 13px/18px var(--font-display); color:var(--hn-fg-1); }
+.cs-cap { flex-wrap:wrap; gap:10px 16px; }
+.cs-cap .ui-row-text { flex:1 1 140px; }
+.cs-cap-pick { flex:0 1 auto; display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.cs-num { width:110px; box-sizing:border-box; }
+.cs-mono { font-family:var(--font-mono, ui-monospace, monospace); }
+.cs-when { flex-wrap:wrap; }
+.cs-when .ui-row-text { flex:1 1 200px; }
+.cs-form .ui-seg { flex-wrap:wrap; }
+@media (max-width:767px) {
+  .consent { padding:24px 16px 32px; }
+  .cs-grid { grid-template-columns:minmax(0,1fr); grid-template-rows:auto; grid-template-areas:"head" "form" "decide"; gap:28px; }
+  .cs-where-r, .cs-cap-pick { width:100%; }
+  .cs-form .ui-seg { width:100%; box-sizing:border-box; }
+  .cs-num { width:100%; }
+  .cs-pick, .cs-buttons .btn { min-height:44px; }
+}

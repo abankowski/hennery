@@ -58,6 +58,11 @@
 .ui-appearance legend { color:var(--hn-fg-3); }
 /* Hidden live regions must not extend the document beyond a scroll panel. */
 .ui-theme-announcement { position:absolute; top:0; left:0; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+/* A checkbox drawn by the design system (OptionRow, consent rows, Work steps). */
+.ui-box { appearance:none; box-sizing:border-box; width:18px; height:18px; margin:0; border:1px solid var(--hn-boundary); border-radius:4px; background:var(--hn-surface); flex:none; position:relative; cursor:pointer; }
+.ui-box:checked { background:var(--hn-accent); border-color:var(--hn-accent); }
+.ui-box:checked::after { content:''; position:absolute; left:5px; top:1px; width:4px; height:9px; border:solid var(--hn-on-accent); border-width:0 2px 2px 0; transform:rotate(45deg); }
+.ui-box:disabled { background:var(--hn-sunken); border-color:var(--hn-control-strong); cursor:not-allowed; }
 /* Settings groups (design system: SettingRow, OptionRow): a group is a raised sheet, rows inside share hairlines. */
 .ui-group { border-radius:14px; background:var(--hn-surface); box-shadow:var(--shadow-card); overflow:hidden; }
 .ui-group-head { display:flex; flex-direction:column; gap:2px; margin:0 0 10px; }
