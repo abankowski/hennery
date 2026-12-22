@@ -119,7 +119,7 @@ describe('the shell', () => {
       'POST /api/auth/passkeys/login/start': json(409, { code: 'no_passkeys', message: 'm' }),
     })
     render(<App fetchImpl={server.fetch} />)
-    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Sign in to Hennery' })).toBeInTheDocument()
     expect(location.pathname + location.search).toBe('/login?next=%2Fhosts%3Fx%3D1')
   })
 
