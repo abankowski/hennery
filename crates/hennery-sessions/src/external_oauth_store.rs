@@ -172,8 +172,6 @@ pub(crate) struct Consent {
 fn days() -> u32 {
     7
 }
-/// How long a used refresh token stays known: the longest dated grant.
-const REFRESH_HISTORY_SECS: i64 = 90 * 86400;
 #[derive(Deserialize)]
 pub(crate) struct TokenRequest {
     pub grant_type: String,
@@ -220,6 +218,11 @@ fn valid_grant(conn: &rusqlite::Connection, owner: &str, grant: &str) -> Result<
 }
 fn revoke(conn: &rusqlite::Connection, owner: &str, grant: &str) -> Result<()> {
     conn.execute("UPDATE external_clients SET revoked_at=COALESCE(revoked_at,?3),revision=revision+CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END WHERE owner_id = ?1 AND id=?2",params![owner,grant,unix_now()])?;
+    // Its used refresh tokens were remembered for its life; that is over.
+    conn.execute(
+        "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND grant_id=?2",
+        params![owner, grant],
+    )?;
     Ok(())
 }
 impl Store {
@@ -517,12 +520,12 @@ impl Store {
                 "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND expires_at<?2",
                 params![owner, now],
             )?;
-            // A used refresh token is remembered until the grant ends, so that
-            // its reuse revokes the grant. A grant with no end date would keep
-            // every token for ever: remember those for as long as the longest
-            // dated grant can last, which changes nothing for dated grants.
-            let remembered = expiry.min(now + REFRESH_HISTORY_SECS);
-            tx.execute("INSERT INTO external_oauth_refresh_history(owner_id,token_hash,grant_id,expires_at) VALUES(?1,?2,?3,?4)",params![owner,hash,grant,remembered])?;
+            // A used refresh token is remembered for the grant's whole life,
+            // so that its reuse revokes the grant: with no end date, for ever
+            // (the rows are small, and go when the grant is revoked or
+            // deleted). A shorter memory would let an old token be replayed
+            // without consequence once it lapsed, while the access went on.
+            tx.execute("INSERT INTO external_oauth_refresh_history(owner_id,token_hash,grant_id,expires_at) VALUES(?1,?2,?3,?4)",params![owner,hash,grant,expiry])?;
             (grant, scope, expiry)
         } else {
             anyhow::bail!("unsupported_grant_type")
@@ -1225,7 +1228,7 @@ mod tests {
     }
 
     #[test]
-    fn consent_with_no_end_date_is_explicit_and_bounds_what_a_refresh_remembers() {
+    fn consent_with_no_end_date_is_explicit_and_a_used_refresh_token_is_remembered_for_its_whole_life() {
         let w = World::new();
         let m = w.client();
         let a = w.authorization(&m);
@@ -1273,12 +1276,12 @@ mod tests {
             .exchange_oauth(
                 &TokenRequest {
                     grant_type: "refresh_token".into(),
-                    client_id: a.client_id,
+                    client_id: a.client_id.clone(),
                     resource: RESOURCE.into(),
                     code: None,
                     redirect_uri: None,
                     code_verifier: None,
-                    refresh_token: token.refresh_token,
+                    refresh_token: token.refresh_token.clone(),
                     scope: None,
                     client_secret: None,
                 },
@@ -1286,6 +1289,11 @@ mod tests {
             )
             .unwrap();
         assert!(rotated.refresh_token.is_some());
+        // The used refresh token is remembered for the grant's whole life:
+        // with no end date, for ever. Ninety-one days later (every dated
+        // memory would have lapsed; the time shift below does that to any
+        // such row) its reuse still revokes the grant, and the current
+        // tokens stop working.
         let remembered: i64 = w
             .store
             .conn()
@@ -1293,15 +1301,72 @@ mod tests {
                 r.get(0)
             })
             .unwrap();
-        assert!(remembered <= unix_now() + REFRESH_HISTORY_SECS);
-        assert!(remembered > unix_now());
-        w.store.revoke_external_client(&grant.client_id).unwrap();
+        assert_eq!(remembered, external_clients::NO_EXPIRY);
+        w.store
+            .conn()
+            .execute(
+                "UPDATE external_oauth_refresh_history SET expires_at=expires_at-91*86400 WHERE expires_at<?1",
+                [external_clients::NO_EXPIRY],
+            )
+            .unwrap();
+        let reused = w
+            .store
+            .exchange_oauth(
+                &TokenRequest {
+                    grant_type: "refresh_token".into(),
+                    client_id: a.client_id.clone(),
+                    resource: RESOURCE.into(),
+                    code: None,
+                    redirect_uri: None,
+                    code_verifier: None,
+                    refresh_token: token.refresh_token.clone(),
+                    scope: None,
+                    client_secret: None,
+                },
+                RESOURCE,
+            )
+            .err()
+            .expect("an old refresh token is refused");
+        assert_eq!(reused.to_string(), "invalid_grant");
         assert!(
             w.store
                 .authenticate_external_resource(&rotated.access_token, RESOURCE)
                 .unwrap()
-                .is_none()
+                .is_none(),
+            "reuse of an old refresh token revokes the grant"
         );
+        assert_eq!(
+            w.store
+                .exchange_oauth(
+                    &TokenRequest {
+                        grant_type: "refresh_token".into(),
+                        client_id: a.client_id.clone(),
+                        resource: RESOURCE.into(),
+                        code: None,
+                        redirect_uri: None,
+                        code_verifier: None,
+                        refresh_token: rotated.refresh_token.clone(),
+                        scope: None,
+                        client_secret: None,
+                    },
+                    RESOURCE,
+                )
+                .err()
+                .expect("the current refresh token is refused")
+                .to_string(),
+            "invalid_grant"
+        );
+        // The revoked grant keeps no history: the rows go with it.
+        let left: i64 = w
+            .store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM external_oauth_refresh_history WHERE grant_id=?1",
+                [&grant.client_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
     }
     #[test]
     fn current_hat_root_checks_apply_at_consent_and_existing_access_requires_opt_in() {

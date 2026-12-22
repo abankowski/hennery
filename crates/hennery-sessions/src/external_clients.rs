@@ -269,7 +269,16 @@ impl Store {
             .collect()
     }
     pub fn revoke_external_client(&self, id: &str) -> Result<bool> {
-        Ok(self.conn().execute("UPDATE external_clients SET revoked_at=COALESCE(revoked_at,?3),revision=revision+CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END WHERE owner_id = ?1 AND id = ?2",params![self.owner_id(),id,unix_now()])?>0)
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let revoked = tx.execute("UPDATE external_clients SET revoked_at=COALESCE(revoked_at,?3),revision=revision+CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END WHERE owner_id = ?1 AND id = ?2",params![self.owner_id(),id,unix_now()])?;
+        // Its used refresh tokens were remembered for its life; that is over.
+        tx.execute(
+            "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND grant_id = ?2",
+            params![self.owner_id(), id],
+        )?;
+        tx.commit()?;
+        Ok(revoked > 0)
     }
     pub fn authenticate_external(&self, token: &str) -> Result<Option<ExternalIdentity>> {
         if !valid_token(token) {
