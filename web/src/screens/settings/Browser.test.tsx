@@ -6,13 +6,14 @@ import { Client } from '../../api/client'
 import { ClientContext } from '../../app-client'
 import { json, stubServer, type Answer } from '../../test-server'
 
-const mocked = vi.hoisted(() => ({ permission: vi.fn(), enable: vi.fn(), disable: vi.fn(), reg: {} }))
+const OFF = { subscription: null, record: { generation: 0, enabled: false }, matches: true }
+const mocked = vi.hoisted(() => ({ permission: vi.fn(), enable: vi.fn(), disable: vi.fn(), reconcile: vi.fn(), reg: {} }))
 vi.mock('../../pwa/lifecycle', () => ({ usePwa: () => ({ registration: mocked.reg, error: null }), registerWorker: vi.fn() }))
 vi.mock('../../pwa/device', async (original) => {
   const actual = await original<typeof import('../../pwa/device')>()
   return { ...actual, BrowserPush: class {
     enable = mocked.enable; disable = mocked.disable
-    reconcile = async () => ({ subscription: null, record: { generation: 0, enabled: false }, matches: true })
+    reconcile = mocked.reconcile
   } }
 })
 vi.mock('../../pwa/journal', () => ({ pushJournal: () => ({ read: async () => ({ generation: 0, enabled: false }) }) }))
@@ -22,7 +23,7 @@ beforeEach(() => {
   vi.stubGlobal('isSecureContext', true)
   Object.defineProperty(navigator, 'serviceWorker', { configurable: true, value: {} })
   Object.defineProperty(navigator, 'locks', { configurable: true, value: { request: vi.fn() } })
-  mocked.enable.mockReset(); mocked.disable.mockReset()
+  mocked.enable.mockReset(); mocked.disable.mockReset(); mocked.reconcile.mockReset().mockResolvedValue(OFF)
   localStorage.clear(); document.documentElement.removeAttribute('data-theme')
 })
 afterEach(() => vi.unstubAllGlobals())
@@ -63,6 +64,24 @@ describe('the This browser page', () => {
     await waitFor(() => expect(mocked.enable).toHaveBeenCalledTimes(1))
     expect(confirm).toHaveBeenCalledTimes(1)
     expect(mocked.permission.mock.invocationCallOrder[0]).toBeLessThan(confirm.mock.invocationCallOrder[0])
+  })
+  it('finishes turning off after a partial failure instead of turning notifications on again', async () => {
+    vi.stubGlobal('Notification', { permission: 'granted', requestPermission: mocked.permission })
+    mocked.reconcile.mockResolvedValue({ subscription: { endpoint: 'https://push.example/e1' }, record: { generation: 2, enabled: true, id: 'd1' }, matches: true })
+    mocked.disable.mockResolvedValueOnce({ server: true, browser: false }).mockResolvedValueOnce({ server: true, browser: true })
+    page(true, { 'GET /api/push/subscriptions': json(200, [{ id: 'd1', label: 'Here', user_agent: 'UA', created_at: '2026-12-01T00:00:00Z', signed_out: false }]) })
+    const toggle = await screen.findByRole('switch', { name: 'Notifications in this browser' })
+    await waitFor(() => expect(toggle).toBeChecked())
+    await userEvent.click(toggle)
+    expect(await screen.findByRole('status')).toHaveTextContent('browser cleanup is unconfirmed. Finish turning them off.')
+    expect(mocked.disable).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('switch', { name: 'Notifications in this browser' })).not.toBeChecked()
+    await userEvent.click(screen.getByRole('button', { name: 'Finish turning off' }))
+    await waitFor(() => expect(mocked.disable).toHaveBeenCalledTimes(2))
+    expect(mocked.disable).toHaveBeenLastCalledWith(true)
+    expect(mocked.enable).not.toHaveBeenCalled()
+    expect(await screen.findByRole('status')).toHaveTextContent('Notifications are off in this browser.')
+    expect(screen.queryByRole('button', { name: 'Finish turning off' })).toBeNull()
   })
   it('says when permission was refused, without registering', async () => {
     mocked.permission.mockResolvedValue('denied')

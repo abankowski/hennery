@@ -86,9 +86,18 @@ function Notifications() {
       await device!.enable(); await refresh()
     })
   }
-  const turnOff = () => void run(async () => {
-    const result = await device!.disable()
-    if (!result.server || !result.browser) setNotice(!result.server && !result.browser ? 'Removal on the collector and in the browser is unconfirmed. Turn them off again.' : !result.server ? 'The browser unsubscribed; removal on the collector is unconfirmed. Turn them off again.' : 'The collector removed the registration; browser cleanup is unconfirmed. Turn them off again.')
+  // Turning off that did not finish everywhere: what is still to remove,
+  // so the next try finishes it instead of turning notifications on again.
+  const [offLeft, setOffLeft] = useState<{ server: boolean; browser: boolean } | null>(null)
+  const turnOff = (serverDone = false) => void run(async () => {
+    const result = await device!.disable(serverDone)
+    if (!result.server || !result.browser) {
+      setOffLeft(result)
+      setNotice(!result.server && !result.browser ? 'Removal on the collector and in the browser is unconfirmed. Finish turning them off.' : !result.server ? 'The browser unsubscribed; removal on the collector is unconfirmed. Finish turning them off.' : 'The collector removed the registration; browser cleanup is unconfirmed. Finish turning them off.')
+    } else {
+      setOffLeft(null)
+      setNotice('Notifications are off in this browser.')
+    }
     await refresh()
   })
 
@@ -97,7 +106,8 @@ function Notifications() {
       {pwa.error && <Button small variant="ghost" onClick={() => void registerWorker()}>Retry worker setup</Button>}
       {renewable && <Button small disabled={busy} onClick={() => void run(async () => { await device!.renew(devices); await refresh() })}>Renew subscription</Button>}
     </> : undefined}>
-      <SwitchRow title="Notifications in this browser" hint={unverified ? 'The registration has not been verified yet.' : COPY[state]} checked={state === 'enabled'} disabled={busy || !canChange} onChange={on => on ? turnOn() : turnOff()} />
+      <SwitchRow title="Notifications in this browser" hint={offLeft ? 'Turning off did not finish everywhere.' : unverified ? 'The registration has not been verified yet.' : COPY[state]} checked={state === 'enabled' && !offLeft} disabled={busy || !canChange} onChange={on => offLeft ? turnOff(offLeft.server) : on ? turnOn() : turnOff()} />
+      {offLeft && <Row title="Finish turning notifications off" hint={offLeft.server ? 'The browser still holds its subscription.' : 'The collector still has this browser registered.'}><Button small disabled={busy} onClick={() => turnOff(offLeft.server)}>Finish turning off</Button></Row>}
       {!pwa.registration && !pwa.error && supported() && globalThis.isSecureContext === true && <Row title="Preparing the offline shell…" />}
       {pwa.error && <Row title="This browser could not prepare offline access" hint="Notifications need the app's worker." />}
     </Group>
