@@ -51,7 +51,11 @@ interface Props {
   onPreview?: (state: PreviewState) => void
 }
 /** The folder's branch, and the chosen base with its resolution. */
-export interface PreviewState { preview: WorkspacePreview | null; choice: BaseChoice; revision: string; branch?: string }
+export interface PreviewState {
+  preview: WorkspacePreview | null; choice: BaseChoice; revision: string; branch?: string
+  /** Whether the project's saved preparation has been read (or there is none to read): a start waits for it. */
+  profileRead: boolean
+}
 
 function sourceKey(source: WorkspaceSource): string {
   if (!(source.session_id || (source.host_id && source.cwd))) return ''
@@ -71,6 +75,8 @@ export default function WhereItWorks({ value, onChange, source, like, others = 0
   const [previewError, setPreviewError] = useState<string | null>(null)
   const [folder, setFolder] = useState<{ branch?: string; dirty?: boolean } | null>(null)
   const [profile, setProfile] = useState<PreparationProfile | null>(null)
+  /** The source whose saved preparation is in `value`; another source's is never kept. */
+  const [profileFor, setProfileFor] = useState<string | null>(null)
   const [editing, setEditing] = useState(false)
   const [newFile, setNewFile] = useState('')
   const [notice, setNotice] = useState<string | null>(null)
@@ -78,15 +84,25 @@ export default function WhereItWorks({ value, onChange, source, like, others = 0
   const worktree = value !== null
 
   // The saved preparation of the project, once a worktree is wanted there.
+  // Another project's files and command never carry over: they are dropped
+  // the moment the source changes, and the answer is applied even when it
+  // is empty. Until it arrives, `profileRead` holds a start back.
+  const profileRead = !worktree || !key || profileFor === key
   useEffect(() => {
     if (!worktree || !key) return
+    setProfile(null)
+    setProfileFor(null)
+    setEditing(false)
+    if (current.current && (current.current.files.length || current.current.command)) onChange({ ...current.current, files: [], command: undefined })
     let live = true
     void client.request<PreparationProfile>('GET', `/api/workspace-profile?${key}`).then(got => {
       if (!live || !Array.isArray(got.files)) return
       setProfile(got)
-      if (current.current && (got.files.length || got.command)) onChange({ ...current.current, files: got.files, command: got.command ?? undefined })
+      if (current.current) onChange({ ...current.current, files: got.files, command: got.command ?? undefined })
     }).catch(() => { if (live) setNotice('The saved preparation could not be read.') })
+      .finally(() => { if (live) setProfileFor(key) })
     return () => { live = false }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key, worktree])
 
   // The chosen base, pinned to a commit; the folder's branch and state come
@@ -118,7 +134,7 @@ export default function WhereItWorks({ value, onChange, source, like, others = 0
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [client, key, worktree, wanted, retry])
   const branchNow = folder?.branch
-  useEffect(() => { onPreview?.({ preview, choice, revision, branch: branchNow }) }, [preview, choice, revision, branchNow, onPreview])
+  useEffect(() => { onPreview?.({ preview, choice, revision, branch: branchNow, profileRead }) }, [preview, choice, revision, branchNow, profileRead, onPreview])
 
   function chooseWorktree(on: boolean) {
     if (on === worktree) return

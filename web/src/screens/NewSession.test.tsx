@@ -601,6 +601,49 @@ describe('start', () => {
     expect(posts(server.sent).some((p) => p.endsWith('/prompt'))).toBe(false)
   })
 
+  describe('a kept worktree', () => {
+    const WORKTREE = {
+      'GET /api/workspace-profile?host_id=h1&cwd=%2Fsrv%2Fwork%2Fcat': json(200, { files: [] }),
+      'POST /api/workspace-preview': json(200, { base_commit: 'a'.repeat(40), branch: 'main' }),
+    }
+    const failure = { workspace_id: 'w1', root: '/srv/work/cat/.git/hennery-workspaces/w1', branch: 'hennery/w1', cwd: '/srv/work/cat/.git/hennery-workspaces/w1', command: 'npm ci', error: 'preparation command failed with exit code 1', output: 'npm ERR!', exit_code: 1 }
+    beforeEach(() => localStorage.setItem('hennery.new-session-worktree', 'true'))
+
+    it('waits for the project’s saved preparation before a start can be requested', async () => {
+      let release!: () => void
+      const server = mount({ ...WORKTREE, 'GET /api/workspace-profile?host_id=h1&cwd=%2Fsrv%2Fwork%2Fcat': () => new Promise<Response>(resolve => { release = () => resolve(json(200, { files: ['.env'], command: 'make ready' })) }) })
+      await fill('/srv/work/cat', 'Fix the tests')
+      await waitFor(() => expect(server.sent.some(s => s.path === '/api/workspace-preview')).toBe(true))
+      await waitFor(() => expect(release).toBeDefined())
+      await new Promise(resolve => setTimeout(resolve, 50))
+      expect(startButton()).toBeDisabled()
+      await act(async () => release())
+      await waitFor(() => expect(startButton()).toBeEnabled())
+      await userEvent.click(startButton())
+      await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ workspace: { files: ['.env'], command: 'make ready' } }))
+    })
+
+    it('sends the message as it is when “Run it again” succeeds, even if it was edited meanwhile', async () => {
+      let prepared!: () => void
+      const server = mount({
+        ...WORKTREE,
+        'POST /api/sessions': [json(409, { code: 'workspace_prep_failed', message: 'npm ci failed', workspace: failure }), json(202, { session_id: 's-1' })],
+        'POST /api/workspaces/w1/prepare': () => new Promise<Response>(resolve => { prepared = () => resolve(json(200, { prepared: true, cwd: failure.cwd })) }),
+      })
+      const user = await fill('/srv/work/cat', 'Fix the tests')
+      await waitFor(() => expect(startButton()).toBeEnabled())
+      await user.click(startButton())
+      expect(await screen.findByRole('alert')).toHaveTextContent('npm ci failed')
+      await user.click(screen.getByRole('button', { name: 'Run it again' }))
+      await waitFor(() => expect(prepared).toBeDefined())
+      await user.type(screen.getByLabelText(/^First message/), ' and the lint')
+      await act(async () => prepared())
+      await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+      expect(server.sent.find(s => s.path === '/api/sessions/s-1/prompt')?.body).toEqual({ content: [{ type: 'text', text: 'Fix the tests and the lint' }] })
+      expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ workspace: { existing: 'w1' } })
+    })
+  })
+
   it('a start whose delivery is unknown, with no first prompt, says nothing of a draft', async () => {
     mount({ 'POST /api/sessions': json(503, { code: 'delivery_unknown', message: 'gone', session_id: 's-9' }) })
     const user = await fill('/srv/work/cat')

@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { act, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { hat, host, preview } from '../../test-fixtures'
 import { json } from '../../test-server'
+import { navigate } from '../../router'
 import { open, sent, stepUp } from './hats-harness'
 
 const STEP_UP = json(403, { code: 'step_up_required', message: 'm' })
@@ -159,6 +160,20 @@ describe('MCP sources and deleting', () => {
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
     expect(await screen.findByText(/Deleted Work: 3 sessions and 2 folders, 1 session closed when their host is back\./)).toBeVisible()
     await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-a'))
+  })
+  it('ignores a deletion preview that arrives after moving to another hat', async () => {
+    let answer!: () => void
+    open('/settings/hats/hat-b/edit', {
+      'GET /api/hats/hat-b/purge': () => new Promise<Response>(resolve => { answer = () => resolve(json(200, preview())) }),
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete hat' }))
+    await waitFor(() => expect(answer).toBeDefined())
+    act(() => navigate('/settings/hats/hat-a/edit'))
+    expect(await screen.findByRole('heading', { level: 1, name: 'Name, colour and folders' })).toBeVisible()
+    await waitFor(() => expect(screen.getByRole('navigation', { name: 'Where you are' })).toHaveTextContent('Personal'))
+    await act(async () => answer())
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
   it('puts the focus on the next hat\'s title once the deleted one is gone', async () => {
     let gone = false

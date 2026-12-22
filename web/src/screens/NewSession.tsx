@@ -103,7 +103,7 @@ export default function NewSession() {
   const [workspace, setWorkspace] = useState<WorkspaceOptions | null>(() => {
     try { return localStorage.getItem('hennery.new-session-worktree') === 'true' ? { base: 'HEAD', files: [] } : null } catch { return null }
   })
-  const [previewState, setPreviewState] = useState<PreviewState>({ preview: null, choice: 'HEAD', revision: 'HEAD' })
+  const [previewState, setPreviewState] = useState<PreviewState>({ preview: null, choice: 'HEAD', revision: 'HEAD', profileRead: true })
   /** A worktree whose preparation failed, kept for what comes next. */
   const [kept, setKept] = useState<WorkspacePreparationFailure | null>(null)
   const [keptBusy, setKeptBusy] = useState(false)
@@ -115,6 +115,10 @@ export default function NewSession() {
   const [resolved, setResolved] = useState<Resolved>({ state: 'idle' })
 
   const [prompt, setPrompt] = useState(draft?.prompt ?? '')
+  // The message as it is when a start sends it: a start that waited (a
+  // preparation run again) must not send what the field said when it began.
+  const promptRef = useRef(prompt)
+  promptRef.current = prompt
   const [picks, setPicks] = useState<Picks>(draft?.picks ?? {})
   const [expanded, setExpanded] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -332,12 +336,12 @@ export default function NewSession() {
   }, [hostId, cwd, prompt, agent, otherName, picks, draftOwner, sameLogin])
   function chooseAgent(next: string) { if (next !== agent) { setAgent(next); setPicks({}); setNotice('Agent changed. Session setting choices were reset.') } }
   const ready = !busy && !keptBusy && host?.connected === true && agentName !== '' && current?.exists === true && current.is_dir
-  const canStart = ready && kept === null && (workspace === null || COMMIT.test(workspace.base))
+  const canStart = ready && kept === null && (workspace === null || (COMMIT.test(workspace.base) && previewState.profileRead))
   const canRequestStart = canStart || pendingStart !== null || (!busy && kept === null && host?.connected === true && agentName !== '' && browsePath !== null)
   const form = useRef<HTMLFormElement>(null)
   function retainClosedStart(sessionId: string) {
     if (!sameLogin()) return
-    keepDraft(sessionId, prompt)
+    keepDraft(sessionId, promptRef.current)
     clearLauncherDraft(draftOwner)
   }
   function openSession(href: string) { if (sameLogin() && liveRef.current) navigate(href) }
@@ -396,7 +400,7 @@ export default function NewSession() {
       }
       if (err instanceof ApiFailure && err.code === 'delivery_unknown' && err.sessionId) {
         clearLauncherDraft(draftOwner)
-        openSession(sessionHref(err.sessionId, { kind: 'start_unknown', kept: keepDraft(err.sessionId, prompt) }))
+        openSession(sessionHref(err.sessionId, { kind: 'start_unknown', kept: keepDraft(err.sessionId, promptRef.current) }))
         return
       }
       if (!liveRef.current) return
@@ -418,7 +422,7 @@ export default function NewSession() {
       if (!liveRef.current) { retainClosedStart(sessionId); return }
       if (confirmation !== 'confirmed') {
         const code = !verifyConfig && confirmation === 'config_unconfirmed' ? 'start_unconfirmed' : confirmation
-        keepDraft(sessionId, prompt)
+        keepDraft(sessionId, promptRef.current)
         if (code === 'config_unconfirmed') {
           // A failed attachment may still have published its real catalog.
           actual ??= await client.request<SessionCatalog>('GET', `/api/sessions/${encodeURIComponent(sessionId)}/catalog`, undefined, { timeoutMs: 3000 }).catch(() => null)
@@ -456,14 +460,15 @@ export default function NewSession() {
     clearLauncherDraft(draftOwner)
     // Images are not part of the first prompt yet: the composer's image
     // rules (Task 6) take them once it is shared with this form.
-    if (prompt.trim() !== '') {
+    const text = promptRef.current
+    if (text.trim() !== '') {
       try {
         await client.request('POST', `/api/sessions/${encodeURIComponent(sessionId)}/prompt`, {
-          content: [{ type: 'text', text: prompt }],
+          content: [{ type: 'text', text }],
         })
       } catch (err) {
         if (!sameLogin()) return
-        keepDraft(sessionId, prompt)
+        keepDraft(sessionId, text)
         const code = err instanceof ApiFailure ? err.code : 'unknown'
         openSession(sessionHref(sessionId, { kind: 'prompt_failed', code }))
         return

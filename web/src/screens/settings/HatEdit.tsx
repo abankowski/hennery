@@ -5,7 +5,7 @@
 // gets, the MCP sources each agent may use, and deleting the hat after
 // seeing what goes. Every change but the tester is stepped up when the
 // server asks.
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { ApiFailure, messageOf } from '../../api/errors'
 import { pathRules, purgeHat, purgePreview, replacePathRules, resolveHat, updateHat } from '../../api/manage'
 import { useClient } from '../../app-client'
@@ -34,7 +34,7 @@ export default function HatEdit({ hat, hats, hosts, onChanged, onDeleted }: { ha
     <Folders key={`f-${hat.id}`} hat={hat} hats={hats} hosts={live} onSaved={() => setRulesVersion(n => n + 1)} />
     {live.length > 0 && <Tester key={`t-${hat.id}`} hat={hat} hats={hats} hosts={live} rules={rulesVersion} />}
     <Sources key={`s-${hat.id}`} hat={hat} hosts={hosts} onChanged={onChanged} />
-    <Delete hat={hat} hosts={hosts} onDeleted={onDeleted} />
+    <Delete key={`d-${hat.id}`} hat={hat} hosts={hosts} onDeleted={onDeleted} />
   </SettingsPage>
 }
 
@@ -185,7 +185,18 @@ function Delete({ hat, hosts, onDeleted }: { hat: HatItem; hosts: HostItem[]; on
   const client = useClient()
   const [preview, setPreview] = useState<PurgePreview | null>(null), [error, setError] = useState<string | null>(null)
   const blocked = isDefault(hat, hosts) && !hat.purging
-  const ask = async () => { setError(null); try { setPreview(await purgePreview(client, hat.id)) } catch (err) { setError(messageOf(err)) } }
+  // The preview shown is the one asked for this hat, from this mount: one
+  // that arrives after the page moved to another hat is dropped.
+  const live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  const ask = async () => {
+    setError(null)
+    const id = hat.id
+    try {
+      const got = await purgePreview(client, id)
+      if (live.current && id === hat.id) setPreview(got)
+    } catch (err) { if (live.current) setError(messageOf(err)) }
+  }
   return <>
     <Group title="Delete" label="Delete">
       <Row title={hat.purging ? 'Finish deleting this hat' : 'Delete this hat'} hint={blocked ? `${visible(hat.name)} is used for new hosts, or is a host's default hat. Choose another hat for that first.` : hat.purging ? 'A deletion began and did not finish.' : 'Its sessions, folders and settings go on every host. Files and branches stay.'}>

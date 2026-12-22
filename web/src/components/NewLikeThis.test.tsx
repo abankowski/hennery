@@ -9,7 +9,7 @@ import SessionListActions from './SessionListActions'
 import { catalogOf } from '../screens/test-session'
 import SessionView from '../screens/Session'
 import { FAST, sessionServer } from '../screens/test-session'
-import { forgetAllDrafts } from '../lib/drafts'
+import { forgetAllDrafts, loadDraft } from '../lib/drafts'
 import { readStartNotice, startNoticeText } from '../lib/start'
 import { useNewLikeThis } from '../hooks/useNewLikeThis'
 import type { SessionSummary } from '../generated/view'
@@ -109,6 +109,33 @@ describe('New like this', () => {
     await waitFor(() => expect(location.pathname).toBe('/sessions/new%2Fa'))
     expect(new URLSearchParams(location.search).get('notice')).toBe('start_unknown')
     expect(s.calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+  it('keeps the first message as the draft of a session whose delivery is unknown', async () => {
+    const s = server(() => json({ code: 'delivery_unknown', message: 'Disconnected', session_id: 'new/a' }, 503))
+    render(<SessionRow session={source} now={0} selected={false} />, { wrapper: s.wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New like this' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'In the same folder' }))
+    fireEvent.change(screen.getByLabelText('First message, optional'), { target: { value: 'Carry on from here' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    await waitFor(() => expect(location.pathname).toBe('/sessions/new%2Fa'))
+    expect(new URLSearchParams(location.search).get('notice')).toBe('start_unknown_draft')
+    expect(loadDraft('new/a')).toBe('Carry on from here')
+  })
+  it('does not navigate when the dialog was closed while the start was pending', async () => {
+    let finish!: (response: Response) => void
+    const s = server(() => new Promise(resolve => { finish = resolve }))
+    render(<SessionRow session={source} now={0} selected={false} />, { wrapper: s.wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New like this' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'In the same folder' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    await waitFor(() => expect(finish).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await act(async () => { finish(json({ session_id: 'new/a', hat_id: 'hat', config }, 202)) })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(location.pathname).toBe('/sessions')
   })
   it('keeps a clamped setting visible as a settings notice without claiming a saved prompt', async () => {
     const s = server(undefined, { ...config, model: 'a' })

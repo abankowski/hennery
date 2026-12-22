@@ -68,7 +68,11 @@ export function useNewLikeThis(id: string, sourceIsCurrent?: () => boolean) {
       const failure = preparationFailure(err)
       if (failure) { setKept(failure); return }
       if (err instanceof ApiFailure && err.sessionId) {
-        open(sessionHref(err.sessionId, err.code === 'delivery_unknown' ? { kind: 'start_unknown', kept: false } : { kind: 'settings_unconfirmed' }))
+        // The session exists and its start may have landed: the message is
+        // its draft, as the launcher keeps it.
+        const kept = prompt.trim() !== ''
+        if (kept) saveDraft(err.sessionId, prompt)
+        open(sessionHref(err.sessionId, err.code === 'delivery_unknown' ? { kind: 'start_unknown', kept } : { kind: 'settings_unconfirmed' }))
       } else {
         const words: Record<string, string> = {
           hat_mismatch: 'This project now belongs to a different hat. Review its path rules before creating a session like this one.',

@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { expect, it, vi } from 'vitest'
 import { routed, json } from '../test-stream'
-import WhereItWorks, { PrepFailed, type WorkspaceOptions } from './WhereItWorks'
+import WhereItWorks, { PrepFailed, type PreviewState, type WorkspaceOptions } from './WhereItWorks'
 
 const commit = (letter: string) => letter.repeat(40)
 
@@ -115,4 +115,33 @@ it('says what failed in the kept worktree and offers the three ways on', () => {
   fireEvent.click(screen.getByRole('button', { name: 'Start without it' }))
   fireEvent.click(screen.getByRole('button', { name: 'Remove the worktree' }))
   expect(onRetry).toHaveBeenCalledOnce(); expect(onSkip).toHaveBeenCalledOnce(); expect(onRemove).toHaveBeenCalledOnce()
+})
+
+it('drops the previous project’s preparation when the project changes, applies an empty answer, and holds start until the profile is read', async () => {
+  let release!: () => void
+  const second = new Promise<void>(resolve => { release = resolve })
+  const server = routed(async call => {
+    if (call.method === 'GET') {
+      if (call.path.includes('cwd=%2Ffirst')) return json({ files: ['AGENTS.md'], command: 'npm ci' })
+      await second
+      return json({ files: [] })
+    }
+    return json({ base_commit: commit('e'), branch: 'main' })
+  })
+  const previews: PreviewState[] = []
+  function Form({ cwd }: { cwd: string }) {
+    const [value, setValue] = useState<WorkspaceOptions | null>({ base: 'HEAD', files: [] })
+    return <><output aria-label="Preparation">{JSON.stringify({ files: value?.files, command: value?.command })}</output><WhereItWorks source={{ host_id: 'host', cwd }} value={value} onChange={setValue} onPreview={state => previews.push(state)} /></>
+  }
+  const view = render(<Form cwd="/first" />, { wrapper: server.wrapper })
+  await waitFor(() => expect(screen.getByLabelText('Preparation')).toHaveTextContent('"command":"npm ci"'))
+  await waitFor(() => expect(previews.at(-1)?.profileRead).toBe(true))
+  view.rerender(<Form cwd="/second" />)
+  // At once nothing of the first project remains, and a start waits for the answer.
+  await waitFor(() => expect(screen.getByLabelText('Preparation')).toHaveTextContent('{"files":[]}'))
+  await waitFor(() => expect(previews.at(-1)?.profileRead).toBe(false))
+  release()
+  await waitFor(() => expect(previews.at(-1)?.profileRead).toBe(true))
+  expect(screen.getByLabelText('Preparation')).toHaveTextContent('{"files":[]}')
+  expect(screen.queryByText('npm ci')).toBeNull()
 })

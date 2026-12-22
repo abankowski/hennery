@@ -40,7 +40,7 @@ export default function NewLikeThisDialog({ id, lifecycle, onClose, sourceIsCurr
   const [workspace, setWorkspace] = useState<WorkspaceOptions | null>(() => {
     try { return localStorage.getItem(WORKTREE_PREFERENCE) === 'false' ? null : { base: 'HEAD', files: [] } } catch { return { base: 'HEAD', files: [] } }
   })
-  const [previewState, setPreviewState] = useState<PreviewState>({ preview: null, choice: 'HEAD', revision: 'HEAD' })
+  const [previewState, setPreviewState] = useState<PreviewState>({ preview: null, choice: 'HEAD', revision: 'HEAD', profileRead: true })
   const [keptBusy, setKeptBusy] = useState(false)
 
   useEffect(() => {
@@ -60,7 +60,7 @@ export default function NewLikeThisDialog({ id, lifecycle, onClose, sourceIsCurr
 
   const host = hosts.find(h => h.host_id === detail?.host_id)
   const hat = hats.find(h => h.id === detail?.hat_id)
-  const ready = workspace === null || /^[0-9a-f]{40,64}$/i.test(workspace.base)
+  const ready = workspace === null || (/^[0-9a-f]{40,64}$/i.test(workspace.base) && previewState.profileRead)
   const busy = like.busy || keptBusy
   const kept = like.kept
 
