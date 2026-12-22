@@ -85,7 +85,14 @@ function QuickRequest({ hat, hatName, allHats, project, saved, phone }: { hat: s
       else policy.reload()
     }}>
       <div className="wk-quick-row">
-        <input className="text-input" aria-label="Quick request" placeholder="Describe a task or paste a link" title={policy.data ? `Agents may: ${authority}` : undefined} required value={request} onChange={(e) => setRequest(e.target.value)} />
+        <textarea className="text-input wk-quick-text" aria-label="Quick request" placeholder="Describe a task or paste a link" title={policy.data ? `Agents may: ${authority}` : undefined} required rows={1} value={request} onChange={(e) => setRequest(e.target.value)}
+          onKeyDown={(e) => {
+            // Enter sends; Shift+Enter starts another line.
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return
+            e.preventDefault()
+            const form = e.currentTarget.form
+            if (form?.requestSubmit) form.requestSubmit(); else form?.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }))
+          }} />
         {phone
           ? <button type="submit" className="btn btn-primary btn-icon" aria-label="Add to Work" disabled={action.busy || !request.trim() || !ready}><Icon name="plus" size={18} /></button>
           : <Button type="submit" disabled={action.busy || !request.trim() || !ready}>Add</Button>}
@@ -153,11 +160,18 @@ export default function WorkList({ hat, hats, writeHat, tickets, error, rules, r
   const untouched = tab === 'Active' && !text && !kind && activeFilters === 0
   const hatName = hat ? (hats.find((h) => h.id === hat)?.name ?? 'this hat') : 'any hat'
   async function markReviewed() {
-    // Limit each acknowledgement to reviewed rows and versions visible in this snapshot.
-    const batch = shown.slice(0, 200).map((t) => ({ id: t.id, version: t.version }))
-    const saved = await action.send('POST', workApi(writeHat.id) + '/tickets/reviewed', { tickets: batch }, false)
-    if (saved === undefined) return
-    setReviewMessage('Review list refreshed.')
+    // Limit each acknowledgement to reviewed rows and versions visible in
+    // this snapshot, and send each hat's rows to that hat.
+    const byHat = new Map<string, { id: string; version: number }[]>()
+    for (const t of shown.slice(0, 200)) byHat.set(t.hat_id, [...(byHat.get(t.hat_id) ?? []), { id: t.id, version: t.version }])
+    let marked = 0
+    const failed: string[] = []
+    for (const [hatId, batch] of byHat) {
+      const saved = await action.send('POST', workApi(hatId) + '/tickets/reviewed', { tickets: batch }, false)
+      if (saved === undefined) failed.push(hats.find((h) => h.id === hatId)?.name ?? hatId)
+      else marked += batch.length
+    }
+    setReviewMessage(failed.length === 0 ? 'Review list refreshed.' : marked > 0 ? `Marked ${marked} reviewed. Those of ${failed.join(', ')} could not be marked.` : '')
     reload()
   }
   const opened = (ticket: Ticket) => {
@@ -239,7 +253,7 @@ export default function WorkList({ hat, hats, writeHat, tickets, error, rules, r
         <div className="wk-review"><button type="button" className="btn btn-link" disabled={action.busy} onClick={() => void markReviewed()}>Mark {Math.min(200, shown.length)} reviewed</button></div>
       )}
       {action.error && <p role="alert" className="form-error list-note wk-note">{action.error}</p>}
-      {reviewMessage && !action.error && <p role="status" className="list-note wk-note">{reviewMessage}</p>}
+      {reviewMessage && (!action.error || reviewMessage.startsWith('Marked')) && <p role="status" className="list-note wk-note">{reviewMessage}</p>}
       {!tickets ? (
         <p role="status" className="list-note wk-note">Loading tickets…</p>
       ) : shown.length === 0 && untouched ? (
