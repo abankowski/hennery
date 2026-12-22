@@ -122,9 +122,9 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
       requests++; if (requests === 1) await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'step_up_required' }) }); else await route.continue()
     })
     const opened = page.context().waitForEvent('page'); await card().getByRole('button', { name: 'Reconnect', exact: true }).click(); const blank = await opened
-    const dialog = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true }); await expect(dialog).toBeVisible()
+    const dialog = page.getByRole('dialog', { name: 'Confirm it is you', exact: true }); await expect(dialog).toBeVisible()
     expect(blank.isClosed()).toBe(true)
-    await dialog.getByLabel('Your password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
     await expect(card().getByText('Confirmed. Click Reconnect again to open sign-in.', { exact: true })).toBeVisible(); expect(requests).toBe(1)
     await allow(await popup()); expect(requests).toBe(2); await page.unroute('**/api/mcp/connections/*/authorize')
   })
@@ -143,10 +143,10 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
       }
       await editor.getByRole('button', { name: 'Save client', exact: true }).click()
       if (id === 'confidential') {
-        const dialog = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true }); await expect(dialog).toBeVisible()
+        const dialog = page.getByRole('dialog', { name: 'Confirm it is you', exact: true }); await expect(dialog).toBeVisible()
         await expect(editor.getByLabel('Client secret', { exact: true })).toHaveValue('')
         expect(await page.locator('input, textarea').evaluateAll((fields, secret) => fields.some(field => (field as HTMLInputElement | HTMLTextAreaElement).value.includes(secret)), SECRET)).toBe(false)
-        await dialog.getByLabel('Your password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+        await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
         await page.unroute('**/api/mcp/connections/*/oauth-client')
       }
       await expect(editor.getByRole('status')).toHaveText('Client saved. Connect to authorize it.')

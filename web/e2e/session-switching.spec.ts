@@ -191,6 +191,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     if (width === 1280) {
       await page.goto(collector.origin + '/settings')
       await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+      await page.getByRole('dialog', { name: 'Sign out of this device?', exact: true }).getByRole('button', { name: 'Sign out', exact: true }).click()
       await expect(page).toHaveURL(collector.origin + '/login')
       expect(await page.evaluate(() => localStorage.getItem('hennery.visitedSessions'))).toBeNull()
     }

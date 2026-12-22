@@ -107,9 +107,10 @@ test('the shell: a rail from 1280 px, a bottom tab bar at 390 px', async () => {
 
 test('a link into the app loads it, signed in; an old address is replaced by its Settings one', async () => {
   await page.goto('/hats')
-  await expect(page.getByRole('heading', { name: 'Hats' })).toBeVisible()
-  await expect(page).toHaveURL(`${collector.origin}/settings/hats`)
-  await expect(page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Hats' })).toHaveAttribute('aria-current', 'page')
+  // Hats has no page of its own: the first hat's opens, current in the menu.
+  await expect(page.getByRole('heading', { level: 1, name: 'Personal' })).toBeVisible()
+  await expect(page).toHaveURL(/\/settings\/hats\/[^/]+$/)
+  await expect(page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Personal' })).toHaveAttribute('aria-current', 'page')
   await expect(page.getByRole('complementary', { name: 'Views' }).getByRole('link', { name: 'Back to sessions' })).toBeVisible()
 })
 
@@ -146,7 +147,7 @@ test('the password signs in, and a step-up from the page is accepted', async () 
 
 test('panel scrolling keeps the app viewport fixed at scroll boundaries', async () => {
   await page.goto('/settings')
-  await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Account', exact: true })).toBeVisible()
   try {
     // A short desktop window also makes the navigation rail scrollable
     // (in Settings the rail holds only Back, five destinations and its foot).

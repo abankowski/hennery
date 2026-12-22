@@ -115,7 +115,10 @@ for (const width of [1280, 390]) {
       // Signed out: the Settings page's button on a desktop; a phone drops
       // the browser's session instead.
       if (narrow) await page.context().clearCookies()
-      else { await page.goto('/settings'); await page.getByRole('button', { name: 'Sign out', exact: true }).click() }
+      else {
+        await page.goto('/settings'); await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+        await page.getByRole('dialog', { name: 'Sign out of this device?', exact: true }).getByRole('button', { name: 'Sign out', exact: true }).click()
+      }
       await page.goto('/sessions')
       await expect(page).toHaveURL(`${collector.origin}/login?next=%2Fsessions`)
       await page.getByLabel('Password', { exact: true }).fill(PASSWORD)

@@ -58,7 +58,7 @@ describe('the hats in Settings', () => {
       'PUT /api/push/policies/hat-b': json(200, { hat_id: 'hat-b', muted: false, details: true, generic_title: false, agent_notifications: false }),
     }, ['web_push'])
     const group = await screen.findByRole('region', { name: 'Notifications for Work' })
-    expect(within(group).getByText('Example project needs your answer')).toBeVisible()
+    expect(await within(group).findByText('Example project needs your answer')).toBeVisible()
     await userEvent.click(within(group).getByRole('switch', { name: 'Show the question' }))
     await waitFor(() => expect(sent(server, 'PUT', '/api/push/policies/hat-b')).toHaveLength(1))
     expect(sent(server, 'PUT', '/api/push/policies/hat-b')[0].body).toEqual({ muted: false, details: true, generic_title: false, agent_notifications: false })

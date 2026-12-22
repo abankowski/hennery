@@ -48,7 +48,6 @@ async function capture(page: Page, name: string, width: number, theme: string) {
   await readyFonts(page)
   if (captures) {
     mkdirSync(captures, { recursive: true })
-    if (name === 'settings') await page.getByRole('heading', { name: 'Delegation by hat', exact: true }).scrollIntoViewIfNeeded()
     await page.screenshot({ path: resolve(captures, `${name}-${width}-${theme}.png`), fullPage: true })
   }
 }
@@ -135,10 +134,12 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
             await expect(page.locator('.composer-box textarea')).toHaveCSS('font-family', /Inter/)
           }
           if (name === 'settings') {
-            await expect(page.getByRole('heading', { name: 'Delegation by hat', exact: true })).toHaveCSS('font-family', /Roboto/)
-            await expect(page.locator('.delegation-settings p').first()).toHaveCSS('font-family', /Roboto/)
-            await expect(page.getByRole('combobox', { name: 'Delegation hat', exact: true })).toHaveCSS('font-family', /Inter/)
-            await expect(page.getByRole('textbox', { name: 'Passkey label', exact: true })).toHaveCSS('font-family', /Inter/)
+            await expect(page.getByRole('heading', { name: 'Account', exact: true })).toHaveCSS('font-family', /Roboto/)
+            await expect(page.locator('.sp .ui-row-desc').first()).toHaveCSS('font-family', /Roboto/)
+            await expect(page.locator('.sp .ui-row-title').first()).toHaveCSS('font-family', /Roboto/)
+          }
+          if (name === 'hats') {
+            await expect(page.getByRole('combobox', { name: 'Access to other sessions', exact: true })).toHaveCSS('font-family', /Inter/)
           }
           await expect(page.getByText('Could not render this item', { exact: true })).toHaveCount(0)
           await capture(page, name, width, theme)
@@ -149,14 +150,14 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
         await expect(page.getByRole('dialog', { name: 'Revoke this host?', exact: true })).toBeVisible()
         await capture(page, 'confirmation', width, theme)
         await page.getByRole('dialog').getByRole('button', { name: 'Revoke', exact: true }).click()
-        await expect(page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true })).toBeVisible()
+        await expect(page.getByRole('dialog', { name: 'Confirm it is you', exact: true })).toBeVisible()
         await capture(page, 'step-up', width, theme)
-        const password = page.getByLabel('Your password', { exact: true })
+        const password = page.getByLabel('Password', { exact: true })
         await expect(password).toBeFocused()
         await password.press('Shift+Tab')
-        await expect(page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true }).getByRole('button', { name: 'Cancel', exact: true })).toBeFocused()
+        await expect(page.getByRole('dialog', { name: 'Confirm it is you', exact: true }).getByRole('button', { name: 'Close', exact: true })).toBeFocused()
         await page.keyboard.press('Escape')
-        await expect(page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true })).toHaveCount(0)
+        await expect(page.getByRole('dialog', { name: 'Confirm it is you', exact: true })).toHaveCount(0)
         await expect(page.getByRole('dialog', { name: 'Revoke this host?', exact: true })).toBeVisible()
         await page.keyboard.press('Escape')
         await expect(page.getByRole('button', { name: 'Revoke', exact: true })).toBeFocused()

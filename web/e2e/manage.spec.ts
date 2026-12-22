@@ -208,24 +208,24 @@ for (const width of [1280, 390]) {
       const confirm = page.getByRole('dialog', { name: 'Revoke this host?' })
       await expect(confirm).toContainText('stop only when it next connects')
       await confirm.getByRole('button', { name: 'Revoke' }).click()
-      const stepUp = page.getByRole('dialog', { name: 'This needs a fresh confirmation' })
+      const stepUp = page.getByRole('dialog', { name: 'Confirm it is you' })
       await expect(stepUp).toBeVisible()
       // The page under it is inert while it is open: the confirmation
       // beneath can take no focus, by script or by keyboard.
       expect(await page.locator('.page').getAttribute('inert')).not.toBeNull()
-      await expect(stepUp.getByLabel('Your password', { exact: true })).toBeFocused()
+      await expect(stepUp.getByLabel('Password', { exact: true })).toBeFocused()
       // The confirmation itself, not its buttons: they are disabled while
       // its action waits, and a disabled button takes no focus anyway.
       await confirm.evaluate((d: HTMLElement) => d.focus())
-      await expect(stepUp.getByLabel('Your password', { exact: true })).toBeFocused()
+      await expect(stepUp.getByLabel('Password', { exact: true })).toBeFocused()
       // Shift+Tab from the dialog's first field would land on the page
       // before it, were the page not inert. The password is its first
       // field only while no passkey is offered.
-      await expect(stepUp.getByRole('button', { name: 'Confirm with passkey' })).toHaveCount(0)
+      await expect(stepUp.getByRole('button', { name: 'Use passkey' })).toHaveCount(0)
       await page.keyboard.press('Shift+Tab')
       expect(await page.evaluate(() => !!document.activeElement?.closest('.page'))).toBe(false)
-      await stepUp.getByLabel('Your password', { exact: true }).focus()
-      await stepUp.getByLabel('Your password', { exact: true }).fill(PASSWORD)
+      await stepUp.getByLabel('Password', { exact: true }).focus()
+      await stepUp.getByLabel('Password', { exact: true }).fill(PASSWORD)
       await stepUp.getByRole('button', { name: 'Confirm', exact: true }).click()
       await expect(card.getByText('Revoked', { exact: true })).toBeVisible()
       expect(refused).toBe(1)

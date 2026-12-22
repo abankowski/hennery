@@ -50,7 +50,8 @@ it('command host has an empty map in gateway mode without session reads', async 
   render(<App fetchImpl={server.fetch} />)
   await screen.findByRole('navigation', { name: 'More navigation' })
   expect(await screen.findByRole('status', { name: 'Command host sessions' })).toHaveTextContent('No shared sessions')
-  expect(server.calls.map(c => c.path)).toEqual(['/api/capabilities'])
+  // More reads what its status lines show (passkeys, logins): no session read.
+  expect(server.calls.map(c => c.path).sort()).toEqual(['/api/auth/passkeys', '/api/auth/sessions', '/api/capabilities'])
 })
 
 it.each([false, true])('Defaults is advertised in the Settings menu and More only with its capability: %s', async enabled => {
@@ -64,7 +65,7 @@ it.each([false, true])('Defaults is advertised in the Settings menu and More onl
   })
   render(<App fetchImpl={server.fetch} />)
   const more = await screen.findByRole('navigation', { name: 'More navigation' })
-  expect(within(more).queryAllByRole('link', { name: 'Defaults' })).toHaveLength(enabled ? 1 : 0)
+  expect(within(more).queryAllByRole('link', { name: /^Defaults/ })).toHaveLength(enabled ? 1 : 0)
   act(() => navigate('/settings'))
   const menu = await screen.findByRole('navigation', { name: 'Settings' })
   expect(within(menu).queryAllByRole('link', { name: 'Defaults' })).toHaveLength(enabled ? 1 : 0)

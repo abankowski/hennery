@@ -12,9 +12,9 @@ import { scratchEnv } from './spawn'
 const PASSWORD = 'correct horse battery staple'
 const ENV_VALUE = 'e2e-environment-value-0123456789'
 async function stepUp(page: Page) {
-  const dialog = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Confirm it is you', exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.getByLabel('Your password', { exact: true }).fill(PASSWORD)
+  await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD)
   await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(dialog).toBeHidden()
 }

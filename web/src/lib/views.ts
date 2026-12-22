@@ -15,7 +15,9 @@ export const PATH: Record<View, string> = { work: '/work', 'needs-you': '/needs-
 /** The rail's own items, in order; everything else lives under Settings. */
 export const RAIL_VIEWS: readonly View[] = ['needs-you', 'work', 'sessions', 'new', 'settings']
 /** The rail's destinations: the five of the design, or, with no sessions to show (the gateway), what the deployment configures. */
-export function railViews(views: readonly View[]): View[] { return views.includes('sessions') ? RAIL_VIEWS.filter(view => views.includes(view)) : views.filter(view => view !== 'more') }
+/** The rail's destinations: the cockpit's own, or in gateway mode MCP and
+ *  Settings (its other pages live under Settings). */
+export function railViews(views: readonly View[]): View[] { return views.includes('sessions') ? RAIL_VIEWS.filter(view => views.includes(view)) : views.filter(view => view !== 'more' && (view === 'settings' || view === 'mcp' || !isSettingsView(view))) }
 /** The views that are pages of the Settings area (redesign 2026-12 §9). */
 export const SETTINGS_VIEWS: readonly View[] = ['settings', 'browser', 'defaults', 'hats', 'hosts', 'mcp', 'skills', 'apps', 'limits', 'worktrees', 'collector']
 export function isSettingsView(view: View | null): boolean { return view !== null && SETTINGS_VIEWS.includes(view) }

@@ -17,9 +17,9 @@ async function end(child: ChildProcess | undefined) {
   await gone; clearTimeout(timer)
 }
 async function confirm(page: Page) {
-  const step = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true })
+  const step = page.getByRole('dialog', { name: 'Confirm it is you', exact: true })
   await expect(step).toBeVisible()
-  await step.getByLabel('Your password', { exact: true }).fill(PASSWORD)
+  await step.getByLabel('Password', { exact: true }).fill(PASSWORD)
   await step.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(step).toBeHidden()
 }
@@ -46,8 +46,8 @@ for (const width of [1280, 390]) test(`Settings authorization drives real delega
       expect(rows[0].connected, runnerError).toBe(true); hostId = rows[0].host_id; hat = rows[0].default_hat_id
     }).toPass({ timeout: 30_000 })
     console.log('Delegation acceptance: host ready')
-    await page.goto('/settings')
-    const toggle = page.getByRole('switch', { name: 'Delegation', exact: true })
+    await page.goto(`/settings/hats/${hat}`)
+    const toggle = page.getByRole('switch', { name: 'Start child sessions', exact: true })
     await expect(toggle).not.toBeChecked()
     await captureManagement(page, 'settings', 'Desktop settings; mobile adaptation')
     const toolsPath = `/api/hats/${hat}/session-tools`
