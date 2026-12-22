@@ -19,6 +19,7 @@ export type RouteName =
   | 'limits'
   | 'worktrees'
   | 'collector'
+  | 'usage'
   | 'not_found'
 
 export interface Route {
@@ -49,6 +50,7 @@ const STATIC: Record<string, RouteName> = {
   '/settings/limits': 'limits',
   '/settings/worktrees': 'worktrees',
   '/settings/collector': 'collector',
+  '/settings/usage': 'usage',
 }
 
 /** The addresses the configuration pages had before they moved under

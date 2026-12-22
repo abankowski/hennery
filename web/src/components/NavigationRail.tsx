@@ -17,7 +17,9 @@ import { recentStatus } from '../lib/recentStatus'
 import { isMac } from '../lib/commands'
 import type { SessionSummary } from '../generated/view'
 import type { HatItem } from '../generated/protocol'
-export const NAV_ICON: Record<View, IconName> = { work: 'list-bullet', 'needs-you': 'hand-raised', sessions: 'chat-bubble-left-right', new: 'plus', defaults: 'command-line', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'document-text', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'folder', collector: 'server', more: 'ellipsis-horizontal' }
+import UsageTiles from './UsageTiles'
+import { useAccountUsage } from '../hooks/useAccountUsage'
+export const NAV_ICON: Record<View, IconName> = { work: 'list-bullet', 'needs-you': 'hand-raised', sessions: 'chat-bubble-left-right', new: 'plus', defaults: 'command-line', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'document-text', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'folder', collector: 'server', usage: 'gauge', more: 'ellipsis-horizontal' }
 
 function RecentRow({ row, hats, mixed, current, hint, pinned = false }: { row: SessionSummary; hats: HatItem[] | null; mixed: boolean; current: boolean; hint?: string; pinned?: boolean }) {
   const status = recentStatus(row), name = sessionName(row), hat = hats?.find(h => h.id === row.hat_id)
@@ -33,6 +35,7 @@ function RecentRow({ row, hats, mixed, current, hint, pinned = false }: { row: S
 
 export default function NavigationRail({ views, current, collapsed, toggle }: { views: readonly View[]; current: View | null; collapsed: boolean; toggle: () => void }) {
   const scope = useSessionScope()
+  const usage = useAccountUsage(views.includes('usage') && scope !== null)
   const pinned = [...(scope?.list.all.values() ?? [])].filter(s => s.sidebar_pinned).sort((a, b) => a.created_at.localeCompare(b.created_at) || a.session_id.localeCompare(b.session_id))
   const hosts = scope?.hosts?.filter(h => h.revoked_at == null)
   const inSettings = isSettingsView(current)
@@ -69,7 +72,7 @@ export default function NavigationRail({ views, current, collapsed, toggle }: { 
       </section>}
       {scope && !inSettings && pinned.length > 0 && <div className="rail-recent rail-pins" role="group" aria-label="Pinned sessions"><div className="nav-section-label">Pinned</div>{pinned.map(session => <RecentRow key={session.session_id} row={session} hats={scope.hats} mixed={mixed} current={scope?.selectedId === session.session_id} pinned />)}</div>}
     </nav>
-    <div className="rail-use" />
+    <div className="rail-use">{scope && views.includes('usage') && <UsageTiles usage={usage.data} hats={scope.hats} hosts={scope.hosts} hat={scope.hat} />}</div>
     <div className="rail-foot">{scope && <span className="host-fraction" title="Online / owned non-revoked hosts">{hosts ? `${hosts.filter(h => h.connected).length} of ${hosts.length} hosts online` : 'Hosts unknown'}</span>}<button type="button" className="rail-collapse" aria-label={collapsed ? 'Expand navigation' : 'Collapse navigation'} onClick={toggle}><Icon name={collapsed ? 'chevron-double-right' : 'chevron-double-left'} size={18} /></button></div>
   </aside>
 }

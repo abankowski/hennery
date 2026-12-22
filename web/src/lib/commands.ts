@@ -4,7 +4,7 @@ import type { SessionSummary } from '../generated/view'
 export const COMMAND_ACTIONS: readonly AppActionId[] = [
   'new-session', 'rename-session', 'add-host', 'search-sessions', 'open-needs-you', 'open-sessions', 'open-work',
   'open-hosts', 'open-mcp', 'open-hats', 'open-defaults', 'open-settings', 'open-browser', 'open-skills', 'open-apps',
-  'open-limits', 'open-worktrees', 'open-collector',
+  'open-limits', 'open-worktrees', 'open-collector', 'open-usage',
   'toggle-rail', 'toggle-details', 'focus-composer',
 ]
 /** `text` split around the first place `query` occurs in it, that place

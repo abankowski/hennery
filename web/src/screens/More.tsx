@@ -42,7 +42,7 @@ function useStatusLines(views: readonly View[]): Partial<Record<View, string>> {
   const r = reads.data
   const lines: Partial<Record<View, string>> = {
     browser: 'Theme and notifications', defaults: 'What new sessions start with', mcp: 'Tools your agents can use',
-    skills: 'Instructions and commands for hosts', limits: 'Idle and child sessions',
+    skills: 'Instructions and commands for hosts', limits: 'Idle and child sessions', usage: 'How much of each plan is used',
   }
   if (r?.keys && r.devices) lines.settings = `${plural(r.keys.length, 'passkey')}, ${plural(r.devices.length, 'device')}`
   if (r?.hosts) { const live = r.hosts.filter(h => !h.revoked_at); lines.hosts = `${live.filter(h => h.connected).length} of ${live.length} online` }
