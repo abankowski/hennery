@@ -104,19 +104,23 @@ for (const [width, appearance] of [[390, 'light'], [1280, 'dark']] as const) {
         const workspace = page.getByRole('dialog', { name: 'New like this', exact: true })
         await expect(workspace).toBeVisible()
         expect(clones).toHaveLength(before)
-        const createWorktree = workspace.getByRole('checkbox', { name: 'Create a new worktree' })
+        const createWorktree = workspace.getByRole('radio', { name: 'In a new worktree', exact: true })
+        const sameFolder = workspace.getByRole('radio', { name: 'In the same folder', exact: true })
         const isolated = entry === 'list'
         // Header: override the initial isolated default to share cwd. List:
         // verify the saved shared default and explicitly request isolation.
         await expect(createWorktree).toBeChecked({ checked: entry === 'header' })
-        await createWorktree.setChecked(isolated)
+        await (isolated ? createWorktree : sameFolder).check()
         if (isolated) {
-          await expect(workspace.getByLabel('Start from', { exact: true })).toHaveValue('HEAD')
-          await expect(workspace.getByText(`Resolved base commit: ${base}`, { exact: true })).toBeVisible()
-          await workspace.getByLabel('Start from', { exact: true }).selectOption('remote-default')
-          await expect(workspace.getByText(`Resolved base commit: ${base}`, { exact: true })).toBeVisible()
+          const bases = workspace.getByRole('radiogroup', { name: 'Start from', exact: true })
+          await expect(bases.getByRole('radio', { name: 'Where that session is now', exact: true })).toBeChecked()
+          const flow = workspace.getByRole('img', { name: /^From .* to a new branch$/ })
+          await expect(flow).toContainText(base.slice(0, 7))
+          await bases.getByRole('radio', { name: 'Latest from origin', exact: true }).check()
+          await expect(flow).toContainText(base.slice(0, 7))
+          await expect(flow).toContainText('master')
         } else {
-          await expect(workspace.getByText('Uses the existing directory, including its uncommitted changes.', { exact: true })).toBeVisible()
+          await expect(workspace.getByText('Both sessions change the same files.', { exact: true })).toBeVisible()
         }
         const submit = workspace.getByRole('button', { name: 'Start session', exact: true })
         await expect(submit).toBeEnabled()

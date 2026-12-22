@@ -149,14 +149,14 @@ for (const width of [1280, 390]) {
       // The form's own controls: the session list beside it has a search.
       const form = page.getByRole('form', { name: 'New session', exact: true })
       await expect(form).toBeVisible()
-      await expect(form.getByRole('radio', { name: 'e2e host', exact: true })).toBeChecked()
+      await expect(form.getByRole('button', { name: 'e2e host Host', exact: true })).toBeVisible()
       await expect(form.getByRole('radio', { name: 'Claude', exact: true })).toBeChecked()
       await form.getByRole('combobox').fill(project)
       // The whole line: the directory as resolved is the project itself,
       // and it exists (nothing follows it).
-      const at = project.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-      await expect(form.getByRole('status').filter({ hasText: /^Starts in the hat / })).toHaveText(new RegExp(`^Starts in the hat .+ at ${at}$`))
-      await form.getByRole('textbox', { name: /^First prompt/ }).fill(PROMPT)
+      await expect(form.getByText('The hat comes from the folder.', { exact: true })).toBeVisible()
+      await expect(form.locator('.ns-foot p').first()).toHaveText(/^Claude starts in notes on e2e host\.$/)
+      await form.getByRole('textbox', { name: /^First message/ }).fill(PROMPT)
       // This delivery/session fixture reports no settings catalog.
       await form.getByRole('button', { name: 'Session settings', exact: true }).click()
       await expect(page.getByText('Agent defaults are unknown. Hat overrides and your choices will still be requested and checked after starting.', { exact: true })).toBeVisible()

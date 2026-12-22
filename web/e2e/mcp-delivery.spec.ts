@@ -130,7 +130,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     const form = page.getByRole('form', { name: 'New session', exact: true }); await form.getByRole('radio', { name: 'Codex', exact: true }).check()
     await form.getByRole('combobox').fill(project)
     await expect(form.getByRole('region', { name: 'MCP prediction', exact: true })).toHaveCount(0)
-    await form.getByRole('textbox', { name: 'First prompt optional', exact: true }).fill('Show delivery.')
+    await form.getByRole('textbox', { name: 'First message, optional', exact: true }).fill('Show delivery.')
     // This delivery/session fixture reports no settings catalog.
     await form.getByRole('button', { name: 'Session settings', exact: true }).click()
     await expect(page.getByText('Agent defaults are unknown. Hat overrides and your choices will still be requested and checked after starting.', { exact: true })).toBeVisible()
