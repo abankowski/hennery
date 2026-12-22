@@ -35,6 +35,8 @@ export interface Ticket extends TicketFields {
   result: string
   archived: boolean
   source: { url: string; provider: string; external_id?: string } | null
+  /** Objects linked to the ticket besides `source`; the list fills it in. */
+  linked_sources?: number
   created_at: number
   updated_at: number
   history?: { version: number; actor: string; at: number; summary: string }[]
@@ -104,6 +106,13 @@ export const execApi = (hat: string, id: string) => workApi(hat) + '/work/ticket
 export function workLink(hat: string, params: Record<string, string> = {}) {
   return '/work?' + new URLSearchParams({ hat, ...params })
 }
+/** Tickets of several hats in one list, for the rail's "All hats". */
+export async function listTicketsAcross(client: Client, hats: string[]) {
+  const lists = await Promise.all(hats.map((hat) => listTickets(client, hat)))
+  return lists.flat().sort(
+    (a, b) => a.priority - b.priority || b.updated_at - a.updated_at || a.id.localeCompare(b.id)
+  )
+}
 export async function listTickets(client: Client, hat: string) {
   const tickets = new Map<string, Ticket>()
   let after = ''
@@ -126,8 +135,57 @@ export const statusLabel: Record<TicketStatus, string> = {
   waiting: 'Waiting',
   blocked: 'Needs you',
   paused: 'Paused',
-  done: 'Completed',
+  done: 'Finished',
   cancelled: 'Cancelled',
+}
+/** Where a ticket sits in the list (redesign §7), in list order. */
+export const groupLabels = ['Needs you', 'In progress', 'Waiting', 'Queued', 'Finished'] as const
+export type GroupLabel = (typeof groupLabels)[number]
+export function groupOf(t: Ticket): GroupLabel {
+  switch (t.status) {
+    case 'blocked': return 'Needs you'
+    case 'working': return 'In progress'
+    case 'waiting': case 'paused': return 'Waiting'
+    case 'queued': return 'Queued'
+    default: return 'Finished'
+  }
+}
+/** Which kind of place a ticket came from; `here` is a ticket written in Hennery. */
+export type SourceKind = 'github' | 'jira' | 'feed' | 'here'
+export const sourceKindLabels: Record<SourceKind, string> = { github: 'GitHub', jira: 'Jira', feed: 'Feed', here: 'Added here' }
+export interface SourceRef {
+  kind: SourceKind
+  /** The short reference shown in monospace: `acme/platform#854`, `BILL-231`, a feed's host. */
+  ref: string
+  /** The whole thing in words, for a tooltip or an accessible name. */
+  title: string
+  href: string | null
+}
+export function sourceRef(url: string | null | undefined): SourceRef {
+  const href = url ? externalUrl(url) : null
+  if (!href) return { kind: 'here', ref: url ?? '', title: 'Added here', href: null }
+  const parsed = new URL(href)
+  if (parsed.origin === 'https://github.com') {
+    const object = /^\/([\w.-]+)\/([\w.-]+)\/(pull|issues)\/(\d+)\/?$/.exec(parsed.pathname)
+    if (object) {
+      const ref = `${object[1]}/${object[2]}#${object[4]}`
+      return { kind: 'github', ref, title: `GitHub ${object[3] === 'pull' ? 'pull request' : 'issue'} ${ref}`, href }
+    }
+    const ref = parsed.pathname.replace(/^\/|\/$/g, '') || parsed.hostname
+    return { kind: 'github', ref, title: `GitHub ${ref}`, href }
+  }
+  const jira = parsed.hostname.endsWith('.atlassian.net') && /^\/browse\/([A-Z][A-Z0-9_]*-\d+)\/?$/.exec(parsed.pathname)
+  if (jira) return { kind: 'jira', ref: jira[1], title: `Jira ${jira[1]}`, href }
+  return { kind: 'feed', ref: parsed.hostname, title: `Feed ${parsed.hostname}`, href }
+}
+/** How long ago a ticket time (unix seconds) was, in the list's words. */
+export function ago(seconds: number, now = Date.now()): string {
+  const s = Math.max(0, Math.floor(now / 1000 - seconds))
+  if (s < 60) return 'just now'
+  const m = Math.floor(s / 60); if (m < 60) return `${m} min ago`
+  const h = Math.floor(m / 60); if (h < 24) return `${h} h ago`
+  const d = Math.floor(h / 24); if (d === 1) return 'yesterday'
+  return `${d} days ago`
 }
 export const priorityLabels = ['Urgent', 'High', 'Normal', 'Low']
 export const when = (seconds: number) => new Date(seconds * 1000).toLocaleString()

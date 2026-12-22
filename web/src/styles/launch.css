@@ -264,12 +264,7 @@
 }
 
 /* Redesign slice 4: the New session dialog (boards NewSession, NewWorktree, NewLike, NewPick, NewFail, NewPhone). */
-.ns-scrim.overlay { align-items:flex-start; padding:48px 16px; overflow-y:auto; }
-.dlg { position:relative; background:var(--hn-surface); border-radius:16px; box-shadow:0 0 0 1px var(--hn-line), 0 24px 64px -16px rgba(10,14,28,.45); overflow:clip; font-family:var(--font-body); color:var(--hn-fg-1); }
 .ns-dlg { width:100%; max-width:720px; max-height:none; display:flex; flex-direction:column; }
-.dlg-h { display:flex; align-items:center; justify-content:space-between; padding:14px 12px 6px 24px; }
-.dlg-h h2 { margin:0; font:500 20px/28px var(--font-display); }
-.dlg-h .modal-x { position:static; width:36px; height:36px; }
 .ns-body { display:flex; flex-direction:column; gap:22px; padding:8px 24px 24px; }
 .ns-fields { display:contents; border:0; margin:0; padding:0; min-width:0; }
 .ns-fields > * { min-width:0; }

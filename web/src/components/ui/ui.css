@@ -120,3 +120,11 @@
 .ui-seg > label:has(input:focus-visible) { outline:2px solid var(--hn-accent); outline-offset:1px; }
 .ui-seg > label:has(input:disabled) { opacity:.55; cursor:default; }
 @media (max-width:767px) { .ui-seg { display:flex; } .ui-seg > button, .ui-seg > label { flex:1; min-height:40px; padding:0 6px; } }
+
+/* Dialogs of the redesign (New session, Work): a scrim that scrolls, a card with a title row. */
+.ns-scrim.overlay { align-items:flex-start; padding:48px 16px; overflow-y:auto; }
+.dlg { position:relative; background:var(--hn-surface); border-radius:16px; box-shadow:0 0 0 1px var(--hn-line), 0 24px 64px -16px rgba(10,14,28,.45); overflow:clip; font-family:var(--font-body); color:var(--hn-fg-1); }
+.dlg-h { display:flex; align-items:center; justify-content:space-between; padding:14px 12px 6px 24px; }
+.dlg-h h2 { margin:0; font:500 20px/28px var(--font-display); }
+.dlg-h .modal-x { position:static; width:36px; height:36px; }
+.dlg-b { display:flex; flex-direction:column; gap:16px; padding:8px 24px 24px; color:var(--hn-fg-1); }

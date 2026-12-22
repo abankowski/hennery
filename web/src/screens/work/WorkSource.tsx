@@ -26,7 +26,7 @@ export function SourceObservation({ url, text }: { url: string; text: string }) 
   if (!pull || !fields) return <WorkMarkdown>{text}</WorkMarkdown>
   const [, state, merge, review, checks, head, threads] = fields
   const label = (value: string) => value[0].toUpperCase() + value.slice(1).toLowerCase().replaceAll('_', ' ')
-  return <dl className="work-facts work-source-facts">
+  return <dl className="wk-facts wk-source-facts">
     <dt>State</dt><dd>{label(state)}</dd>
     <dt>Review</dt><dd>{label(review)}</dd>
     <dt>Unresolved review threads</dt><dd>{threads}</dd>
