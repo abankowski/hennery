@@ -46,20 +46,20 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
         await page.screenshot({ path: resolve(captures, `${name}-${width}-${theme}.png`) })
       }
       await page.goto('/sessions')
-      // The version lives in Settings › About (and More on a phone); the rail shows none.
+      // The version lives in Settings › Collector (and More on a phone); the rail shows none.
       if (width === 1280) {
         await expect(page.locator('.rail-foot .version-info')).toHaveCount(0)
         await capture('sidebar')
         await page.getByRole('navigation', { name: 'Main navigation', exact: true }).getByRole('link', { name: 'Settings', exact: true }).click()
+        await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('link', { name: 'Collector', exact: true }).click()
       } else {
         await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('link', { name: 'More', exact: true }).click()
         await expect(page.locator('.more-version')).toHaveText(label)
         expect((await page.locator('.more-version').boundingBox())!.y).toBeGreaterThan(844 * 0.7)
         await capture('more')
-        await page.getByRole('navigation', { name: 'More navigation', exact: true }).getByRole('link', { name: 'Account', exact: true }).click()
+        await page.getByRole('navigation', { name: 'More navigation', exact: true }).getByRole('link', { name: /^Collector/ }).click()
       }
-      const about = page.getByRole('region', { name: 'About', exact: true })
-      expect(await about.evaluate(el => el.parentElement?.lastElementChild === el)).toBe(true)
+      const about = page.getByRole('region', { name: 'Server', exact: true })
       await about.scrollIntoViewIfNeeded()
       await expect(about.getByText(label, { exact: true })).toBeVisible()
       await expect(about.locator('.version-hint')).toHaveCount(0)

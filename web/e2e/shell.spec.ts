@@ -117,6 +117,7 @@ test('a link into the app loads it, signed in; an old address is replaced by its
 test('signed out, a link goes to sign-in and back; the passkey signs in', async () => {
   await page.goto('/settings')
   await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('dialog', { name: 'Sign out of this device?', exact: true }).getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page).toHaveURL(`${collector.origin}/login`)
   await page.goto('/settings/hosts?x=1')
   await expect(page).toHaveURL(`${collector.origin}/login?next=%2Fsettings%2Fhosts%3Fx%3D1`)
@@ -128,6 +129,7 @@ test('signed out, a link goes to sign-in and back; the passkey signs in', async 
 test('the password signs in, and a step-up from the page is accepted', async () => {
   await page.goto('/settings')
   await page.getByRole('button', { name: 'Sign out' }).click()
+  await page.getByRole('dialog', { name: 'Sign out of this device?', exact: true }).getByRole('button', { name: 'Sign out', exact: true }).click()
   await expect(page).toHaveURL(`${collector.origin}/login`)
   await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
   await page.getByRole('button', { name: 'Sign in', exact: true }).click()
@@ -290,8 +292,8 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await visual.goto(collector.origin + '/more')
     await expect(visual.locator('.mtopbar')).toHaveCount(0)
     const more = visual.getByRole('navigation', { name: 'More navigation', exact: true })
-    // Account, Hats, Hosts, MCP servers and Connected apps: no Defaults without its capability.
-    await expect(more.getByRole('link')).toHaveCount(5)
+    // The Settings menu: You, the hats, Connections and System. No Defaults without its capability, no Skills without its feature.
+    await expect(more.getByRole('link')).toHaveText([/^Account/, /^This browser/, /^Personal/, /^Other/, /^Hosts/, /^MCP servers/, /^Connected apps/, /^Session limits/, /^Worktrees/, /^Collector/])
     await expect(more.getByRole('link', { name: 'Defaults', exact: true })).toHaveCount(0)
     if (width === 1280) await expect(visual.getByRole('navigation', { name: 'Main navigation', exact: true }).getByRole('link', { name: 'Defaults', exact: true })).toHaveCount(0)
     await capture('more')
@@ -300,8 +302,8 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await capture('defaults-placeholder')
     defaults = true
     await visual.goto(collector.origin + '/more')
-    await expect(more.getByRole('link')).toHaveCount(6)
-    await more.getByRole('link', { name: 'Defaults', exact: true }).click()
+    await expect(more.getByRole('link')).toHaveCount(11)
+    await more.getByRole('link', { name: /^Defaults/ }).click()
     await expect(visual.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
     defaults = false
     await visual.goto(collector.origin + '/new')
@@ -327,7 +329,8 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await expect(visual.getByText('This view is not part of this deployment.', { exact: true })).toBeVisible()
     await capture('gateway-unavailable')
     await visual.goto(collector.origin + '/more')
-    await expect(visual.getByRole('navigation', { name: 'More navigation', exact: true }).getByRole('link')).toHaveCount(2)
+    // The gateway's Settings: You, then MCP servers and Collector.
+    await expect(visual.getByRole('navigation', { name: 'More navigation', exact: true }).getByRole('link')).toHaveText([/^Account/, /^This browser/, /^MCP servers/, /^Collector/])
     if (width === 1280) await expect(visual.getByRole('button', { name: 'Jump to', exact: true })).toBeDisabled()
     await capture('gateway-more')
   } finally { for (const release of held) await release(); await context.close() }

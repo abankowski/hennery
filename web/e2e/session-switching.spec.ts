@@ -27,6 +27,9 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
       return json({ sessions: matching, epoch: 'fixture', revision: 1, waiting: matching.filter(row => row.operator_attention).length })
     }
     if (path.startsWith('/api/stream/')) { held.push(() => route.abort().catch(() => {})); return }
+    // The Account page lists this browser's login; signing it out revokes it, then logs out.
+    if (path === '/api/auth/sessions') return json([{ id: 'me', user_agent: 'Mozilla/5.0 Chrome/130.0', created_at: ts, last_seen_at: ts, expires_at: '2026-11-20T10:00:00Z', current: true }])
+    if (path === '/api/auth/sessions/me' && route.request().method() === 'DELETE') return route.fulfill({ status: 204 })
     const id = path.split('/')[3], row = rows.find(row => row.session_id === id)
     if (path.startsWith('/api/sessions/') && row) return path.endsWith('/catalog') ? json({ session_id: id, config_options: [], commands: [] }) : json({ ...row, pending: [] })
     if (/^\/api\/view\/sessions\/[^/]+$/.test(path)) return json({ items: [], older: false, epoch: 'fixture', revision: 1 })

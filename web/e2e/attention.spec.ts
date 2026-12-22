@@ -36,7 +36,8 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
     if (path === '/api/delegation/attention/report/acknowledge') { acknowledged = true; return route.fulfill({ status: 204 }) }
     if (path === '/api/auth/logout') return route.fulfill({ status: 204 })
     if (path === '/api/auth/passkeys/login/start') return json({ options: {} })
-    if (path === '/api/push/subscriptions') return json([])
+    // More's status lines read these; the Account page is not visited here.
+    if (['/api/push/subscriptions', '/api/auth/passkeys', '/api/auth/sessions', '/api/external-clients', '/api/workspaces'].includes(path)) return json([])
     unmatched.push(path); return route.fulfill({ status: 404, body: '{}' })
   })
   try {
