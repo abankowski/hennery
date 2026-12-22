@@ -1,6 +1,6 @@
 // What a refused request becomes (client view spec §6): one error type that
 // carries the server's code, and a plain message per known code.
-import type { ApiError } from '../generated/protocol'
+import type { ApiError, WorkspacePreparationFailure } from '../generated/protocol'
 
 /** A plain message for each code the UI explains itself. Any other code
  *  shows the server's own message, as text. */
@@ -69,8 +69,10 @@ export class ApiFailure extends Error {
   /** The session the refused request still left reachable (ACP core §9: a
    *  start's 503 `delivery_unknown` carries it). */
   readonly sessionId?: string
+  /** A start refused with `workspace_prep_failed`: the worktree it kept. */
+  readonly workspace?: WorkspacePreparationFailure
 
-  constructor(status: number, body: Partial<ApiError> | undefined, retryAfter?: number) {
+  constructor(status: number, body: (Partial<ApiError> & { workspace?: WorkspacePreparationFailure }) | undefined, retryAfter?: number) {
     const code = body?.code ?? `http_${status}`
     const serverMessage = body?.message ?? `The request failed (${status}).`
     // Own keys only: a code like `constructor` is the server's, not Object's.
@@ -81,6 +83,7 @@ export class ApiFailure extends Error {
     this.serverMessage = serverMessage
     this.retryAfter = retryAfter
     this.sessionId = body?.session_id
+    this.workspace = body?.workspace
   }
 }
 

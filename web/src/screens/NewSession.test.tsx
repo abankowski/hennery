@@ -121,7 +121,7 @@ it.each(['start', 'shortcut', 'edit', 'outside', 'failure', 'blocked', 'again', 
   if (action === 'repeat') fireEvent.keyDown(await projectField(), { key: 'Enter', repeat: true })
   const submitKeys: Record<string, string> = { 'submit-enter': 'Enter', 'submit-space': ' ', 'submit-tab': 'Tab', 'submit-escape': 'Escape' }
   if (action in submitKeys) fireEvent.keyDown(startButton(), { key: submitKeys[action] })
-  if (action === 'edit') await user.type(screen.getByRole('textbox', { name: /^First prompt/ }), 'Changed')
+  if (action === 'edit') await user.type(screen.getByRole('textbox', { name: /^First message/ }), 'Changed')
   if (action === 'outside') fireEvent.pointerDown(document.body)
   await act(async () => { finish(action === 'failure' ? json(503, { message: 'Resolution unavailable' }) : json(200, { ...RESOLVED, canonical: path })) })
   if (action === 'edit' || action === 'outside' || action === 'failure' || action === 'submit-tab' || action === 'submit-escape') {
@@ -189,8 +189,20 @@ it('keeps technical MCP predictions out of the launcher while retaining the reso
   expect(screen.queryByText(/not isolated per hat/)).toBeNull()
 })
 
-const hostButton = (name: string) => screen.getByRole('radio', { name: new RegExp(`^${name}`) })
+// The host selector: a button naming the chosen host, with a list of the
+// paired hosts when opened.
+const hostControl = () => screen.getByRole('button', { name: /Host$/ })
+const hostOption = (name: string) => screen.getByRole('option', { name: new RegExp(`^${name}`) })
+async function openHosts(user = userEvent.setup()) {
+  await user.click(hostControl())
+  return screen.getByRole('listbox', { name: 'Host' })
+}
 const projectField = () => screen.findByRole('combobox', { name: /^Project/ })
+/** The project list shows once the field has focus. */
+async function openProjects(user = userEvent.setup()) {
+  await user.click(await projectField())
+  return screen.findByText(/Recent projects of the hat/)
+}
 const startButton = () => screen.getByRole('button', { name: /Start session/ })
 const posts = (sent: { method: string; path: string }[]) => sent.filter((s) => s.method === 'POST').map((s) => s.path)
 
@@ -200,7 +212,7 @@ async function fill(path = '/srv/work/cat', prompt = '') {
   await screen.findByRole('radio', { name: 'Claude' })
   await waitFor(() => expect(screen.getByRole('radio', { name: 'Claude' })).toBeChecked())
   await user.type(await projectField(), path)
-  if (prompt) await user.type(screen.getByLabelText(/^First prompt/), prompt)
+  if (prompt) await user.type(screen.getByLabelText(/^First message/), prompt)
   return user
 }
 
@@ -232,26 +244,25 @@ describe('hosts', () => {
   })
   it('lists connected hosts first and offline ones disabled, never a revoked one', async () => {
     mount()
-    await screen.findByRole('radio', { name: /^laptop/ })
-    const group = screen.getByRole('group', { name: /Host/ })
-    const names = within(group)
-      .getAllByRole('radio')
-      .map((b) => b.closest('label')?.querySelector('.seg-name')?.textContent)
+    await waitFor(() => expect(hostControl()).toHaveTextContent(/^laptop/))
+    const list = await openHosts()
+    const names = within(list).getAllByRole('option').map((o) => o.querySelector('strong')?.textContent)
     expect(names).toEqual(['laptop', 'desk', 'server'])
-    expect(hostButton('server')).toBeDisabled()
-    expect(hostButton('server').closest('label')).toHaveTextContent('offline')
-    expect(hostButton('laptop')).toBeEnabled()
-    expect(screen.queryByRole('button', { name: /retired/ })).toBeNull()
+    expect(hostOption('server')).toHaveAttribute('aria-disabled', 'true')
+    expect(hostOption('server')).toHaveTextContent('Offline')
+    expect(hostOption('laptop')).not.toHaveAttribute('aria-disabled')
+    expect(hostOption('laptop')).toHaveAttribute('aria-selected', 'true')
+    expect(screen.queryByRole('option', { name: /retired/ })).toBeNull()
   })
 
   it('picks the first connected host', async () => {
     mount({ 'GET /api/hosts': json(200, [host('h2', 'server', { connected: false }), host('h4', 'desk')]) })
-    await waitFor(() => expect(hostButton('desk')).toBeChecked())
+    await waitFor(() => expect(hostControl()).toHaveTextContent(/^desk/))
   })
 
   it('prefills a link’s text that is not a path as a search: no path until a project is picked', async () => {
     const server = mount({}, '/new?host=h1&cwd=cat')
-    await waitFor(() => expect(hostButton('laptop')).toBeChecked())
+    await waitFor(() => expect(hostControl()).toHaveTextContent(/^laptop/))
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Claude' })).toBeChecked())
     expect(await projectField()).toHaveValue('cat')
     expect(startButton()).toBeDisabled()
@@ -261,20 +272,20 @@ describe('hosts', () => {
 
   it('prefills the host and the path from a link', async () => {
     mount({}, '/new?host=h4&cwd=%2Fsrv%2Fwork%2Fapp')
-    await waitFor(() => expect(hostButton('desk')).toBeChecked())
+    await waitFor(() => expect(hostControl()).toHaveTextContent(/^desk/))
     expect(await projectField()).toHaveValue('/srv/work/app')
   })
 
   it('prefills from the link a failed session offers, whatever its path holds', async () => {
     mount({}, newSessionHref('h4', '/srv/work/a b&c=d#e?f+g%h'))
-    await waitFor(() => expect(hostButton('desk')).toBeChecked())
+    await waitFor(() => expect(hostControl()).toHaveTextContent(/^desk/))
     expect(await projectField()).toHaveValue('/srv/work/a b&c=d#e?f+g%h')
   })
 
   it('says why a prefilled offline host is not chosen, and chooses none', async () => {
     mount({}, '/new?host=h2&cwd=%2Fsrv%2Fwork%2Fapp')
     expect(await screen.findByText(/server is offline, so the session cannot start there/)).toBeInTheDocument()
-    expect(hostButton('laptop')).not.toBeChecked()
+    expect(hostControl()).toHaveTextContent(/^Pick a host/)
     expect(screen.queryByRole('combobox', { name: /^Project/ })).toBeNull()
   })
 })
@@ -320,7 +331,7 @@ describe('agents', () => {
 describe('project picker', () => {
   it('keeps recents first, then ranks repository names by the typed match', async () => {
     mount()
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const user = userEvent.setup()
     await user.type(await projectField(), 'cat')
     const options = within(screen.getByRole('listbox'))
@@ -331,7 +342,7 @@ describe('project picker', () => {
 
   it('labels colliding names as parent and name', async () => {
     mount()
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const user = userEvent.setup()
     await user.type(await projectField(), 'app')
     const options = within(screen.getByRole('listbox'))
@@ -342,7 +353,7 @@ describe('project picker', () => {
 
   it('names the hat the recents belong to and marks them', async () => {
     mount()
-    expect(await screen.findByText(/Recent projects of the hat/)).toHaveTextContent('Recent projects of the hat Work')
+    expect(await openProjects()).toHaveTextContent('Recent projects of the hat Work')
     const user = userEvent.setup()
     await user.click(await projectField())
     expect(screen.getByRole('option', { name: /data-cat/ })).toHaveTextContent('recent')
@@ -385,7 +396,7 @@ describe('project picker', () => {
 
   it('tells a screen reader which option the arrow keys reach, and names the list only while it shows', async () => {
     mount()
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const field = await projectField()
     expect(field).toHaveAttribute('aria-controls', screen.getByRole('listbox').id)
     const user = userEvent.setup()
@@ -406,7 +417,7 @@ describe('project picker', () => {
 
   it('says why a directory could not be browsed', async () => {
     mount({ 'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork': json(409, { code: 'host_offline', message: 'the host is not connected' }) })
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Browse' }))
     const panel = await screen.findByRole('group', { name: 'Browse directories' })
@@ -419,7 +430,7 @@ describe('project picker', () => {
     mount({
       'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork': json(200, { path: '/srv/work', entries: [{ name: 'atlas' }], truncated: true }),
     })
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Browse' }))
     const panel = await screen.findByRole('group', { name: 'Browse directories' })
@@ -438,7 +449,7 @@ describe('project picker', () => {
 
   it('a search is no path until a project is picked', async () => {
     mount()
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const user = userEvent.setup()
     await user.type(await projectField(), 'catal')
     expect(startButton()).toBeDisabled()
@@ -464,7 +475,7 @@ describe('project picker', () => {
         truncated: false,
       }),
     })
-    await screen.findByText(/Recent projects of the hat/)
+    await openProjects()
     const user = userEvent.setup()
     await user.click(screen.getByRole('button', { name: 'Browse' }))
     const panel = await screen.findByRole('group', { name: 'Browse directories' })
@@ -503,15 +514,14 @@ describe('hat preview', () => {
     })
     expect(resolves().map((s) => s.body)).toEqual([{ host_id: 'h1', path: '/srv/work/cat' }])
     vi.useRealTimers()
-    expect(await screen.findByText(/^Starts in the hat/)).toHaveTextContent('Starts in the hat Work at /srv/work/cat')
+    const note = await screen.findByText('The hat comes from the folder.')
+    expect(note.closest('[role="status"]')).toHaveTextContent('Work')
   })
 
   it('says when the path is not a directory', async () => {
     mount({ 'POST /api/hats/resolve': json(200, { ...RESOLVED, canonical: '/srv/work/cat.txt', exists: true, is_dir: false }) })
     await fill('/srv/work/cat.txt')
-    expect(await screen.findByText(/^Starts in the hat/, undefined, { timeout: 3000 })).toHaveTextContent(
-      /^Starts in the hat Work at \/srv\/work\/cat\.txt: this is not a directory$/,
-    )
+    expect(await screen.findByText(/^This is not a directory/, undefined, { timeout: 3000 })).toHaveTextContent('This is not a directory: /srv/work/cat.txt.')
   })
 
   it('shows a refused resolve as an alert under the preview', async () => {
@@ -524,9 +534,7 @@ describe('hat preview', () => {
   it('says when the directory does not exist yet', async () => {
     mount({ 'POST /api/hats/resolve': json(200, { ...RESOLVED, canonical: '/srv/work/new', exists: false, is_dir: false }) })
     await fill('/srv/work/new')
-    expect(await screen.findByText(/^Starts in the hat/, undefined, { timeout: 3000 })).toHaveTextContent(
-      'this directory does not exist yet',
-    )
+    expect(await screen.findByText(/^This directory does not exist yet/, undefined, { timeout: 3000 })).toHaveTextContent('/srv/work/new')
   })
 })
 
@@ -573,7 +581,7 @@ describe('start', () => {
     expect(posts(server.sent)).not.toContain('/api/sessions/s-1/prompt')
     // The form stays, ready for another try.
     expect(startButton()).toBeEnabled()
-    expect(screen.getByLabelText(/^First prompt/)).toHaveValue('Fix the tests')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
   })
 
   it('a start whose delivery is unknown opens its session with a notice and keeps the prompt', async () => {
@@ -636,14 +644,15 @@ describe('changing the host', () => {
     await user.click(screen.getByRole('radio', { name: 'Codex' }))
     await user.click(screen.getByRole('button', { name: 'Browse' }))
     await screen.findByRole('group', { name: 'Browse directories' })
-    await screen.findByText(/^Starts in the hat/, undefined, { timeout: 3000 })
+    await screen.findByText('The hat comes from the folder.', undefined, { timeout: 3000 })
 
-    await user.click(hostButton('desk'))
+    await openHosts(user)
+    await user.click(hostOption('desk'))
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Claude' })).toBeChecked())
     expect(screen.getByRole('radio', { name: 'Codex' })).not.toBeChecked()
     expect(await projectField()).toHaveValue('')
     expect(screen.queryByRole('group', { name: 'Browse directories' })).toBeNull()
-    expect(screen.queryByText(/^Starts in the hat/)).toBeNull()
+    expect(screen.queryByText('The hat comes from the folder.')).toBeNull()
     expect(startButton()).toBeDisabled()
   })
 })
@@ -670,6 +679,7 @@ describe('in the app', () => {
         return server.fetch(input, init)
       }
       const view = render(<App fetchImpl={fetch} />)
+      await userEvent.click(await projectField())
       await waitFor(() => expect(screen.getByText(/Recent projects of the hat/)).toHaveTextContent(scoped ? 'Work' : 'Home'))
       const expected = `/api/hosts/h1/projects${scoped ? '?hat=hat-a' : ''}`
       expect(server.sent.filter(call => call.path.startsWith('/api/hosts/h1/projects')).map(call => call.path)).toEqual([expected])
@@ -959,7 +969,7 @@ it('starts only on a deliberate local Mod+Enter, ignoring repeat, IME and extra 
   const server = mount()
   await fill('/srv/work/cat', 'Keyboard launch')
   await waitFor(() => expect(startButton()).toBeEnabled())
-  const prompt = screen.getByRole('textbox', { name: 'First prompt optional' })
+  const prompt = screen.getByRole('textbox', { name: 'First message, optional' })
   for (const ignored of [{ altKey: true }, { shiftKey: true }, { repeat: true }, { isComposing: true }]) {
     fireEvent.keyDown(prompt, { key: 'Enter', ctrlKey: true, ...ignored })
   }
@@ -1005,7 +1015,7 @@ describe('pending launch persistence ownership', () => {
     // Capture the new draft after its own initial agent selection settles.
     // The old launch must not alter these exact bytes once it finishes.
     await waitFor(() => expect(screen.getByRole('radio', { name: 'Claude' })).toBeChecked())
-    fireEvent.change(await screen.findByRole('textbox', { name: 'First prompt optional' }), { target: { value: 'A newer unsent prompt' } })
+    fireEvent.change(await screen.findByRole('textbox', { name: 'First message, optional' }), { target: { value: 'A newer unsent prompt' } })
     await waitFor(() => expect(sessionStorage.getItem('hennery.draft.__launcher__')).toContain('A newer unsent prompt'))
     const newer = sessionStorage.getItem('hennery.draft.__launcher__')
     await act(view.settle)

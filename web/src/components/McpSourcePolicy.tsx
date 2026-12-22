@@ -23,7 +23,7 @@ export function SourcePolicySelect({ value, onChange, label = 'MCP sources', all
 export function SourcePolicyPrediction({ policy = 'legacy', host, agent }: { policy?: Policy; host?: HostItem; agent: string }) {
   const supported = policy === 'legacy' || (Object.hasOwn(host?.mcp_source_policies ?? {}, agent) && host?.mcp_source_policies?.[agent]?.includes(policy))
   return <section aria-label="MCP sources prediction">
-    <p>{sourcePolicyLabel(policy)}</p>
+    <p><span className="ns-k">MCP servers</span> <span>{sourcePolicyLabel(policy)}</span></p>
     {!supported && <p role="status">This host and agent do not report support for this MCP source policy. Starting will be refused.</p>}
   </section>
 }

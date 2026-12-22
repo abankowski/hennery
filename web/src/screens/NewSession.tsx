@@ -1,4 +1,4 @@
-import WorkspaceOptionsEditor, { type WorkspaceOptions } from '../components/WorkspaceOptions'
+import WhereItWorks, { COMMIT, PrepFailed, baseWords, prepareAgain, preparationFailure, projectName, removeWorktree, type PreviewState, type WorkspaceOptions } from '../components/WhereItWorks'
 import '../styles/launch.css'
 import LaunchConfig, { requestFor } from '../components/LaunchConfig'
 import { SourcePolicyPrediction } from '../components/McpSourcePolicy'
@@ -10,8 +10,14 @@ import { useAccentStyle } from '../lib/theme'
 import { useRegisterContext } from '../app-actions'
 import { confirmStart, rememberConfigurationReview } from '../lib/start'
 import { fieldsOf, flatConfig, securityKeys, supports, type Picks } from '../lib/defaults'
-// New session (frontend spec §7): a host, an agent, a project, the hat the
-// project resolves to, an optional first prompt, then Start.
+// New session (frontend spec §7, redesign §6): a first message, a project
+// and its host, the hat the project resolves to, where the session works
+// (the folder, or a new worktree), the agent and its settings, then Start.
+// The footer says in one sentence what Start does.
+//
+// - A worktree whose preparation failed is kept (409 `workspace_prep_failed`):
+//   the form shows what failed and offers to run it again, start without it
+//   or remove the worktree; the message stays.
 //
 // - Hosts: connected ones first; offline ones listed but disabled; revoked
 //   ones never offered.
@@ -29,24 +35,27 @@ import { fieldsOf, flatConfig, securityKeys, supports, type Picks } from '../lib
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from 'react'
 import { ApiFailure, messageOf } from '../api/errors'
 import { useClient } from '../app-client'
+import { NEW_SESSION_TITLE } from '../components/NewSessionFrame'
 import ProjectPicker, { type ProjectPickerHandle } from '../components/ProjectPicker'
 import { useSessionScope } from '../components/SessionScope'
+import { HatChip, Icon } from '../components/ui'
 import type {
   HatItem,
   HatResolution,
   HostItem,
   HostProjects,
   SessionCatalog,
+  SessionItem,
   StartSessionRequest,
   StartSessionResponse,
+  WorkspacePreparationFailure,
 } from '../generated/protocol'
 import { agentLabel } from '../lib/agent'
 import { agentOptions, agentsFor, type HostAgentChoices } from '../lib/agents'
 import { saveDraft } from '../lib/drafts'
 import { isLiteralPath, projectEntries } from '../lib/projects'
 import { readNewSessionPrefill, sessionHref, startRefusal } from '../lib/start'
-import { Icon } from '../lib/ui'
-import { Link, navigate, useLocation } from '../router'
+import { Link, launcherReturn, navigate, useLocation } from '../router'
 
 /** How long the path must stay unchanged before its hat is resolved. */
 export const RESOLVE_DEBOUNCE_MS = 300
@@ -73,7 +82,7 @@ export default function NewSession() {
   const { search } = useLocation()
   // Read once: the form owns its fields after that.
   const [draft] = useState(() => { const saved = readLauncherDraft(), requested = readNewSessionPrefill(search); return requested.host && (requested.host !== saved?.host || requested.cwd !== saved?.cwd) ? null : saved })
-  const [prefill] = useState(() => { const requested = readNewSessionPrefill(search); return requested.host ? requested : { host: draft?.host, cwd: draft?.cwd } })
+  const [prefill] = useState(() => { const requested = readNewSessionPrefill(search); return requested.host ? requested : { host: draft?.host, cwd: draft?.cwd, agent: undefined } })
   const ids = { host: useId(), agent: useId(), project: useId(), prompt: useId() }
 
   const [hosts, setHosts] = useState<HostItem[] | null>(null)
@@ -94,6 +103,12 @@ export default function NewSession() {
   const [workspace, setWorkspace] = useState<WorkspaceOptions | null>(() => {
     try { return localStorage.getItem('hennery.new-session-worktree') === 'true' ? { base: 'HEAD', files: [] } : null } catch { return null }
   })
+  const [previewState, setPreviewState] = useState<PreviewState>({ preview: null, choice: 'HEAD', revision: 'HEAD' })
+  /** A worktree whose preparation failed, kept for what comes next. */
+  const [kept, setKept] = useState<WorkspacePreparationFailure | null>(null)
+  const [keptBusy, setKeptBusy] = useState(false)
+  /** Sessions working in the chosen folder now. */
+  const [others, setOthers] = useState(0)
   const [initialText, setInitialText] = useState('')
 
   const [hats, setHats] = useState<HatItem[]>([])
@@ -210,14 +225,15 @@ export default function NewSession() {
         const actual = { ...got, agents: ids.map(id => got.agents.find(a => a.agent === id) ?? { agent: id, available: true, auth: 'unknown' as const, cli: 'given' as const }) }
         setChoices(actual)
         const usable = agentOptions(actual.agents).filter((o) => o.disabled === undefined)
-        setAgent(current => usable.some(o => o.agent === current) || (current === OTHER && got.other) ? current : (usable[0]?.agent ?? (got.other ? OTHER : '')))
+        const wanted = prefill.agent && usable.some(o => o.agent === prefill.agent) ? prefill.agent : null
+        setAgent(current => wanted ?? (usable.some(o => o.agent === current) || (current === OTHER && got.other) ? current : (usable[0]?.agent ?? (got.other ? OTHER : ''))))
       },
       (err) => live && setError(messageOf(err)),
     )
     return () => {
       live = false
     }
-  }, [client, hostId, hosts])
+  }, [client, hostId, hosts, prefill.agent])
 
   // The host's projects: the recents of the hat the chosen path resolves to
   // (the browse hat, or host default for All hats, until one is resolved),
@@ -273,6 +289,20 @@ export default function NewSession() {
 
   const entries = useMemo(() => (projects ? projectEntries(projects) : []), [projects])
   const host = hosts?.find((h) => h.host_id === hostId)
+  const resolvedPath = resolved.state === 'ok' && resolved.hostId === hostId && resolved.path === cwd ? resolved.resolution.canonical : null
+  useEffect(() => {
+    setOthers(0)
+    if (!resolvedPath) return
+    let live = true
+    client.request<SessionItem[] | { sessions?: SessionItem[]; items?: SessionItem[] }>('GET', '/api/sessions?lifecycle=active').then(
+      (page) => {
+        const sessions = Array.isArray(page) ? page : page?.sessions ?? page?.items ?? []
+        if (live) setOthers(sessions.filter((s) => s.host_id === hostId && s.cwd === resolvedPath && s.lifecycle === 'active').length)
+      },
+      () => { /* The count is a courtesy. */ },
+    )
+    return () => { live = false }
+  }, [client, hostId, resolvedPath])
   const browseRoot = projects?.home ?? host?.workspace_roots[0]
 
   function chooseHost(id: string) {
@@ -301,8 +331,9 @@ export default function NewSession() {
     try { sessionStorage.setItem(LAUNCH_DRAFT, JSON.stringify({ owner: draftOwner, host: hostId, cwd, prompt, agent, otherName, picks })) } catch { /* Current form remains usable. */ }
   }, [hostId, cwd, prompt, agent, otherName, picks, draftOwner, sameLogin])
   function chooseAgent(next: string) { if (next !== agent) { setAgent(next); setPicks({}); setNotice('Agent changed. Session setting choices were reset.') } }
-  const canStart = (workspace === null || /^[0-9a-f]{40,64}$/i.test(workspace.base)) && !busy && host?.connected === true && agentName !== '' && current?.exists === true && current.is_dir
-  const canRequestStart = canStart || pendingStart !== null || (!busy && host?.connected === true && agentName !== '' && browsePath !== null)
+  const ready = !busy && !keptBusy && host?.connected === true && agentName !== '' && current?.exists === true && current.is_dir
+  const canStart = ready && kept === null && (workspace === null || COMMIT.test(workspace.base))
+  const canRequestStart = canStart || pendingStart !== null || (!busy && kept === null && host?.connected === true && agentName !== '' && browsePath !== null)
   const form = useRef<HTMLFormElement>(null)
   function retainClosedStart(sessionId: string) {
     if (!sameLogin()) return
@@ -329,8 +360,8 @@ export default function NewSession() {
     void launch(e.currentTarget)
   }
 
-  async function launch(form: HTMLFormElement, launchPicks = picks) {
-    if (!canStart || busyRef.current || !sameLogin()) return
+  async function launch(form: HTMLFormElement, launchPicks = picks, existing?: string) {
+    if ((existing ? !ready : !canStart) || busyRef.current || !sameLogin()) return
     const config = requestFor(context, launchPicks)
     if (config === null) { setError('Choose an available session setting before starting.'); return }
     busyRef.current = true
@@ -351,9 +382,18 @@ export default function NewSession() {
       if (!sameLogin()) return
       try { localStorage.setItem('hennery.new-session-worktree', String(workspace !== null)) } catch { /* optional preference */ }
       const request: StartSessionRequest = { host_id: hostId, agent: agentName, cwd: current!.canonical, ...launchConfig }
-      sessionId = (await client.request<StartSessionResponse>('POST', '/api/sessions', { ...request, ...(workspace ? { workspace } : {}) })).session_id
+      const where = existing ? { workspace: { existing } } : workspace ? { workspace } : {}
+      sessionId = (await client.request<StartSessionResponse>('POST', '/api/sessions', { ...request, ...where })).session_id
     } catch (err) {
       if (!sameLogin()) return
+      const failure = preparationFailure(err)
+      if (failure) {
+        // The worktree is kept: the message stays, and the form says what to do with it.
+        busyRef.current = false
+        setBusy(false)
+        setKept(failure)
+        return
+      }
       if (err instanceof ApiFailure && err.code === 'delivery_unknown' && err.sessionId) {
         clearLauncherDraft(draftOwner)
         openSession(sessionHref(err.sessionId, { kind: 'start_unknown', kept: keepDraft(err.sessionId, prompt) }))
@@ -432,6 +472,31 @@ export default function NewSession() {
     openSession(sessionHref(sessionId))
   }
 
+  async function retryPreparation() {
+    if (!kept || !form.current) return
+    setKeptBusy(true)
+    try {
+      const again = await prepareAgain(client, kept, workspace)
+      if (!liveRef.current) return
+      if (again) { setKept(again); return }
+      setKept(null)
+      await launch(form.current, picks, kept.workspace_id)
+    } catch (err) {
+      if (liveRef.current) setError(startRefusal(err))
+    } finally { if (liveRef.current) setKeptBusy(false) }
+  }
+  async function startWithoutPreparation() {
+    if (!kept || !form.current) return
+    const id = kept.workspace_id
+    setKept(null)
+    await launch(form.current, picks, id)
+  }
+  async function removeKept() {
+    if (!kept) return
+    setKeptBusy(true)
+    try { await removeWorktree(client, kept); if (liveRef.current) setKept(null) } catch (err) { if (liveRef.current) setError(messageOf(err)) } finally { if (liveRef.current) setKeptBusy(false) }
+  }
+
   function retryWithDefault(key: string) {
     if (!form.current || recovery?.context !== context.key) return
     const next = { ...picks, [key]: null }
@@ -456,206 +521,197 @@ export default function NewSession() {
   })
 
   const options = choices ? agentOptions(choices.agents) : []
+  const agentWord = agentName ? (agent === OTHER ? agentName : agentLabel(agentName)) : 'The agent'
+  const project = projectName(current?.canonical)
+  const mono = (text: string) => <span className="t-mono"><bdi>{text}</bdi></span>
+  const sentence = kept ? 'The worktree is kept until you start or remove it.'
+    : hostsError !== null ? null
+    : hosts !== null && hosts.length === 0 ? 'Pair a host to start.'
+    : !host ? 'Pick a host to start.'
+    : !current ? 'Choose a project to start.'
+    : !current.exists || !current.is_dir ? 'Choose a folder that exists on the host.'
+    : workspace ? <>{agentWord} starts in a <b>new worktree</b> of <bdi>{project}</bdi> on <bdi>{host.name}</bdi>, {baseWords(previewState.choice, previewState.preview, previewState.revision, undefined, previewState.branch)}.</>
+    : <>{agentWord} starts in <b><bdi>{project}</bdi></b> on <bdi>{host.name}</bdi>{previewState.branch && <>, on {mono(previewState.branch)}</>}{others > 0 && <>, next to {others === 1 ? '1 other session' : `${others} other sessions`}</>}.</>
 
   return (
-    <form ref={form} className="new-session hn-accent-scope" style={{ ...accent, minHeight: startHeight }} data-start-pending={pendingStart !== null ? '' : undefined} onSubmit={start} aria-busy={busy} aria-labelledby="new-session-title" onChangeCapture={cancelPendingStart} onKeyDown={e => { if (!e.defaultPrevented && !e.repeat && !e.altKey && !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); if (canRequestStart) e.currentTarget.requestSubmit() } }}>
-      <div className="modal-head">
-        <div className="modal-eyebrow">Start a session</div>
-        <h1 className="modal-title" id="new-session-title">
-          New session
-        </h1>
-        <span className="launch-subtitle">Prefilled from your defaults</span>
-      </div>
-      <div className="modal-body"><fieldset className="launch-fields" aria-label="Session details" disabled={busy} inert={busy}>
-        {notice !== null && (
-          <p className="hint" role="status">
-            <bdi>{notice}</bdi>
-          </p>
-        )}
-
-        {hostId !== '' && (
-            <div className="field first-prompt">
-              <label className="field-label" htmlFor={ids.prompt}>
-                <Icon.Sparkle size={16} /> First prompt <span className="hint">optional</span>
-              </label>
-              <div className="prompt-box">
-                <textarea
-                  disabled={busy}
-                  id={ids.prompt}
-                  aria-label="First prompt optional"
-                  value={prompt}
-                  onChange={(e) => setPrompt(e.target.value)}
-                  placeholder={`What should ${agentName && agent !== OTHER ? agentLabel(agentName) : 'the agent'} work on?`}
-                />
-              </div>
-            </div>
-        )}
-        <div className="field launch-choice" role="group" aria-labelledby={ids.host}>
-          <div className="field-label" id={ids.host}>
-            <Icon.Terminal size={16} /> Host <span className="hint">where the agent runs</span>
-          </div>
-          {hostsError !== null ? (
-            <p className="form-error" role="alert">
-              <bdi>{hostsError}</bdi>
+    <form ref={form} className="ns-form hn-accent-scope" style={{ ...accent, minHeight: startHeight }} data-start-pending={pendingStart !== null ? '' : undefined} onSubmit={start} aria-busy={busy} aria-label="New session" aria-labelledby={NEW_SESSION_TITLE} onChangeCapture={cancelPendingStart} onKeyDown={e => { if (!e.defaultPrevented && !e.repeat && !e.altKey && !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); if (canRequestStart) e.currentTarget.requestSubmit() } }}>
+      <div className="ns-body">
+        <fieldset className="ns-fields" aria-label="Session details" disabled={busy} inert={busy}>
+          {kept && <PrepFailed failure={kept} busy={keptBusy || busy} onRetry={() => void retryPreparation()} onSkip={() => void startWithoutPreparation()} onRemove={() => void removeKept()} />}
+          {notice !== null && (
+            <p className="ns-note" role="status">
+              <Icon name="information-circle" size={16} /><bdi>{notice}</bdi>
             </p>
-          ) : hosts === null ? (
-            <p className="hint">Loading…</p>
-          ) : hosts.length === 0 ? (
-            <p className="hint">
-              No host is paired yet. <Link to="/settings/hosts">Pair one</Link>.
-            </p>
-          ) : (
-            <div className="seg">
-              {hosts.map((h) => (
-                <label
-                  key={h.host_id}
-                  className={'seg-item' + (hostId === h.host_id ? ' sel' : '')}
-                  title={h.connected ? h.name : `${h.name} · Offline`}
-                >
-                  <input type="radio" name={ids.host} value={h.host_id} checked={hostId === h.host_id} disabled={!h.connected} onChange={() => chooseHost(h.host_id)} />
-                  <span className={'seg-led ' + (h.connected ? 'led-run' : 'led-idle')} />
-                  <span>
-                    <span className="seg-name">
-                      <bdi>{h.name}</bdi>
-                    </span>
-                    {!h.connected && <span className="seg-host"> offline</span>}
-                  </span>
-                </label>
-              ))}
-            </div>
           )}
-        </div>
+          <div className="ns-ask">
+            <textarea
+              disabled={busy}
+              id={ids.prompt}
+              aria-label="First message, optional"
+              value={prompt}
+              onChange={(e) => setPrompt(e.target.value)}
+              placeholder={`What should ${agentName && agent !== OTHER ? agentLabel(agentName) : 'the agent'} do? You can also write this later.`}
+            />
+          </div>
 
-        {hostId !== '' && (
-          <>
-            <div className="field launch-choice" role="group" aria-labelledby={ids.agent}>
-              <div className="field-label" id={ids.agent}>
-                <Icon.Cpu size={16} /> Agent
-              </div>
-              {choices === null ? (
-                <p className="hint">Loading…</p>
-              ) : (
-                <div className="seg">
-                  {options.map((o) => (
-                    <label
-                      key={o.agent}
-                      className={'seg-item' + (agent === o.agent ? ' sel' : '')}
-                      title={o.disabled}
-                    >
-                      <input type="radio" name={ids.agent} value={o.agent} checked={agent === o.agent} disabled={o.disabled !== undefined} onChange={() => chooseAgent(o.agent)} />
-                      <span className="seg-name">
-                        <bdi>{o.label}</bdi>
-                      </span>
-                      {o.disabled !== undefined && (
-                        <span className="seg-host">
-                          <bdi>{o.disabled}</bdi>
-                        </span>
-                      )}
-                    </label>
-                  ))}
-                  {choices.other && (
-                    <label
-                      className={'seg-item' + (agent === OTHER ? ' sel' : '')}
-                    >
-                      <input type="radio" name={ids.agent} value={OTHER} checked={agent === OTHER} onChange={() => chooseAgent(OTHER)} />
-                      <span className="seg-name">Other…</span>
-                    </label>
-                  )}
+          <section className="ns">
+            <div className="ns-h"><h3 id={ids.project}>Project</h3></div>
+            <div className="ns-row">
+              {hostId !== '' ? (
+                <div className="ns-sel ns-project">
+                  <ProjectPicker
+                    ref={picker}
+                    onBrowsePath={setBrowsePath}
+                    key={hostId}
+                    hostId={hostId}
+                    entries={entries}
+                    browseRoot={browseRoot}
+                    initialText={initialText}
+                    onChange={setCwd}
+                    labelledBy={ids.project}
+                    recentHat={projects?.recents.length ? hatName(projects.recents_hat_id) : undefined}
+                  />
                 </div>
+              ) : (
+                <div className="ns-sel ns-project ns-project-empty" aria-labelledby={ids.project}><Icon name="folder" size={16} /><span><strong>{hosts === null && hostsError === null ? 'Loading…' : 'Pick a host first'}</strong><span>The project is one of its folders</span></span></div>
               )}
-              {agent === OTHER && (
-                <div className="path-input">
+              <HostSelect hosts={hosts} hostsError={hostsError} hostId={hostId} onChoose={chooseHost} disabled={busy} />
+            </div>
+            {projects?.partial && <p className="ns-note"><Icon name="information-circle" size={16} /><span>The host listed only some of its repositories.</span></p>}
+            {projectsError !== null && (
+              <p className="ns-note ns-note-fail" role="alert">
+                <Icon name="exclamation-circle" size={16} /><span>Projects could not be listed: <bdi>{projectsError}</bdi> You can still type a path.</span>
+              </p>
+            )}
+            <HatNote resolved={resolved} hats={hats} />
+            {current && <SourcePolicyPrediction policy={sourcePolicyFor(hats.find(h => h.id === current.hat_id), agentName).policy} host={host} agent={agentName} />}
+          </section>
+
+          {hostId !== '' && (
+            <WhereItWorks source={{ host_id: hostId, cwd: current?.canonical }} value={workspace} onChange={setWorkspace} others={others} project={project} disabled={busy || kept !== null} onPreview={setPreviewState} />
+          )}
+
+          {hostId !== '' && (
+            <section className="ns ns-agent">
+              <div className="ns-h"><h3 id={ids.agent}>Agent</h3></div>
+              <div className="ns-row ns-agent-row">
+                {choices === null ? (
+                  <p className="ns-note" role="status"><Icon name="clock" size={16} /><span>Loading…</span></p>
+                ) : (
+                  <div className="ui-seg" role="radiogroup" aria-labelledby={ids.agent}>
+                    {options.map((o) => (
+                      <label key={o.agent} className={agent === o.agent ? 'on' : undefined} title={o.disabled}>
+                        <input type="radio" name={ids.agent} value={o.agent} checked={agent === o.agent} disabled={o.disabled !== undefined} onChange={() => chooseAgent(o.agent)} />
+                        <bdi>{o.label}</bdi>{o.disabled !== undefined && <span className="sr-only"> <bdi>{o.disabled}</bdi></span>}
+                      </label>
+                    ))}
+                    {choices.other && (
+                      <label className={agent === OTHER ? 'on' : undefined}>
+                        <input type="radio" name={ids.agent} value={OTHER} checked={agent === OTHER} onChange={() => chooseAgent(OTHER)} />
+                        Other…
+                      </label>
+                    )}
+                  </div>
+                )}
+                {agent === OTHER && (
                   <input
                     aria-label="Agent name"
-                    className="agent-name-input"
+                    className="text-input agent-name-input"
                     value={otherName}
                     onChange={(e) => setOtherName(e.target.value)}
                     placeholder="The agent's name on the host"
                     spellCheck={false}
                   />
-                </div>
-              )}
-            </div>
-
-            <div className="field">
-              <div className="field-label" id={ids.project}>
-                <Icon.Folder size={16} /> Project <span className="hint">type a name, or a path</span>
+                )}
+                {current && <LaunchConfig context={context} picks={picks} onPicks={setPicks} expanded={expanded} onExpanded={setExpanded} />}
+                {current && <Link className="btn btn-ghost btn-sm launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/settings/defaults?${new URLSearchParams({ host: hostId, cwd: current.canonical, agent: agentName, hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
               </div>
-              <ProjectPicker
-                ref={picker}
-                onBrowsePath={setBrowsePath}
-                inline
-                key={hostId}
-                hostId={hostId}
-                entries={entries}
-                browseRoot={browseRoot}
-                initialText={initialText}
-                onChange={setCwd}
-                labelledBy={ids.project}
-                recentHat={projects?.recents.length ? hatName(projects.recents_hat_id) : undefined}
-              />
-              {projects?.partial && <div className="picker-path">The host listed only some of its repositories.</div>}
-              {projectsError !== null && (
-                <div className="picker-path" role="alert">
-                  Projects could not be listed: <bdi>{projectsError}</bdi> You can still type a path.
-                </div>
-              )}
-              <HatPreview resolved={resolved} hatName={hatName} />
-              {current && <SourcePolicyPrediction policy={sourcePolicyFor(hats.find(h => h.id === current.hat_id), agentName).policy} host={host} agent={agentName} />}
-            </div>
-
-            <WorkspaceOptionsEditor source={{ host_id: hostId, cwd: current?.canonical }} value={workspace} onChange={setWorkspace} />
-            {current && <LaunchConfig context={context} picks={picks} onPicks={setPicks} expanded={expanded} onExpanded={setExpanded} />}
-
-          </>
-        )}
-      </fieldset>
-      {recovery?.context === context.key && <div className="config-recovery">
-        {error !== null && <p className="form-error" role="alert"><bdi>{error}</bdi></p>}
-        <p>The first prompt was kept as a draft. <Link to={sessionHref(recovery.sessionId)}>Review started session</Link></p>
-        {recovery.choices.map(choice => <button key={choice.key} type="button" className="btn btn-secondary" disabled={!canStart} onClick={() => retryWithDefault(choice.key)}>Start with agent default for {choice.label}</button>)}
-      </div>}
+              {choices !== null && options.length === 0 && !choices.other && <p className="ns-note" role="status"><Icon name="information-circle" size={16} /><span>This host offers no agent.</span></p>}
+            </section>
+          )}
+        </fieldset>
+        {recovery?.context === context.key && <div className="config-recovery">
+          {error !== null && <p className="form-error" role="alert"><bdi>{error}</bdi></p>}
+          <p>The first prompt was kept as a draft. <Link to={sessionHref(recovery.sessionId)}>Review started session</Link></p>
+          {recovery.choices.map(choice => <button key={choice.key} type="button" className="btn btn-secondary" disabled={!canStart} onClick={() => retryWithDefault(choice.key)}>Start with agent default for {choice.label}</button>)}
+        </div>}
       </div>
-      <div className="modal-foot">
-        {current && <Link className="btn btn-ghost launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/settings/defaults?${new URLSearchParams({ host: hostId, cwd: current.canonical, agent: agentName, hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
+      <footer className="ns-foot">
+        {pendingStart !== null ? <p role="status">Preparing session…</p> : <p>{sentence}</p>}
         {error !== null && recovery?.context !== context.key && (
           <p className="form-error" role="alert">
             <bdi>{error}</bdi>
           </p>
         )}
-        {pendingStart !== null && <p className="hint" role="status">Preparing session…</p>}
         {startCancelled && <p className="hint" role="status">Start cancelled. Review your choices, then start again.</p>}
-        <div className="spacer" />
-        <button type="submit" className="btn btn-primary" aria-busy={busy || pendingStart !== null} aria-label={busy ? 'Starting…' : 'Start session'} disabled={!canRequestStart}>
-          <Icon.Bolt size={16} /> {busy ? 'Starting…' : 'Start session'}
-        </button>
-      </div>
+        <div>
+          <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => navigate(launcherReturn(), { replace: true })}>Cancel</button>
+          <button type="submit" className="btn btn-primary" aria-busy={busy || pendingStart !== null} aria-label={busy ? 'Starting…' : 'Start session'} disabled={!canRequestStart}>
+            {busy ? 'Starting…' : 'Start session'}<kbd aria-hidden="true">⌘↵</kbd>
+          </button>
+        </div>
+      </footer>
     </form>
   )
 }
 
-/** Where the session will land: its hat, before it starts. */
-function HatPreview({ resolved, hatName }: { resolved: Resolved; hatName: (id: string) => string }) {
+/** The host a session runs on: a selector with the paired hosts, connected
+ *  ones first and offline ones named but not choosable. */
+function HostSelect({ hosts, hostsError, hostId, onChoose, disabled }: { hosts: HostItem[] | null; hostsError: string | null; hostId: string; onChoose: (id: string) => void; disabled?: boolean }) {
+  const [open, setOpen] = useState(false)
+  const wrap = useRef<HTMLDivElement>(null)
+  const listId = useId()
+  useEffect(() => {
+    if (!open) return
+    const outside = (event: PointerEvent) => { if (!(event.target instanceof Node) || !wrap.current?.contains(event.target)) setOpen(false) }
+    document.addEventListener('pointerdown', outside)
+    return () => document.removeEventListener('pointerdown', outside)
+  }, [open])
+  const host = hosts?.find((h) => h.host_id === hostId)
+  const empty = hosts !== null && hosts.length === 0
+  const choose = (h: HostItem) => { if (!h.connected) return; onChoose(h.host_id); setOpen(false); wrap.current?.querySelector<HTMLButtonElement>('button')?.focus() }
+  return (
+    <div className="ns-host-wrap" ref={wrap} onKeyDown={event => { if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); setOpen(false); wrap.current?.querySelector<HTMLButtonElement>('button')?.focus() } }}>
+      <button type="button" className="ns-sel ns-host" aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? listId : undefined} disabled={disabled || hosts === null || empty} onClick={() => setOpen((o) => !o)}>
+        <i className={'led' + (host?.connected ? '' : ' led-off')} aria-hidden="true" />
+        <span>
+          <strong><bdi>{host?.name ?? (hostsError !== null ? 'No host' : hosts === null ? 'Loading…' : empty ? 'No host paired' : 'Pick a host')}</bdi></strong>
+          <span>Host</span>
+        </span>
+        <Icon name="chevron-down" size={16} />
+      </button>
+      {hostsError !== null && <p className="ns-note ns-note-fail" role="alert"><Icon name="exclamation-circle" size={16} /><bdi>{hostsError}</bdi></p>}
+      {empty && <p className="ns-note"><Icon name="information-circle" size={16} /><span>No host is paired yet. <Link to="/settings/hosts">Pair one</Link>.</span></p>}
+      {open && hosts && (
+        <ul className="ppop ns-host-list" id={listId} role="listbox" aria-label="Host">
+          {hosts.map((h) => (
+            <li key={h.host_id} role="option" aria-selected={h.host_id === hostId} aria-disabled={!h.connected || undefined} tabIndex={0} title={h.connected ? h.name : `${h.name} · Offline`} onClick={() => choose(h)} onKeyDown={event => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); choose(h) } }}>
+              <i className={'led' + (h.connected ? '' : ' led-off')} aria-hidden="true" />
+              <span><strong><bdi>{h.name}</bdi></strong>{!h.connected && <span>Offline</span>}</span>
+              {h.host_id === hostId && <Icon name="check" size={16} />}
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
+/** The hat the project resolves to, as a line under it. */
+function HatNote({ resolved, hats }: { resolved: Resolved; hats: HatItem[] }) {
   if (resolved.state === 'idle') return null
   if (resolved.state === 'pending') {
-    return (
-      <p className="picker-path" role="status">
-        Finding the hat…
-      </p>
-    )
+    return <p className="ns-note" role="status"><Icon name="clock" size={16} /><span>Finding the hat…</span></p>
   }
   if (resolved.state === 'failed') {
-    return (
-      <p className="form-error" role="alert">
-        <bdi>{resolved.error}</bdi>
-      </p>
-    )
+    return <p className="ns-note ns-note-fail" role="alert"><Icon name="exclamation-circle" size={16} /><bdi>{resolved.error}</bdi></p>
   }
   const { resolution } = resolved
+  const hat = hats.find((h) => h.id === resolution.hat_id)
   return (
-    <p className="picker-path" role="status">
-      Starts in the hat <b><bdi>{hatName(resolution.hat_id)}</bdi></b> at <span className="launch-path"><bdi>{resolution.canonical}</bdi></span>
-      {!resolution.exists ? ': this directory does not exist yet' : !resolution.is_dir ? ': this is not a directory' : ''}
+    <p className="ns-note" role="status">
+      <HatChip colour={hat?.colour}><bdi>{hat?.name ?? resolution.hat_id}</bdi></HatChip>
+      <span>{!resolution.exists ? <>This directory does not exist yet: <span className="t-mono"><bdi>{resolution.canonical}</bdi></span>.</> : !resolution.is_dir ? <>This is not a directory: <span className="t-mono"><bdi>{resolution.canonical}</bdi></span>.</> : 'The hat comes from the folder.'}</span>
     </p>
   )
 }

@@ -1,4 +1,4 @@
-import WorkspaceOptionsEditor, { type WorkspaceOptions } from './WorkspaceOptions'
+import NewLikeThisDialog from './NewLikeThisDialog'
 import SessionName from './SessionNames'
 // Shared session actions (frontend spec §6.6): inline in the header,
 // or portalled beside a list row. Both use the same guards and requests.
@@ -30,7 +30,6 @@ import { Icon } from './ui'
 import ConfirmDialog from './ConfirmDialog'
 import PinSessionAction from './PinSessionAction'
 import { closeRefusal, deleteRefusal, parkRefusal } from './sessionWords'
-import { useNewLikeThis } from '../hooks/useNewLikeThis'
 
 export interface RowDisclosure {
   anchor: HTMLButtonElement
@@ -77,11 +76,7 @@ export default function SessionMenu({ id, lifecycle, family, queuedCount = 0, ca
   const [archiveConfirmation, setArchiveConfirmation] = useState<'close' | 'archive' | null>(null)
   const [actionBusy, setBusy] = useState(false)
   const [workspaceDialog, setWorkspaceDialog] = useState(false)
-  const [workspace, setWorkspace] = useState<WorkspaceOptions | null>(() => {
-    try { return localStorage.getItem('hennery.new-like-worktree') === 'false' ? null : { base: 'HEAD', files: [] } } catch { return { base: 'HEAD', files: [] } }
-  })
-  const like = useNewLikeThis(id, row ? () => row.anchor.isConnected : undefined)
-  const busy = actionBusy || like.busy
+  const busy = actionBusy
   const [error, setError] = useState<string | null>(null)
   const [hold, setHold] = useState<IdleHoldState | null>(null)
   const [pinBusy, setPinBusy] = useState(false)
@@ -335,16 +330,12 @@ export default function SessionMenu({ id, lifecycle, family, queuedCount = 0, ca
         <Icon name="ellipsis-horizontal" size={18} />
       </button>}
       {row ? entries && createPortal(entries, document.body) : entries}
-      {like.busy && <span className="session-like-pending" role="status">Starting session…</span>}
-      {(error || like.error) && (
+      {error && (
         <p className={row ? "form-error list-note" : "form-error session-menu-error"} role="alert">
-          <bdi>{error || like.error}</bdi>
+          <bdi>{error}</bdi>
         </p>
       )}
-      {workspaceDialog && createPortal(<ConfirmDialog title="New like this" confirm="Start session" disabled={workspace !== null && !/^[0-9a-f]{40,64}$/i.test(workspace.base)} action={async () => {
-        try { localStorage.setItem('hennery.new-like-worktree', String(workspace !== null)) } catch { /* preference is optional */ }
-        await like.start(workspace)
-      }} onClose={() => setWorkspaceDialog(false)}><WorkspaceOptionsEditor source={{ session_id: id }} value={workspace} onChange={setWorkspace} /></ConfirmDialog>, document.body)}
+      {workspaceDialog && createPortal(<NewLikeThisDialog id={id} lifecycle={lifecycle} onClose={() => setWorkspaceDialog(false)} sourceIsCurrent={row ? () => row.anchor.isConnected : undefined} />, document.body)}
       {row ? archiveDialog && createPortal(archiveDialog, document.body) : archiveDialog}
       {row ? confirmation && createPortal(confirmation, document.body) : confirmation}
     </div>

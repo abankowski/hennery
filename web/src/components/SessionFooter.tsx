@@ -70,7 +70,7 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
       <div className="resume-bar session-footer sbar warn" role="status">
         <Icon name="signal-slash" size={18} />
         <div className="session-footer-text">
-          <strong className="txt"><bdi>{hostName ?? 'The host'}</bdi> is offline</strong>
+          <strong className="txt">{hostName ?? 'The host'} is offline</strong>
           <span className="sbar-sub">The agent may still be working there. You see it again when the host connects.</span>
         </div>
       </div>

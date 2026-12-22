@@ -44,7 +44,7 @@ it('Escape first dismisses project suggestions without losing the unsent launch 
   })
   render(<App fetchImpl={fixture.fetch} />)
   const dialog = await screen.findByRole('dialog', { name: 'New session' })
-  const prompt = await within(dialog).findByRole('textbox', { name: /^First prompt/ })
+  const prompt = await within(dialog).findByRole('textbox', { name: /^First message/ })
   fireEvent.change(prompt, { target: { value: 'Preserve this unsent launch brief' } })
   const project = await within(dialog).findByRole('combobox', { name: /^Project/ })
   fireEvent.change(project, { target: { value: 'project' } })
