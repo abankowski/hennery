@@ -137,6 +137,13 @@ describe('the agent page', () => {
     const laptop = within(screen.getByRole('table', { name: 'What each host uses' })).getByRole('rowheader', { name: 'laptop' }).closest('tr') as HTMLElement
     expect(within(laptop).getAllByRole('cell')[0]).toHaveTextContent('haiku')
   })
+  it('reads a host live when nothing is saved for its home folder yet', async () => {
+    const server = open('/settings/agents/claude', { [CATALOG]: json(200, { ...catalog, freshness: 'unknown', config_options: [], defaults: {} }), ['POST /api/hosts/host-1/runtime-catalog?agent=claude&cwd=%2Fhome%2Fu']: json(200, catalog) })
+    const table = await screen.findByRole('table', { name: 'What each host uses' })
+    const laptop = (await within(table).findByRole('rowheader', { name: 'laptop' })).closest('tr') as HTMLElement
+    await waitFor(() => expect(within(laptop).getAllByRole('cell')[0]).toHaveTextContent('opus'))
+    expect(server.sent.filter(s => s.method === 'POST' && s.path.includes('runtime-catalog'))).toHaveLength(1)
+  })
   it('compares every value side by side: bold where a hat sets it, grey where it follows the host', async () => {
     open('/settings/agents/claude?tab=compare')
     const table = await screen.findByRole('table', { name: 'All settings, all hats' })

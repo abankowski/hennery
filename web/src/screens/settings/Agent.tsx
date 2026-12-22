@@ -58,7 +58,10 @@ export default function AgentPage({ agent }: { agent: string }) {
       try {
         const home = homes.current[host.host_id] ?? ((await client.request<HostProjects>('GET', `/api/hosts/${encodeURIComponent(host.host_id)}/projects`).then(p => p.home, () => '')) || host.workspace_roots[0] || '/')
         homes.current[host.host_id] = home
-        put({ host, catalog: await runtimeCatalog(client, host.host_id, agent, home, undefined, again) })
+        // Nothing saved for the home folder yet: read the host now, once.
+        let catalog = await runtimeCatalog(client, host.host_id, agent, home, undefined, again)
+        if (!again && catalog.freshness === 'unknown') catalog = await runtimeCatalog(client, host.host_id, agent, home, undefined, true)
+        put({ host, catalog })
       } catch (err) { put({ host, catalog: null, error: messageOf(err) }) }
     }))
     if (current === generation.current) setReading(false)

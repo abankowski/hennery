@@ -214,7 +214,7 @@ for (const width of [390, 1280]) for (const appearance of ['light', 'dark'] as c
       // Both hosts are read in their home folders: the model row offers every model either host has.
       await expect(editor.getByLabel('Model', { exact: true })).toBeEnabled()
       await expect(page.getByRole('table', { name: 'What each host uses', exact: true }).or(page.getByRole('table', { name: 'Result per host', exact: true }))).toBeVisible()
-      await expect(editor.getByLabel('Model', { exact: true }).locator('option')).toContainText(['sonnet', 'other'])
+      for (const model of ['sonnet', 'other']) await expect(editor.getByLabel('Model', { exact: true }).getByRole('option', { name: model, exact: true })).toHaveCount(1)
       await capture(page, `defaults-context-${width}-${appearance}`)
       await editor.getByLabel('Model', { exact: true }).selectOption('sonnet')
       await editor.getByLabel('Effort', { exact: true }).selectOption('high')
