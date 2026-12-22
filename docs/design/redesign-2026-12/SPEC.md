@@ -63,6 +63,8 @@ Boards: `SessionOpen`, `SessionDetails`, `SessionOpenPhone`, `SessionAsk`, `Sess
 
 ### 5.1 Conversation history (long sessions and long turns)
 
+**Not in the redesign release.** This is a new feature with its own branch and release, together with the "Conversation history" group on the hat page (section 9) and points 10-12 of section 11. The redesign ships with the current history behaviour.
+
 Boards: `History`, `HistoryOlder`, `HistoryLimit`, `HistoryLimitDark`, `HistoryPhone`, `HistoryStates`; setting: `SettingsHatHistory`, `SettingsHat`.
 
 Today a session opens with its last 20 whole turns (up to 32 MiB), and a turn stops at 2,000 items: the start stays and the newest part, with the final answer, is lost. Replace both.
