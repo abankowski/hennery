@@ -24,8 +24,11 @@ const options = [
   ...[['mode', 'plan'], ['effort', 'high']].map(([id, value]) => ({ id, category: id === 'mode' ? 'mode' : 'thought_level', type: 'select', name: id, currentValue: value, options: [{ value, name: value }] })),
   { id: 'fast', name: 'Fast', type: 'boolean', currentValue: false },
 ]
-function server(post: () => Response | Promise<Response> = () => json({ session_id: 'new/a', hat_id: 'hat', config }, 202), actual = config) {
+type Call = { method: string; path: string }
+function server(post: () => Response | Promise<Response> = () => json({ session_id: 'new/a', hat_id: 'hat', config }, 202), actual = config, extra?: (call: Call) => Response | Promise<Response> | undefined) {
   return routed(call => {
+    const taken = extra?.(call)
+    if (taken) return taken
     if (call.method === 'POST') return post()
     if (call.path.endsWith('/idle-hold')) return json({ pinned: false, held: false, family_active: false, notices_pending: false })
     if (call.path.endsWith('/catalog')) return json({ session_id: 'new/a', config_options: options, commands: [], ...actual })
@@ -136,6 +139,91 @@ describe('New like this', () => {
     await act(async () => { finish(json({ session_id: 'new/a', hat_id: 'hat', config }, 202)) })
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(location.pathname).toBe('/sessions')
+  })
+  // The first message goes out after the start is confirmed. A dialog closed
+  // meanwhile (or a view left) may not navigate once it lands; the message
+  // stays the new session's draft whenever it was not delivered.
+  const sending = () => {
+    let finish!: (response: Response) => void
+    const s = server(undefined, config, call => call.method === 'POST' && call.path.endsWith('/prompt') ? new Promise<Response>(resolve => { finish = resolve }) : undefined)
+    const begin = async () => {
+      render(<SessionRow session={source} now={0} selected={false} />, { wrapper: s.wrapper })
+      fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+      fireEvent.click(screen.getByRole('button', { name: 'New like this' }))
+      fireEvent.click(await screen.findByRole('radio', { name: 'In the same folder' }))
+      fireEvent.change(screen.getByLabelText('First message, optional'), { target: { value: 'Carry on from here' } })
+      fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+      await waitFor(() => expect(finish).toBeDefined())
+    }
+    const close = async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    }
+    const answer = async (response: Response) => {
+      await act(async () => { finish(response) })
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    return { s, begin, close, answer }
+  }
+  it('does not navigate when the dialog was closed while the first message was being sent', async () => {
+    const { begin, close, answer } = sending()
+    await begin()
+    await close()
+    navigate('/work')
+    await answer(json({ delivered: true }, 200))
+    expect(location.pathname).toBe('/work')
+    expect(loadDraft('new/a')).toBe('')
+  })
+  it('keeps the first message as the draft when its sending fails after the dialog was closed', async () => {
+    const { begin, close, answer } = sending()
+    await begin()
+    await close()
+    await answer(json({ code: 'host_offline', message: 'Host offline' }, 503))
+    expect(location.pathname).toBe('/sessions')
+    expect(loadDraft('new/a')).toBe('Carry on from here')
+  })
+  it('does not keep the first message after signing out while it was being sent', async () => {
+    const { begin, answer } = sending()
+    await begin()
+    forgetAllDrafts()
+    await answer(json({ code: 'host_offline', message: 'Host offline' }, 503))
+    expect(location.pathname).toBe('/sessions')
+    expect(loadDraft('new/a')).toBe('')
+  })
+  it('keeps the first message as the draft when the settings were not confirmed after the dialog was closed', async () => {
+    let finish!: (response: Response) => void
+    const s = server(undefined, config, call => call.path.endsWith('/catalog') ? new Promise<Response>(resolve => { finish = resolve }) : undefined)
+    render(<SessionRow session={source} now={0} selected={false} />, { wrapper: s.wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New like this' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'In the same folder' }))
+    fireEvent.change(screen.getByLabelText('First message, optional'), { target: { value: 'Carry on from here' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    await waitFor(() => expect(finish).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await act(async () => { finish(json({ session_id: 'new/a', config_options: options, commands: [], ...config, model: 'a' })) })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(location.pathname).toBe('/sessions')
+    expect(loadDraft('new/a')).toBe('Carry on from here')
+    expect(s.calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
+  it('keeps the first message as the draft of a session whose delivery is unknown after the dialog was closed', async () => {
+    let finish!: (response: Response) => void
+    const s = server(() => new Promise(resolve => { finish = resolve }))
+    render(<SessionRow session={source} now={0} selected={false} />, { wrapper: s.wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New like this' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'In the same folder' }))
+    fireEvent.change(screen.getByLabelText('First message, optional'), { target: { value: 'Carry on from here' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    await waitFor(() => expect(finish).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await act(async () => { finish(json({ code: 'delivery_unknown', message: 'Disconnected', session_id: 'new/a' }, 503)) })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(location.pathname).toBe('/sessions')
+    expect(loadDraft('new/a')).toBe('Carry on from here')
   })
   it('keeps a clamped setting visible as a settings notice without claiming a saved prompt', async () => {
     const s = server(undefined, { ...config, model: 'a' })
