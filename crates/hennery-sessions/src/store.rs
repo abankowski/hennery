@@ -529,6 +529,19 @@ END;",
         workspace_id TEXT NOT NULL,
         PRIMARY KEY(owner_id, session_id)
      );",
+    // The latest account and limits each session's adapter reported
+    // (redesign 2026-12 §11.8): one row per session, replaced whole.
+    // `account_key` is `<agent>:<lowercased email, else label>`, NULL when
+    // the adapter named no account; `reported_at` is when the collector
+    // took the report, the host's own time being inside it.
+    "CREATE TABLE IF NOT EXISTS quota_reports(
+        owner_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        account_key TEXT,
+        report TEXT NOT NULL,
+        reported_at TEXT NOT NULL,
+        PRIMARY KEY(owner_id, session_id)
+     );",
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
@@ -3301,6 +3314,48 @@ impl Store {
         })
     }
 
+    /// Every session's latest account report (redesign 2026-12 §11.8),
+    /// newest first, for sessions that are listed: not deleted, not of a
+    /// purged hat.
+    pub fn quota_rows(&self) -> Result<Vec<crate::account_usage::QuotaRow>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT q.session_id, s.hat_id, s.host_id, s.agent, q.account_key, q.report, q.reported_at
+             FROM quota_reports q JOIN sessions s ON s.id = q.session_id AND s.owner_id = q.owner_id
+             WHERE q.owner_id = ?1 AND s.lifecycle <> 'deleted'
+               AND NOT EXISTS (SELECT 1 FROM purged_hats h WHERE h.owner_id = ?1 AND h.hat_id = s.hat_id)
+             ORDER BY q.reported_at DESC, q.session_id",
+        )?;
+        let rows = stmt.query_map([&self.owner], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, String>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (session_id, hat_id, host_id, agent, account_key, report, reported_at) = row?;
+            let Ok(report) = serde_json::from_str(&report) else {
+                continue;
+            };
+            out.push(crate::account_usage::QuotaRow {
+                session_id,
+                hat_id,
+                host_id,
+                agent,
+                account_key,
+                report,
+                reported_at,
+            });
+        }
+        Ok(out)
+    }
+
     /// Undo `open_turn` after the host rejected the prompt. The turn's
     /// images go with it unless something else of the owner's shows them
     /// (plan 9a decision 6): their rows in this transaction, their files
@@ -3593,6 +3648,10 @@ impl Store {
         tx.execute(
             "DELETE FROM events WHERE session_id = ?1 AND owner_id = ?2",
             [session_id, &self.owner],
+        )?;
+        tx.execute(
+            "DELETE FROM quota_reports WHERE owner_id = ?1 AND session_id = ?2",
+            params![self.owner, session_id],
         )?;
         tx.execute(
             "DELETE FROM session_artifacts WHERE owner_id = ?1 AND session_id=?2",
@@ -5075,6 +5134,30 @@ impl Store {
                     mark_unapplied(&tx, &self.owner, fact_id)?;
                 }
             }
+            // The session's latest report replaces the one before (a whole
+            // snapshot, redesign 2026-12 §11.8). Stored as the idempotency
+            // key only: the transcript shows no limits, and a report does
+            // not move the session up the list. A malformed one is kept as
+            // the key and changes nothing.
+            SessionBody::QuotaStatus { report } => {
+                if report.valid() && fact_applies(&tx, &self.owner, session_id, None)? {
+                    let agent: String = tx.query_row(
+                        "SELECT agent FROM sessions WHERE id = ?1 AND owner_id = ?2",
+                        params![session_id, self.owner],
+                        |r| r.get(0),
+                    )?;
+                    let key = crate::account_usage::account_key(&agent, report.account.as_ref());
+                    tx.execute(
+                        "INSERT INTO quota_reports(owner_id, session_id, account_key, report, reported_at)
+                         VALUES (?1, ?2, ?3, ?4, ?5)
+                         ON CONFLICT(owner_id, session_id) DO UPDATE SET account_key = excluded.account_key,
+                             report = excluded.report, reported_at = excluded.reported_at",
+                        params![self.owner, session_id, key, serde_json::to_string(report)?, ts],
+                    )?;
+                }
+                created.clear();
+                mark_unapplied(&tx, &self.owner, fact_id)?;
+            }
             SessionBody::ProjectRoot { project_root } => {
                 let changed = if hennery_proto::rest::valid_project_root(project_root)
                     && fact_applies(&tx, &self.owner, session_id, None)?
@@ -5861,6 +5944,7 @@ fn body_kind(body: &SessionBody) -> &'static str {
         SessionBody::SteeringResult { .. } => "steering_result",
         SessionBody::GitState { .. } => "git_state",
         SessionBody::ProjectRoot { .. } => "project_root",
+        SessionBody::QuotaStatus { .. } => "quota_status",
     }
 }
 

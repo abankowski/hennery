@@ -131,6 +131,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stream/sessions/{id}", get(stream_session))
         .route("/api/attachments/{sha256}", get(attachment))
         .route("/api/settings/attachments", get(attachment_usage))
+        .route("/api/usage/accounts", get(crate::account_usage::accounts))
         .route("/api/settings/host-removals", get(host_removals))
         .route(
             "/api/settings/host-removals/{id}",

@@ -67,6 +67,46 @@ categories. It is shown only when both cache categories are known. It is a
 token share, not a request hit rate. There is no cache expiry countdown,
 automatic warming, exact miss-cause diagnosis or claimed dollar savings.
 
+## Usage per account
+
+Plan limits belong to the account an adapter is signed in to, not to a
+session (redesign 2026-12 §8, §11.8). The bundled adapters report them over
+the unstable ACP `quota/status` request and `quota/status_update`
+notification (`{pools: [{poolId, label?, state?, meters: [{meterId, label?,
+usedPercent?, window?, resetsAt?, status?}]}]}`), and the account over
+`auth/status` and `auth/status_update` (`{state, accounts: [{label, email?,
+organization?, active?, _meta?}]}`). A host that handles them announces the
+`unstable_quota` capability.
+
+- After the start and after each turn, the host asks `auth/status` and
+  `quota/status`, each only if the adapter advertised it in `initialize`,
+  off the actor and bounded (20 s); a push is taken in as it arrives. The
+  host keeps the latest account and pools and sends a `quota_status`
+  session frame with the whole snapshot when it differs from the last one
+  sent. A read that fails keeps the last one. An adapter without the
+  methods causes no frame.
+- The collector keeps one row per session (`quota_reports`): the latest
+  report, when it took it, and the account key, `<agent>:<email>`
+  lowercased or `<agent>:<label>` without an email. A `quota_status` is
+  not listed in the transcript and does not move the session up the list;
+  a malformed one is kept as the idempotency key only. Deleting the session
+  deletes its row.
+- `GET /api/usage/accounts` returns `UsageAccounts`: one `AccountUsage` per
+  account (its newest report's pools, when it was reported, the hats that
+  use it and on which hosts), closest to a limit first; a `HatAccount` per
+  hat, host and agent from the latest reporting session of each, with no
+  account id when the adapter named none; and the ids of the connected
+  hosts whose version reports no limits.
+- The web reads it every minute while visible: the rail shows one ring per
+  account grouped by agent, with the hat letters that use it, dashed with
+  no reading, faded when the report is over an hour old, the reset time in
+  place of the percentage when a limit is reached; Settings › Usage shows a
+  card per account with its meters and reset times and the table of which
+  account each hat uses on each host.
+
+Nothing here is verified beyond its shape: the account is what the adapter
+said it is, and the percentages are the provider's own readings.
+
 ## Requested retention
 
 The operator may save Inherit, five minutes or one hour for a session's main

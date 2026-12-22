@@ -269,6 +269,59 @@ fn without_family_invalidations(events: &[EventDto]) -> Vec<&EventDto> {
         .collect()
 }
 
+/// Redesign 2026-12 §11.8: with an adapter that reports its account and
+/// limits, `GET /api/usage/accounts` lists the account once with the hat
+/// and host that use it, and the hat's row names it; the host announces
+/// `unstable_quota`, so it is not among the hosts without it.
+#[tokio::test]
+async fn usage_per_account_lists_the_account_a_sessions_adapter_reports() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let collector = Collector::start(&dir.path().join("hennery.db"), None).await;
+    let c = client(&collector);
+    let script = FakeScript {
+        quota_status: Some(json!({"pools":[{"poolId":"plan","label":"Plan usage","meters":[
+            {"meterId":"five_hour","label":"5-hour limit","usedPercent":62.0,"window":"PT5H","resetsAt":"2026-12-22T17:55:00Z"}
+        ]}]})),
+        auth_status: Some(json!({"state":"authenticated","accounts":[
+            {"label":"Claude Max","email":"me@example.com","active":true,"_meta":{"claudeCode":{"kind":"claude_ai","plan":"max"}}}
+        ]})),
+        ..Default::default()
+    };
+    let host = start_host(collector.addr, &dir.path().join("host"), &script);
+    wait_host_connected(&c, &collector).await;
+    let session = start_session(&c, &collector).await;
+    let url = collector.url("/api/usage/accounts");
+    let usage: hennery_proto::usage::UsageAccounts = wait_for("the account report", || async {
+        let usage: hennery_proto::usage::UsageAccounts = c.get(&url).send().await.ok()?.json().await.ok()?;
+        (!usage.accounts.is_empty()).then_some(usage)
+    })
+    .await;
+    assert_eq!(usage.accounts.len(), 1);
+    let account = &usage.accounts[0];
+    assert_eq!(account.id, "fake:me@example.com");
+    assert_eq!(account.agent, "fake");
+    assert_eq!(account.account.label, "Claude Max");
+    assert_eq!(account.account.plan.as_deref(), Some("max"));
+    assert_eq!(account.pools[0].meters[0].used_percent, Some(62.0));
+    assert_eq!(account.hats.len(), 1);
+    assert_eq!(account.hats[0].host_ids, ["host-1"]);
+    assert_eq!(usage.hats.len(), 1);
+    assert_eq!(usage.hats[0].session_id, session);
+    assert_eq!(usage.hats[0].account_id.as_deref(), Some("fake:me@example.com"));
+    assert_eq!(usage.hats[0].hat_id, account.hats[0].hat_id);
+    assert!(usage.hosts_without_quota.is_empty(), "{:?}", usage.hosts_without_quota);
+    // The report is kept out of the transcript.
+    assert!(
+        events(&c, &collector, &session)
+            .await
+            .iter()
+            .all(|e| e.kind != "quota_status")
+    );
+    host.abort();
+    collector.stop().await;
+}
+
 #[tokio::test]
 async fn a_prompt_streams_the_agents_reply_and_ends_the_turn_once() {
     let dir = tempfile::tempdir().unwrap();
