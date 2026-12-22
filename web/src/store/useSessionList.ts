@@ -24,12 +24,14 @@ import type { Client } from '../api/client'
 import { ApiFailure, Unauthenticated, messageOf } from '../api/errors'
 import { openStream, type Stream, type StreamEvent, type StreamState } from '../api/sse'
 import { anchorOf, listStreamPath, summaries, type SummaryQuery } from '../api/view'
-import type { SessionSummary } from '../generated/view'
+import type { ListCounts, SessionSummary } from '../generated/view'
 import {
   EMPTY_LIST,
   isFirstPage,
   isSummary,
   isWaitingCount,
+  listCountsOf,
+  hatsWaitingOf,
   listReducer,
   searching,
   serverQuery,
@@ -238,9 +240,9 @@ export class SessionListController {
         return this.apply({ type: 'removed', id: removed.session_id })
       }
       case 'waiting_changed': {
-        const changed = parse(event.data) as { count?: unknown } | undefined
+        const changed = parse(event.data) as { count?: unknown; counts?: unknown; hats_waiting?: unknown } | undefined
         if (!changed || typeof changed !== 'object' || !isWaitingCount(changed.count)) return this.resync()
-        return this.apply({ type: 'waiting', count: changed.count })
+        return this.apply({ type: 'waiting', count: changed.count, counts: listCountsOf(changed.counts), hatsWaiting: hatsWaitingOf(changed.hats_waiting) })
       }
       default:
         return
@@ -271,8 +273,11 @@ export interface SessionList extends Omit<SessionListSnapshot, 'store'> {
   /** What the list shows, in order. */
   shown: SessionSummary[]
   /** `waiting`: the hat's sessions needing operator attention, including
-   *  status-only reports: the tab title's and the header badge's number. */
-  counts: { waiting: number }
+   *  status-only reports: the tab title's and the header badge's number.
+   *  `tabs`: the server's counts for the list's tabs, within the hat;
+   *  `hats`: its count of sessions waiting per hat id. Both are absent
+   *  from an older collector, and then the rows are counted. */
+  counts: { waiting: number; tabs?: ListCounts; hats?: ReadonlyMap<string, number> }
   /** More pages exist. */
   hasMore: boolean
   loadMore: () => Promise<void>
@@ -334,7 +339,7 @@ export function useSessionList(filters: ListFilters, timing?: Partial<Timing>): 
     held.current = { hat: scope, ids }
     return ids.size
   }, [store, hat, unfiltered, snapshot.loading])
-  const counts = useMemo(() => ({ waiting }), [waiting])
+  const counts = useMemo(() => ({ waiting, tabs: store.counts, hats: store.hatsWaiting }), [waiting, store.counts, store.hatsWaiting])
   return {
     ...rest,
     all: controller.knownSummaries(),

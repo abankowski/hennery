@@ -68,7 +68,10 @@ export function statusOf(s: StatusInput): Marker {
 
 export const STATUS_FILTERS = ['all', 'attention', 'unseen', 'running', 'background', 'idle', 'parked', 'failed'] as const
 export type StatusFilter = typeof STATUS_FILTERS[number]
-export const STATUS_LABEL: Record<StatusFilter, string> = { all: 'All', attention: 'Needs you', unseen: 'Unseen', running: 'Running', background: 'Background', idle: 'Idle', parked: 'Parked / offline', failed: 'Failed' }
+export const STATUS_LABEL: Record<StatusFilter, string> = { all: 'All', attention: 'Needs you', unseen: 'Unseen', running: 'Running', background: 'Background', idle: 'Idle', parked: 'Parked', failed: 'Failed' }
+/** The list's tabs (redesign 2026-12 §4): the server counts each but All. */
+export const LIST_TABS = ['all', 'attention', 'running', 'background', 'parked', 'failed'] as const
+export type ListTab = typeof LIST_TABS[number]
 /** Modern operator counts are authoritative, including closed status-only work. */
 export function needsOperator(s: StatusInput): boolean { return (s.operator_attention ?? 0) > 0 }
 export function matchesStatus(s: StatusInput, filter: StatusFilter): boolean {

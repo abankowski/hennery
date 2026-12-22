@@ -115,6 +115,18 @@ async function list() {
   return screen.findByRole('region', { name: 'Session list' })
 }
 
+/** The Filters popover (desktop) or sheet (phone), opened. */
+async function filters(region: HTMLElement) {
+  const trigger = within(region).getByRole('button', { name: 'Filters' })
+  if (trigger.getAttribute('aria-expanded') !== 'true') await userEvent.click(trigger)
+  return within(region).getByRole('dialog', { name: /^(Session )?[Ff]ilters$/ })
+}
+/** The phone's filter sheet closed (a popover closes with the next click). */
+async function closeFilters(region: HTMLElement) {
+  const close = within(region).queryByRole('button', { name: 'Close filters' })
+  if (close) await userEvent.click(close)
+}
+
 beforeEach(() => {
   localStorage.clear()
   // These legacy list assertions exercise the stable, unpartitioned view.
@@ -236,7 +248,8 @@ describe('filters', () => {
     const region = await list()
     await waitFor(() => expect(names(region)).toEqual(['parked', 'live']))
     expect(s.of(LIST)[0].searchParams.get('lifecycle')).toBe('starting,active,parked,failed')
-    await userEvent.click(within(region).getByRole('button', { name: 'Hide closed' }))
+    await userEvent.click(within(await filters(region)).getByRole('switch', { name: 'Hide closed' }))
+    await closeFilters(region)
     await waitFor(() => expect(names(region)).toContain('closed'))
     expect(localStorage.getItem('hennery.hideClosed')).toBe('false')
     expect(s.of(LIST).at(-1)!.searchParams.get('lifecycle')).toBeNull()
@@ -249,7 +262,8 @@ describe('filters', () => {
     })
     render(<App fetchImpl={s.fetch} />)
     const region = await list()
-    await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Lifecycle' }), 'closed')
+    await userEvent.selectOptions(within(await filters(region)).getByRole('combobox', { name: 'Lifecycle' }), 'closed')
+    await closeFilters(region)
     await waitFor(() => expect(names(region)).toEqual(['closed']))
     expect(s.of(LIST).at(-1)!.searchParams.get('lifecycle')).toBe('closed')
   })
@@ -268,7 +282,8 @@ describe('filters', () => {
     })
     render(<App fetchImpl={s.fetch} />)
     const region = await list()
-    await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Lifecycle' }), 'active')
+    await userEvent.selectOptions(within(await filters(region)).getByRole('combobox', { name: 'Lifecycle' }), 'active')
+    await closeFilters(region)
     await userEvent.type(within(region).getByRole('searchbox', { name: 'Search sessions' }), 'fix')
     // A loaded machine may pause past the debounce mid-word: a search for
     // `f` can go first, with the same rows. Wait for the whole word's.
@@ -278,8 +293,9 @@ describe('filters', () => {
     expect(sent.get('q')).toBe('fix')
     expect(sent.get('hat')).toBe('hat-a')
     expect(sent.get('lifecycle')).toBeNull()
-    expect(within(region).getByRole('button', { name: 'Hide closed' })).toBeDisabled()
-    expect(within(region).getByRole('combobox', { name: 'Lifecycle' })).toBeDisabled()
+    const sheet = await filters(region)
+    expect(within(sheet).getByRole('switch', { name: 'Hide closed' })).toBeDisabled()
+    expect(within(sheet).getByRole('combobox', { name: 'Lifecycle' })).toBeDisabled()
   })
 
   it('a search is at most 200 characters, the most the server takes', async () => {
@@ -303,7 +319,7 @@ describe('filters', () => {
     const region = await list()
     await waitFor(() => expect(names(region)).toEqual(['live', 'closed']))
     expect(s.of(LIST)[0].searchParams.get('lifecycle')).toBeNull()
-    expect(within(region).getByRole('button', { name: 'Hide closed' })).toHaveAttribute('aria-pressed', 'false')
+    expect(within(await filters(region)).getByRole('switch', { name: 'Hide closed' })).not.toBeChecked()
   })
 
   it('loads the next page by its cursor', async () => {
@@ -325,7 +341,7 @@ describe('rows', () => {
     const s = server({ list: () => page([summary('a')]) })
     render(<App fetchImpl={s.fetch} />)
     const region = await list()
-    expect(await within(region).findByRole('cell', { name: 'laptop' })).toBeInTheDocument()
+    expect(await within(region).findByText('laptop')).toBeInTheDocument()
     await waitFor(() => expect(s.streams).toHaveLength(1))
     act(() => s.streams[0].event('session_upsert', summary('b', { last_event_at: '2026-10-02T11:00:00.000Z' }), 'e1:2'))
     await waitFor(() => expect(names(region)).toEqual(['b', 'a']))
@@ -397,7 +413,7 @@ describe('the waiting count', () => {
       expect(document.title).toBe('(1) hennery')
       expect(within(bar).getByRole('status', { name: '1 waiting on you' })).toHaveTextContent('1')
     }
-    await waitFor(() => expect(names(region)).toEqual(['calm', 'asks']))
+    await waitFor(() => expect(names(region)).toEqual(['asks', 'calm']))
     counted()
     const search = within(region).getByRole('searchbox', { name: 'Search sessions' })
     await userEvent.type(search, 'zz')
@@ -405,9 +421,10 @@ describe('the waiting count', () => {
     await within(region).findByText('No matches')
     counted()
     await userEvent.clear(search)
-    await waitFor(() => expect(names(region)).toEqual(['calm', 'asks']))
+    await waitFor(() => expect(names(region)).toEqual(['asks', 'calm']))
     counted()
-    await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Lifecycle' }), 'closed')
+    await userEvent.selectOptions(within(await filters(region)).getByRole('combobox', { name: 'Lifecycle' }), 'closed')
+    await closeFilters(region)
     await waitFor(() => expect(s.of(LIST).at(-1)!.searchParams.get('lifecycle')).toBe('closed'))
     await waitFor(() => expect(names(region)).toEqual(['done']))
     counted()
@@ -449,7 +466,8 @@ describe('the waiting count', () => {
       expect(document.title).toBe('(3) hennery')
       expect(within(bar).getByRole('status', { name: '3 waiting on you' })).toHaveTextContent('3')
     }
-    await waitFor(() => expect(names(region)).toEqual(['calm', 'asks']))
+    // The box on top holds every session waiting, the discovered closed ones too.
+    await waitFor(() => expect(names(region)).toEqual(['closed-two', 'closed-one', 'asks', 'calm']))
     await waitFor(counted)
     const search = within(region).getByRole('searchbox', { name: 'Search sessions' })
     await userEvent.type(search, 'zz')
@@ -457,9 +475,10 @@ describe('the waiting count', () => {
     await within(region).findByText('No matches')
     counted()
     await userEvent.clear(search)
-    await waitFor(() => expect(names(region)).toEqual(['calm', 'asks']))
+    await waitFor(() => expect(names(region)).toEqual(['closed-two', 'closed-one', 'asks', 'calm']))
     counted()
-    await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Lifecycle' }), 'closed')
+    await userEvent.selectOptions(within(await filters(region)).getByRole('combobox', { name: 'Lifecycle' }), 'closed')
+    await closeFilters(region)
     await waitFor(() => expect(s.of(LIST).at(-1)!.searchParams.get('lifecycle')).toBe('closed'))
     await waitFor(() => expect(names(region)).toEqual(['done']))
     counted()
@@ -476,7 +495,7 @@ describe('the waiting count', () => {
     const { container } = render(<App fetchImpl={s.fetch} />)
     const region = await list()
     const bar = container.querySelector('.tabbar') as HTMLElement
-    await waitFor(() => expect(names(region)).toEqual(['calm', 'asks']))
+    await waitFor(() => expect(names(region)).toEqual(['closed-two', 'closed-one', 'asks', 'calm']))
     await waitFor(() => expect(document.title).toBe('(3) hennery'))
     await userEvent.click(within(region).getByRole('searchbox', { name: 'Search sessions' }))
     await userEvent.paste('a\tb')
@@ -541,10 +560,15 @@ describe('route selection and overview', () => {
     expect(location.pathname).toBe('/sessions')
     expect(s.calls.filter(u => u.pathname.startsWith('/api/stream/view/'))).toHaveLength(0)
   })
-  it('shows an empty overview with a new-session link', async () => {
+  it('shows the first-start steps on an empty overview, with a new-session link', async () => {
     at('/sessions'); render(<App fetchImpl={server().fetch} />)
-    const region = await list(); expect(await within(region).findByText('No sessions', { exact: true })).toBeInTheDocument()
-    expect(within(region).getByRole('link', { name: 'New session' })).toHaveAttribute('href', '/new')
+    const region = await list(); expect(await within(region).findByText('One more step to your first session', { exact: true })).toBeInTheDocument()
+    expect(within(region).getAllByRole('link', { name: 'New session' }).map(a => a.getAttribute('href'))).toEqual(['/new', '/new'])
+  })
+  it('asks for a host first when none is paired', async () => {
+    at('/sessions'); render(<App fetchImpl={server({ hosts: [] }).fetch} />)
+    const region = await list(); expect(await within(region).findByText('Two more steps to your first session', { exact: true })).toBeInTheDocument()
+    expect(within(region).getByRole('link', { name: 'Add host' })).toHaveAttribute('href', '/settings/hosts?add=1')
   })
   it('opens the selected row through its encoded native link', async () => {
     at('/sessions'); render(<App fetchImpl={server({ list: () => page([summary('x/y z', { title: 'Odd id' })]) }).fetch} />)
@@ -567,10 +591,10 @@ describe('route selection and overview', () => {
     await waitFor(() => expect(location.pathname).toBe('/sessions')); expect(localStorage.getItem('hennery.hat')).toBe(next)
     await list()
   })
-  it('the current rail hat opens its scoped overview without auto-selecting a session', async () => {
+  it('the current rail hat is already the scope: clicking it leaves the session open', async () => {
     localStorage.setItem('hennery.hat', 'hat-a'); at('/sessions/a-old?pending=older'); const s = server({ list: rows }); render(<App fetchImpl={s.fetch} />)
     const rail = await screen.findByRole('complementary', { name: 'Views' }); await userEvent.click(await within(rail).findByRole('button', { name: 'Work' }))
-    expect(location.pathname + location.search).toBe('/sessions?hat=hat-a'); expect(localStorage.getItem('hennery.hat')).toBe('hat-a')
+    expect(location.pathname + location.search).toBe('/sessions/a-old?pending=older'); expect(localStorage.getItem('hennery.hat')).toBe('hat-a')
   })
 })
 
@@ -651,7 +675,7 @@ describe('hats and hosts, changed on their screens', () => {
     if (to === '/sessions') expect(await within(rail).findByRole('button', { name: 'Clients' })).toBeInTheDocument()
     else await screen.findByRole('heading', { name: to === '/hats' ? 'Hats' : 'Hosts' })
     act(() => navigate('/sessions'))
-    expect(await within(await list()).findByRole('cell', { name: 'build box' })).toBeInTheDocument()
+    expect(await within(await list()).findByText('build box')).toBeInTheDocument()
     expect(await within(rail).findByRole('button', { name: 'Clients' })).toBeInTheDocument()
     expect(s.of(LIST)).toHaveLength(1)
   })
@@ -669,7 +693,7 @@ describe('hats and hosts, changed on their screens', () => {
     expect(s.of('/api/hosts')).toHaveLength(3)
     act(() => navigate('/sessions/a'))
     act(() => navigate('/sessions'))
-    expect(await within(await list()).findByRole('cell', { name: 'build box' })).toBeInTheDocument()
+    expect(await within(await list()).findByText('build box')).toBeInTheDocument()
     expect(within(rail).getByRole('button', { name: 'Clients' })).toBeInTheDocument()
   })
 
@@ -688,7 +712,7 @@ describe('hats and hosts, changed on their screens', () => {
     await new Promise((r) => setTimeout(r, 100))
     expect(within(rail).queryByRole('button', { name: 'Clients' })).toBeNull()
     act(() => navigate('/sessions'))
-    expect(await within(await list()).findByRole('cell', { name: 'laptop' })).toBeInTheDocument()
+    expect(await within(await list()).findByText('laptop')).toBeInTheDocument()
   })
 })
 
@@ -792,7 +816,7 @@ describe('the list stream, as the list shows it', () => {
       for (let n = 0; n < 40; n++) {
         const activity = n % 2 ? 'running' : 'idle'
         act(() => s.streams[0].event('session_upsert', { ...child, activity, last_event_at: new Date(Date.UTC(2026, 9, 2, 11, 0, n)).toISOString() }, `e1:${n + 2}`))
-        await waitFor(() => expect(within(before[2].closest('tr')!).getByRole('img', { name: activity === 'running' ? 'Running' : 'Idle' })).toBeInTheDocument())
+        await waitFor(() => expect(within(before[2].closest<HTMLElement>('.srow')!).getByRole('img', { name: activity === 'running' ? 'Running' : 'Idle' })).toBeInTheDocument())
         expect(names(region)).toEqual(activity === 'running' ? ['Coordinator', 'Worker', 'Untouched'] : ['Untouched', 'Coordinator', 'Worker'])
         const expectedLinks = activity === 'running' ? [before[1], before[2], before[0]] : before
         links().forEach((link, index) => expect(link).toBe(expectedLinks[index]))
@@ -800,8 +824,8 @@ describe('the list stream, as the list shows it', () => {
       expect(renders.mock.calls.filter(([s]) => 'session_id' in s && s.session_id === 'quiet')).toHaveLength(0)
       expect(within(region).getByText('↳ 1 child')).toBeInTheDocument()
       expect(within(region).queryByText(/^(Parent:|Child:)/)).not.toBeInTheDocument()
-      await userEvent.click(within(region).getByRole('button', { name: 'Filters' }))
-      await userEvent.click(screen.getByRole('button', { name: 'Hide closed' }))
+      await userEvent.click(within(await filters(region)).getByRole('switch', { name: 'Hide closed' }))
+      await closeFilters(region)
       await waitFor(() => expect(within(region).getByText('↳ 2 children')).toBeInTheDocument())
       expect(region.querySelectorAll('[data-session-id="closed"]')).toHaveLength(1)
     } finally { renders.mockRestore() }
@@ -928,14 +952,18 @@ describe('two-level overview preferences', () => {
     const app = render(<App fetchImpl={s.fetch} />)
     const region = await list()
     await waitFor(() => expect(names(region)).toEqual(['one']))
-    for (const name of ['Hat', 'Project', 'Needs you first']) expect(within(region).getByRole('radio', { name })).toBeChecked()
-    for (const name of ['Host', 'Nothing', 'Started']) await userEvent.click(within(region).getByRole('radio', { name }))
+    const choices = [['Group', 'hat', 'host'], ['Group by', 'project', 'none'], ['Sort', 'attention', 'started']] as const
+    const panel = await filters(region)
+    for (const [name, value] of choices) expect(within(name === 'Sort' ? region : panel).getByRole('combobox', { name })).toHaveValue(value)
+    for (const [name, , next] of choices) await userEvent.selectOptions(within(name === 'Sort' ? region : panel).getByRole('combobox', { name }), next)
     expect(localStorage.getItem('hennery.group')).toBe('host')
     expect(localStorage.getItem('hennery.subgroup')).toBe('none')
     expect(localStorage.getItem('hennery.sort')).toBe('started')
     app.unmount()
     render(<App fetchImpl={s.fetch} />)
-    for (const name of ['Host', 'Nothing', 'Started']) expect(await screen.findByRole('radio', { name })).toBeChecked()
+    const again = await list()
+    const reopened = await filters(again)
+    for (const [name, , next] of choices) expect(within(name === 'Sort' ? again : reopened).getByRole('combobox', { name })).toHaveValue(next)
   })
   it('collapses an entire project family and reports waiting sessions, full path and hosts', async () => {
     localStorage.setItem('hennery.subgroup', 'project')
@@ -945,17 +973,23 @@ describe('two-level overview preferences', () => {
     at('/sessions'); render(<App fetchImpl={s.fetch} />)
     const region = await list()
     await waitFor(() => expect(region.querySelectorAll('.project-toggle')).toHaveLength(1))
+    // The child waiting on you is in the box on top; its parent's project keeps it in the family.
+    expect(names(region)).toEqual(['child', 'parent'])
     expect(region.querySelector('.grp-path')).toHaveAttribute('title', '/srv/repo')
-    expect(region.querySelector('.grp-host')).toHaveTextContent('laptop, worker')
-    expect(within(region).getByLabelText('1 session needs you', { exact: true })).toBeInTheDocument()
+    expect(region.querySelector('.grp-host')).toHaveTextContent('laptop')
     await userEvent.click(within(region).getByRole('button', { name: '↳ 1 child' }))
-    expect(names(region)).toEqual(['parent', 'child'])
+    expect(within(region).getByRole('link', { name: 'Show all 1 child' })).toBeInTheDocument()
     const toggle = region.querySelector<HTMLButtonElement>('.project-toggle')!
     await userEvent.click(toggle)
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
-    expect(names(region)).toEqual([])
+    expect(names(region)).toEqual(['child'])
     await userEvent.click(toggle)
-    expect(names(region)).toEqual(['parent', 'child'])
+    expect(names(region)).toEqual(['child', 'parent'])
+    // The Needs you tab keeps the family together (expanded as before).
+    await userEvent.click(within(region).getByRole('button', { name: 'Needs you 1' }))
+    await waitFor(() => expect(names(region)).toEqual(['parent', 'child']))
+    expect(within(region).getByLabelText('1 session needs you', { exact: true })).toBeInTheDocument()
+    expect(region.querySelector('.grp-host')).toHaveTextContent('laptop, worker')
   })
   it('offers all three sorts and changes family order without splitting children', async () => {
     width(true)
@@ -965,13 +999,18 @@ describe('two-level overview preferences', () => {
     const s = server({ list: () => page([parent, recent, worker]) })
     at('/sessions'); render(<App fetchImpl={s.fetch} />)
     const region = await list()
+    // In "All" the worker waiting on you sits in the box on top; a search
+    // (the same rows) keeps it in its family, where the sort applies.
+    await waitFor(() => expect(names(region)).toEqual(['worker', 'recent', 'parent']))
+    await userEvent.type(within(region).getByRole('searchbox', { name: 'Search sessions' }), 'x')
+    await waitFor(() => expect(s.of(LIST).at(-1)!.searchParams.get('q')).toBe('x'))
     await waitFor(() => expect(names(region)).toEqual(['recent', 'parent']))
-    await userEvent.click(within(region).getByRole('radio', { name: 'Needs you first' }))
+    await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Sort' }), 'attention')
     expect(names(region)).toEqual(['parent', 'recent'])
-    await userEvent.click(within(region).getByRole('radio', { name: 'Last activity' }))
+    await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Sort' }), 'activity')
     expect(names(region)).toEqual(['recent', 'parent'])
-    expect(s.of(LIST)).toHaveLength(1)
-    expect(s.of(STREAM)).toHaveLength(1)
+    expect(s.of(LIST)).toHaveLength(2)
+    expect(s.of(STREAM)).toHaveLength(2)
   })
   it('keeps preference changes working when browser storage writes are denied', async () => {
     width(true)
@@ -981,9 +1020,11 @@ describe('two-level overview preferences', () => {
     await waitFor(() => expect(names(region)).toEqual(['one']))
     const writes = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new Error('denied') })
     try {
-      for (const name of ['Host', 'Project', 'Last activity']) {
-        await userEvent.click(within(region).getByRole('radio', { name }))
-        expect(within(region).getByRole('radio', { name })).toBeChecked()
+      const panel = await filters(region)
+      for (const [name, value] of [['Group', 'host'], ['Group by', 'project'], ['Sort', 'activity']] as const) {
+        const box = within(name === 'Sort' ? region : panel).getByRole('combobox', { name })
+        await userEvent.selectOptions(box, value)
+        expect(box).toHaveValue(value)
       }
     } finally { writes.mockRestore() }
   })
@@ -997,16 +1038,17 @@ it('keeps a held family in its parent project when status or host filters match 
   const s = server({ list: () => page([parent, worker('child-a', 'Worker A', 'h2'), worker('child-b', 'Worker B', 'h3')]), hosts: [...HOSTS, { host_id: 'h2', name: 'worker-a' } as HostItem, { host_id: 'h3', name: 'worker-b' } as HostItem] })
   at('/sessions'); render(<App fetchImpl={s.fetch} />)
   const region = await list()
-  await waitFor(() => expect(names(region)).toEqual(['Coordinator']))
+  await waitFor(() => expect(names(region)).toEqual(['Worker B', 'Worker A', 'Coordinator']))
   const status = within(region).getByRole('group', { name: 'Status' })
   await userEvent.click(within(status).getByRole('button', { name: 'Needs you 2' }))
-  expect(region.querySelector('.overview-counter')).toHaveTextContent('2 sessions')
   expect(region.querySelectorAll('.project-toggle')).toHaveLength(1)
   expect(region.querySelector('.grp-path')).toHaveAttribute('title', '/srv/repo')
   await userEvent.click(within(region).getByRole('button', { name: '↳ 2 children' }))
   expect(names(region)).toEqual(['Coordinator', 'Worker B', 'Worker A'])
-  await userEvent.selectOptions(within(region).getByRole('combobox', { name: 'Host' }), 'h2')
-  expect(region.querySelector('.overview-counter')).toHaveTextContent('1 sessions')
+  const panel = await filters(region)
+  expect(within(panel).getByRole('status')).toHaveTextContent('2 sessions')
+  await userEvent.selectOptions(within(panel).getByRole('combobox', { name: 'Host' }), 'h2')
+  expect(within(panel).getByRole('status')).toHaveTextContent('1 session')
   expect(region.querySelectorAll('.project-toggle')).toHaveLength(1)
   expect(region.querySelector('.grp-path')).toHaveAttribute('title', '/srv/repo')
   expect(names(region)).toEqual(['Coordinator', 'Worker A'])
@@ -1070,10 +1112,15 @@ it('shows running and waiting group summaries, repository labels and one visual 
   at('/sessions'); render(<App fetchImpl={s.fetch} />)
   const region = await list()
   await waitFor(() => expect(names(region)).toHaveLength(2))
-  expect(region.querySelector('.grp-count')).toHaveTextContent('1 need you · 1 running · 2 total')
-  expect([...region.querySelectorAll('.project-name')].map(el => el.textContent)).toEqual(['sub1', 'sub2'])
-  expect([...region.querySelectorAll('.project-summary')].map(el => el.textContent)).toEqual(['1 running · 1 session', '1 session'])
-  expect(region.querySelectorAll('.session-columns')).toHaveLength(1)
+  // `b`, waiting on you, is in the box on top; the hat's group holds `a`.
+  expect(region.querySelectorAll('.s-ny [data-session-link]')).toHaveLength(1)
+  expect(region.querySelector('.grp-count')).toHaveTextContent('1 running · 1 total')
+  expect([...region.querySelectorAll('.project-name')].map(el => el.textContent)).toEqual(['sub1'])
+  expect([...region.querySelectorAll('.project-summary')].map(el => el.textContent)).toEqual(['1 running · 1 session'])
+  await userEvent.click(within(region).getByRole('button', { name: 'Running 1' }))
+  await waitFor(() => expect(names(region)).toEqual(['a']))
+  await userEvent.click(within(region).getByRole('button', { name: 'All' }))
+  await waitFor(() => expect(names(region)).toHaveLength(2))
 })
 
 it('scopes Recent, list and attention counts together, restores All hats, and prunes stream deletions', async () => {

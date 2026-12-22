@@ -60,6 +60,9 @@ export interface SessionScopeValue {
   setSort: (sort: SessionSort) => void
   hideClosed: boolean
   setHideClosed: (on: boolean) => void
+  /** Only rows with unseen activity (the Filters popover's switch). */
+  onlyUnread: boolean
+  setOnlyUnread: (on: boolean) => void
   /** One lifecycle, or `''` for any. */
   lifecycle: string
   setLifecycle: (lifecycle: string) => void
@@ -121,6 +124,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
     try { localStorage.setItem('hennery.sort', next) } catch { /* In-memory choice still works. */ }
   }, [])
   const [hideClosed, setHideClosed] = usePersistentToggle(HIDE_CLOSED_KEY, true)
+  const [onlyUnread, setOnlyUnread] = useState(false)
   const [lifecycle, setLifecycle] = useState('')
   const [query, setQuery] = useState('')
   const q = useDebounced(query, SEARCH_DEBOUNCE_MS)
@@ -229,7 +233,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
   const value = useMemo<SessionScopeValue>(
     () => ({
       recentSessions,
-      list: { ...list, counts: { waiting: visibleWaiting } },
+      list: { ...list, counts: { ...list.counts, waiting: visibleWaiting } },
       attentionRows, isAttentionDismissed, reportAttentionKey,
       hats,
       hat,
@@ -238,13 +242,15 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
       hosts, host, setHost, status, setStatus, group, setGroup, subgroup, setSubgroup, sort, setSort,
       hideClosed,
       setHideClosed,
+      onlyUnread,
+      setOnlyUnread,
       lifecycle,
       setLifecycle,
       query,
       setQuery,
       selectedId,
     }),
-    [list, recentSessions, visibleWaiting, attentionRows, isAttentionDismissed, reportAttentionKey, hats, hat, chooseHat, hostNames, hosts, host, status, group, setGroup, subgroup, setSubgroup, sort, setSort, hideClosed, setHideClosed, lifecycle, query, selectedId],
+    [list, recentSessions, visibleWaiting, attentionRows, isAttentionDismissed, reportAttentionKey, hats, hat, chooseHat, hostNames, hosts, host, status, group, setGroup, subgroup, setSubgroup, sort, setSort, hideClosed, setHideClosed, onlyUnread, lifecycle, query, selectedId],
   )
   const targets = recentSessionTargets(recentSessions)
   return <ScopeContext.Provider value={value}>

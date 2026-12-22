@@ -15,7 +15,7 @@
 //   the first page, then each `waiting_changed`; a further page never
 //   changes it.
 import type { SummaryQuery } from '../api/view'
-import type { SessionSummary, SummaryPage } from '../generated/view'
+import type { ListCounts, SessionSummary, SummaryPage } from '../generated/view'
 
 /** The server's lifecycle names. */
 export const LIFECYCLES = ['starting', 'active', 'parked', 'closed', 'failed'] as const
@@ -50,6 +50,11 @@ export interface ListState {
    *  whatever the query: the first page's, then each `waiting_changed`'s.
    *  Absent when the first page had none: the loaded rows are counted. */
   waiting?: number
+  /** The server's tab counts, as `waiting` (redesign 2026-12 §4); absent
+   *  from an older collector's page. */
+  counts?: ListCounts
+  /** The server's count of sessions waiting per hat id, as `waiting`. */
+  hatsWaiting?: ReadonlyMap<string, number>
 }
 
 export type ListAction =
@@ -59,8 +64,8 @@ export type ListAction =
   | { type: 'more'; page: SummaryPage }
   | { type: 'upsert'; summary: SessionSummary }
   | { type: 'removed'; id: string }
-  /** `waiting_changed`: the server's new count. */
-  | { type: 'waiting'; count: number }
+  /** `waiting_changed`: the server's new counts. */
+  | { type: 'waiting'; count: number; counts?: ListCounts; hatsWaiting?: ReadonlyMap<string, number> }
 
 export const EMPTY_LIST: ListState = { all: new Map(), found: null, removed: new Set(), epoch: '', revision: 0 }
 
@@ -90,6 +95,27 @@ export function isSummaryPage(value: unknown): value is SummaryPage {
 /** A count the server could have sent: a whole number, never negative. */
 export function isWaitingCount(value: unknown): value is number {
   return typeof value === 'number' && Number.isInteger(value) && value >= 0
+}
+
+/** The server's tab counts, when it sent well-formed ones. */
+export function listCountsOf(value: unknown): ListCounts | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const v = value as Record<string, unknown>
+  const keys = ['waiting', 'running', 'background', 'parked', 'failed'] as const
+  return keys.every(key => isWaitingCount(v[key])) ? Object.fromEntries(keys.map(key => [key, v[key]])) as unknown as ListCounts : undefined
+}
+
+/** The server's per-hat waiting counts, by hat id, when it sent them. */
+export function hatsWaitingOf(value: unknown): ReadonlyMap<string, number> | undefined {
+  if (!Array.isArray(value)) return undefined
+  const out = new Map<string, number>()
+  for (const row of value) {
+    if (!row || typeof row !== 'object') return undefined
+    const { hat_id, waiting } = row as Record<string, unknown>
+    if (typeof hat_id !== 'string' || !isWaitingCount(waiting)) return undefined
+    out.set(hat_id, waiting)
+  }
+  return out
 }
 
 /** A first page: a page whose `waiting`, when there, is a count. A further
@@ -207,6 +233,8 @@ export function listReducer(state: ListState, action: ListAction): ListState {
         revision: action.page.revision,
         // The new page's, or none: never the page's before.
         waiting: action.page.waiting,
+        counts: listCountsOf(action.page.counts),
+        hatsWaiting: hatsWaitingOf(action.page.hats_waiting),
       }
     }
     case 'more': {
@@ -238,8 +266,10 @@ export function listReducer(state: ListState, action: ListAction): ListState {
       return { ...state, all, removed: new Set(state.removed).add(action.id) }
     }
     case 'waiting': {
-      if (!isWaitingCount(action.count) || action.count === state.waiting) return state
-      return { ...state, waiting: action.count }
+      if (!isWaitingCount(action.count)) return state
+      const same = (a?: ReadonlyMap<string, number>, b?: ReadonlyMap<string, number>) => a === b || (!!a && !!b && a.size === b.size && [...a].every(([k, v]) => b.get(k) === v))
+      if (action.count === state.waiting && JSON.stringify(action.counts) === JSON.stringify(state.counts) && same(action.hatsWaiting, state.hatsWaiting)) return state
+      return { ...state, waiting: action.count, counts: action.counts ?? state.counts, hatsWaiting: action.hatsWaiting ?? state.hatsWaiting }
     }
     default:
       return state

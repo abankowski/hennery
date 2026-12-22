@@ -48,3 +48,26 @@
 .command-footer { padding:7px 16px; font-size:10px; }.command-note { font-size:10px; padding:4px 16px; }
 @media(max-width:767px) { .command-dialog { max-height:calc(100dvh - 48px); }.command-option { min-height:48px; font-size:13px; }.command-option .command-meta { font-size:10px; max-width:38%; } }
 .command-search input:focus-visible { box-shadow:none; }.command-search:has(input:focus-visible) { outline:2px solid var(--hn-focus-ring); outline-offset:-2px; }
+/* Redesign 2026-12 §4 (boards Palette, Shortcuts): a raised dialog, rows with a soft selection, keys as caps. */
+.command-overlay { padding-top:40px; }
+.command-dialog { max-width:600px; max-height:min(520px, calc(100dvh - 80px)); border:0; border-radius:16px; box-shadow:0 0 0 1px var(--hn-line), var(--shadow-dialog); }
+.command-search { min-height:54px; padding:4px 18px; gap:10px; }
+.command-search input { font:400 17px/24px var(--font-body); }
+.command-search > svg { color:var(--hn-icon); }
+.command-results { padding:0 8px 8px; }
+.command-group { margin:12px 10px 4px; padding:0; font:500 12px/16px var(--font-display); color:var(--hn-fg-3); text-transform:none; letter-spacing:0; }
+.command-option { min-height:40px; padding:0 10px; border-radius:9px; font:400 14px/20px var(--font-display); }
+.command-option[aria-selected="true"] { background:var(--hn-selected); outline:0; }
+.command-option .command-meta { font-size:12px; }
+.command-footer { gap:18px; padding:10px 18px; background:var(--hn-sunken); font:400 12px/20px var(--font-body); color:var(--hn-fg-3); }
+.command-note { padding:6px 18px; font-size:12px; }
+.shortcut-dialog { padding:0; }
+.shortcut-dialog header { padding:14px 12px 6px 24px; }
+.shortcut-dialog h2 { font:500 20px/26px var(--font-display); }
+.shortcut-dialog > p, .shortcut-dialog dl { margin:0; padding:4px 24px; font:400 14px/21px var(--font-body); color:var(--hn-fg-2); }
+.shortcut-dialog dl { display:flex; flex-direction:column; gap:10px; padding:8px 24px 16px; }
+.shortcut-dialog dl > div { gap:16px; min-height:0; padding:0; border:0; }
+.shortcut-dialog dt { flex:0 0 110px; min-width:0; }
+.shortcut-dialog dd { font-size:14px; }
+.shortcut-dialog > p:last-child { padding-bottom:24px; }
+@media (max-width:767px) { .command-overlay { padding-top:max(16px, env(safe-area-inset-top)); } .shortcut-dialog dt { flex-basis:100px; } }

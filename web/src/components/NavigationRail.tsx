@@ -4,7 +4,7 @@
 // configures Hennery lives under Settings; in the Settings area the hat
 // switch gives way to "Back".
 import { useSessionScope, WaitingBadge } from './SessionScope'
-import { Link, navigate } from '../router'
+import { Link } from '../router'
 import { isSettingsView, LABEL, PATH, railViews, type View } from '../lib/views'
 import { Icon, type IconName } from './ui'
 import CommandEntry from './CommandEntry'
@@ -42,14 +42,17 @@ export default function NavigationRail({ views, current, collapsed, toggle }: { 
   }
   const recent = sidebarSessions(scope?.recentSessions ?? [])
   const targets = recentSessionTargets(recent)
-  const waiting = new Map<string, number>(), shown = new Map<string, number>([['', scope?.list.shown.length ?? 0]])
-  for (const row of scope?.attentionRows ?? []) if (!scope?.isAttentionDismissed(row.session_id)) waiting.set(row.hat_id, (waiting.get(row.hat_id) ?? 0) + 1)
+  // Each hat's waiting count is the server's (redesign 2026-12 §11.6);
+  // an older collector's is counted from the attention rows loaded.
+  const waiting = scope?.list.counts.hats ? new Map(scope.list.counts.hats) : new Map<string, number>(), shown = new Map<string, number>([['', scope?.list.shown.length ?? 0]])
+  if (!scope?.list.counts.hats) for (const row of scope?.attentionRows ?? []) if (!scope?.isAttentionDismissed(row.session_id)) waiting.set(row.hat_id, (waiting.get(row.hat_id) ?? 0) + 1)
   for (const row of scope?.list.shown ?? []) shown.set(row.hat_id, (shown.get(row.hat_id) ?? 0) + 1)
   for (const hat of scope?.hats ?? []) if (!shown.has(hat.id)) shown.set(hat.id, 0)
   // Hat letters beside Recent and Pinned only when the rows span hats.
   const mixed = scope?.hat === '' && new Set([...recent, ...pinned].map(row => row.hat_id)).size > 1
   // The rail's switch goes to the chosen hat's list, from wherever you are.
-  const showHat = (id: string) => navigate(`/sessions?hat=${encodeURIComponent(id)}`)
+  // One switch scopes every page; the scope itself returns to the list from a session.
+  const showHat = (id: string) => { scope?.chooseHat(id) }
   return <aside className={'rail' + (collapsed ? ' rail-collapsed' : '')} aria-label="Views">
     <div className="rail-h"><Link to="/sessions" className="rail-m" aria-label="Hennery, all sessions"><img src="/favicon.svg" alt="" width={28} height={28} /></Link><CommandEntry compact={collapsed} /></div>
     <div className="rail-top">{inSettings ? views.includes('sessions') && <Link to="/sessions" className="rail-back" aria-label="Back to sessions"><Icon name="arrow-left" size={18} /><span className="nav-label">Back</span></Link>

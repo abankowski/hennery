@@ -15,7 +15,7 @@ it('keeps completed-result controls out of a card with a new pending request', a
   await screen.findByText('Typed read-only request', { exact: true })
   expect(screen.queryByRole('button', { name: 'Mark as read' })).not.toBeInTheDocument()
   expect(screen.queryByText('Result to review', { exact: true })).not.toBeInTheDocument()
-  expect(screen.getByRole('link', { name: 'Open s' })).toHaveClass('btn-primary')
+  expect(screen.getByRole('link', { name: 'Open s' })).toHaveClass('btn-secondary')
   expect(server.calls.map(call => [call.method, call.path])).toEqual([['GET', '/api/sessions/s'], ['GET', '/api/view/sessions/s/questions/p']])
 })
 it('cannot restore local dismiss records after sign-out unmounts a pending acknowledgement', async () => {
