@@ -74,7 +74,7 @@ for (const width of [1280, 390]) {
     })
 
     test('a host pairs with the command the page shows, and the code goes', async () => {
-      await page.goto('/hosts')
+      await page.goto('/settings/hosts')
       await expect(page.getByRole('button', { name: 'Add host', exact: true })).toBeVisible()
       await expect(page.locator('.command-entry')).toBeEnabled()
       const mod = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control')
@@ -102,7 +102,7 @@ for (const width of [1280, 390]) {
     test('the path tester asks the host, and a saved rule changes its answer', async () => {
       const project = realpathSync(host.dir)
       mkdirSync(join(project, 'work'), { recursive: true })
-      await page.goto('/hats')
+      await page.goto('/settings/hats')
       await page.getByRole('button', { name: '+ New hat', exact: true }).click()
       await page.getByRole('textbox', { name: 'Name' }).fill('Work')
       await page.getByRole('button', { name: 'Create' }).click()
@@ -140,18 +140,18 @@ for (const width of [1280, 390]) {
       const saved = await page.request.put(path, { headers: { Origin: collector.origin }, data: { revision: 0, config: { model: 'saved-custom-model', axes: { fast: false } } } })
       expect(saved.status()).toBe(200)
       const record = await saved.json()
-      for (const route of ['/hats', '/settings']) {
+      for (const route of ['/settings/hats', '/settings']) {
         await page.goto(route)
-        const summary = route === '/hats' ? page.getByRole('listitem', { name: 'Work', exact: true }) : page.getByRole('region', { name: 'Session defaults', exact: true })
+        const summary = route === '/settings/hats' ? page.getByRole('listitem', { name: 'Work', exact: true }) : page.getByRole('region', { name: 'Session defaults', exact: true })
         if (route === '/settings') await summary.getByRole('combobox', { name: 'Defaults hat', exact: true }).selectOption(work.id)
-        if (route === '/hats') await summary.getByText('Choose defaults agent', { exact: true }).click()
+        if (route === '/settings/hats') await summary.getByText('Choose defaults agent', { exact: true }).click()
         await summary.getByText('Other configured agent', { exact: true }).click()
         await summary.getByRole('textbox', { name: 'Configured agent name', exact: true }).fill('custom-agent')
         await summary.getByRole('button', { name: 'Load saved defaults', exact: true }).click()
         await expect(summary.getByText('saved-custom-model', { exact: true })).toBeVisible()
         await expect(summary.getByText('Off', { exact: true })).toBeVisible()
-        await expect(summary.getByRole('link', { name: 'Session defaults', exact: true })).toHaveAttribute('href', `/defaults?hat=${work.id}&agent=custom-agent`)
-        await captureManagement(page, route === '/hats' ? 'hats-defaults-integrated' : 'settings-defaults-integrated', 'R4 integration / saved overrides')
+        await expect(summary.getByRole('link', { name: 'Session defaults', exact: true })).toHaveAttribute('href', `/settings/defaults?hat=${work.id}&agent=custom-agent`)
+        await captureManagement(page, route === '/settings/hats' ? 'hats-defaults-integrated' : 'settings-defaults-integrated', 'R4 integration / saved overrides')
       }
       expect(await (await page.request.get(path)).json()).toEqual(record)
       expect(await (await page.request.get(toolsPath)).json()).toEqual(toolsBefore)
@@ -183,7 +183,7 @@ for (const width of [1280, 390]) {
     })
 
     test('a revoke asks for a fresh confirmation, then goes through', async () => {
-      await page.goto('/hosts')
+      await page.goto('/settings/hosts')
       // The session is still stepped up from setup; the server's refusal is
       // what the browser would get five minutes on. The first DELETE is
       // answered so, and the retry reaches the server. That the server

@@ -98,26 +98,34 @@ test('the shell: a rail from 1280 px, a bottom tab bar at 390 px', async () => {
   await expect(page).toHaveURL(`${collector.origin}/work`)
   await navigation.getByRole('link', { name: 'More' }).click()
   await page.getByRole('navigation', { name: 'More navigation' }).getByRole('link', { name: 'Hosts' }).click()
-  await expect(page).toHaveURL(`${collector.origin}/hosts`)
+  await expect(page).toHaveURL(`${collector.origin}/settings/hosts`)
+  // A settings page on a phone: a top bar with the way back to More, the More tab current.
+  await expect(page.locator('main').getByRole('link', { name: 'Back to settings' })).toHaveAttribute('href', '/more')
+  await expect(navigation.getByRole('link', { name: 'More' })).toHaveAttribute('aria-current', 'page')
   await page.setViewportSize({ width: 1280, height: 800 })
 })
 
-test('a link into the app loads it, signed in', async () => {
+test('a link into the app loads it, signed in; an old address is replaced by its Settings one', async () => {
   await page.goto('/hats')
   await expect(page.getByRole('heading', { name: 'Hats' })).toBeVisible()
+  await expect(page).toHaveURL(`${collector.origin}/settings/hats`)
+  await expect(page.getByRole('navigation', { name: 'Settings' }).getByRole('link', { name: 'Hats' })).toHaveAttribute('aria-current', 'page')
+  await expect(page.getByRole('complementary', { name: 'Views' }).getByRole('link', { name: 'Back to sessions' })).toBeVisible()
 })
 
 test('signed out, a link goes to sign-in and back; the passkey signs in', async () => {
+  await page.goto('/settings')
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page).toHaveURL(`${collector.origin}/login`)
-  await page.goto('/hosts?x=1')
-  await expect(page).toHaveURL(`${collector.origin}/login?next=%2Fhosts%3Fx%3D1`)
+  await page.goto('/settings/hosts?x=1')
+  await expect(page).toHaveURL(`${collector.origin}/login?next=%2Fsettings%2Fhosts%3Fx%3D1`)
   await page.getByRole('button', { name: 'Sign in with passkey' }).click()
-  await expect(page).toHaveURL(`${collector.origin}/hosts?x=1`)
+  await expect(page).toHaveURL(`${collector.origin}/settings/hosts?x=1`)
   await expect(page.getByRole('heading', { name: 'Hosts' })).toBeVisible()
 })
 
 test('the password signs in, and a step-up from the page is accepted', async () => {
+  await page.goto('/settings')
   await page.getByRole('button', { name: 'Sign out' }).click()
   await expect(page).toHaveURL(`${collector.origin}/login`)
   await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
@@ -140,8 +148,9 @@ test('panel scrolling keeps the app viewport fixed at scroll boundaries', async 
   await page.goto('/settings')
   await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible()
   try {
-    // A short desktop window also makes the navigation rail scrollable.
-    for (const viewport of [{ width: 1280, height: 360 }, { width: 390, height: 600 }]) {
+    // A short desktop window also makes the navigation rail scrollable
+    // (in Settings the rail holds only Back, five destinations and its foot).
+    for (const viewport of [{ width: 1280, height: 280 }, { width: 390, height: 600 }]) {
       await page.setViewportSize(viewport)
       expect(await page.evaluate(() => document.documentElement.scrollHeight)).toBe(viewport.height)
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width)
@@ -245,7 +254,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     if (width === 1280) {
       const collapse = visual.getByRole('button', { name: 'Collapse navigation', exact: true })
       await collapse.click()
-      expect(await visual.locator('.rail').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(56)
+      expect(await visual.locator('.rail').evaluate(el => Math.round(el.getBoundingClientRect().width))).toBe(60)
       await capture('overview-collapsed')
       await visual.getByRole('button', { name: 'Expand navigation', exact: true }).click()
     } else {
@@ -279,7 +288,8 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await visual.goto(collector.origin + '/more')
     await expect(visual.locator('.mtopbar')).toHaveCount(0)
     const more = visual.getByRole('navigation', { name: 'More navigation', exact: true })
-    await expect(more.getByRole('link')).toHaveCount(3)
+    // Account, Hats, Hosts, MCP servers and Connected apps: no Defaults without its capability.
+    await expect(more.getByRole('link')).toHaveCount(5)
     await expect(more.getByRole('link', { name: 'Defaults', exact: true })).toHaveCount(0)
     if (width === 1280) await expect(visual.getByRole('navigation', { name: 'Main navigation', exact: true }).getByRole('link', { name: 'Defaults', exact: true })).toHaveCount(0)
     await capture('more')
@@ -288,7 +298,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await capture('defaults-placeholder')
     defaults = true
     await visual.goto(collector.origin + '/more')
-    await expect(more.getByRole('link')).toHaveCount(4)
+    await expect(more.getByRole('link')).toHaveCount(6)
     await more.getByRole('link', { name: 'Defaults', exact: true }).click()
     await expect(visual.getByRole('heading', { name: 'Defaults', exact: true })).toBeVisible()
     defaults = false

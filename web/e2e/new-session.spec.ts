@@ -212,7 +212,7 @@ for (const width of [390, 1280]) for (const appearance of ['light', 'dark'] as c
       expect((await context.request.post(`/api/hosts/${secondId}/runtime-catalog?${new URLSearchParams({ agent: 'claude', cwd: secondProject })}`, { headers: { origin: collector.origin } })).ok()).toBe(true)
       const defaultsProbe = await context.request.get(`/api/hats/${hat.id}/session-defaults?agent=claude`)
       expect(defaultsProbe.ok()).toBe(true)
-      await page.goto(`/defaults?${new URLSearchParams({ host: hostId, cwd: project, agent: 'claude', hat: hat.id })}`)
+      await page.goto(`/settings/defaults?${new URLSearchParams({ host: hostId, cwd: project, agent: 'claude', hat: hat.id })}`)
       await expect(page.getByRole('status').filter({ hasText: /^Preview: Catalog host/ })).toContainText(project)
       await expect(page.getByRole('group', { name: `Model for ${hat.name}`, exact: true }).getByRole('combobox')).toBeEnabled()
       await capture(page, `defaults-context-${width}-${appearance}`)

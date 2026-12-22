@@ -81,7 +81,7 @@ for (const width of [1280, 1024, 390]) for (const theme of ['light', 'dark'] as 
       })
       expect(Math.max(...metrics.centers) - Math.min(...metrics.centers)).toBeLessThanOrEqual(1)
       expect(metrics.height).toBe(52); expect(metrics.overflow).toBe(false)
-      if (width === 1024) expect((await page.locator('.rail').boundingBox())!.width).toBe(240)
+      if (width === 1024) expect((await page.locator('.rail').boundingBox())!.width).toBe(224)
       const counter = page.locator('.overview-counter')
       await expect(counter).toHaveCSS('text-overflow', 'ellipsis')
       // Stress the same counter with a larger inventory; its siblings retain one line.

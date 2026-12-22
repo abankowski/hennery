@@ -47,7 +47,7 @@ for (const scheme of ['http', 'https']) for (const width of [1280, 390]) test(`$
     await page.goto('/setup')
     const setup = await page.evaluate(async ({ token, origin }) => (await fetch('/api/setup', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token, password: 'correct horse battery staple', public_url: origin }) })).status, { token: new URL(collector.setupLink).hash.slice(1), origin })
     expect(setup).toBe(201)
-    await page.goto('/mcp')
+    await page.goto('/settings/mcp')
     await page.getByRole('button', { name: 'Add connection', exact: true }).click()
     const form = page.getByRole('region', { name: 'Add a connection', exact: true })
     await form.getByRole('textbox', { name: 'Name', exact: true }).fill('Local OAuth')

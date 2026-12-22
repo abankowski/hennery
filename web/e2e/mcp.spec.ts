@@ -99,7 +99,7 @@ for (const width of [1280, 390]) {
     })
 
     test('a host is paired to mount connections on', async () => {
-      await page.goto('/hosts')
+      await page.goto('/settings/hosts')
       await page.getByRole('button', { name: 'Add host', exact: true }).click()
       const command = (await page.getByLabel('Pairing command', { exact: true }).textContent())!
       expect(await host.join(command, ['--name', 'e2e host', '--no-runtime'])).toBe(0)
@@ -107,7 +107,7 @@ for (const width of [1280, 390]) {
     })
 
     test('a connection is created after a fresh confirmation', async () => {
-      await page.goto('/mcp')
+      await page.goto('/settings/mcp')
       await expect(page.getByRole('region', { name: 'How sessions get these', exact: true })).toContainText(
         'Changes apply to new and resumed sessions.',
       )

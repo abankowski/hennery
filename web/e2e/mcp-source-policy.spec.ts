@@ -45,7 +45,7 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
       expect(rows[0].mcp_source_policies.claude).toContain('managed_only')
       hostId = rows[0].host_id; hatId = rows[0].default_hat_id
     }).toPass({ timeout: 30_000 })
-    await page.goto('/hats')
+    await page.goto('/settings/hats')
     const personal = page.getByRole('listitem', { name: 'Personal', exact: true })
     await expect(personal).toContainText('Existing / adapter defaults')
     await personal.getByRole('button', { name: 'Edit', exact: true }).click()
@@ -69,7 +69,7 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     await page.goto(`/sessions/${id}`)
     await expect(await report(page, width)).toContainText('Last confirmed attach: Only MCP configured in Hennery')
 
-    await page.goto('/hats')
+    await page.goto('/settings/hats')
     await personal.getByRole('button', { name: 'Edit', exact: true }).click()
     await personal.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('managed_plus_native')
     await personal.getByRole('button', { name: 'Save', exact: true }).click()
@@ -97,7 +97,7 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     expect(resumed.params.mcpServers.map((server: { name: string }) => server.name).sort()).toEqual(managed)
 
     // Same host, another hat, different source permission while the first runs.
-    await page.goto('/hats')
+    await page.goto('/settings/hats')
     await page.getByRole('button', { name: '+ New hat', exact: true }).click()
     await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Restricted')
     await expect(page.getByRole('combobox', { name: 'Claude MCP sources', exact: true })).toHaveValue('managed_only')

@@ -72,7 +72,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     }
   })
   test('pairs a real host running a Codex-named fake', async () => {
-    await page.goto('/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
+    await page.goto('/settings/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
     const command = (await page.getByLabel('Pairing command', { exact: true }).textContent())!
     expect(await host.join(command, ['--name', 'e2e host', '--no-runtime'])).toBe(0)
     await expect(page.getByText('Paired: e2e host', { exact: true })).toBeVisible({ timeout: 15_000 })
@@ -84,7 +84,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     }).toPass({ timeout: 20_000 })
   })
   test('saves a full local set through step-up, reads no values back and starts with its actual delivery', async () => {
-    await page.goto('/mcp'); await expect(local()).toBeVisible()
+    await page.goto('/settings/mcp'); await expect(local()).toBeVisible()
     // The existing connection form creates and mounts the HTTP entry.
     await page.getByRole('button', { name: 'Add connection', exact: true }).click()
     const connection = page.getByRole('region', { name: 'Add a connection', exact: true })
@@ -152,7 +152,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     await page.reload(); await openReport(); await expect(report().getByText(`${defaultServers.length} MCP servers.`, { exact: true })).toBeVisible()
   })
   test('keeps the last-start snapshot until resume, and delivers none for a different hat', async () => {
-    await page.goto('/mcp'); await local().locator('.stdio-server-disclosure > summary').click(); await local().getByRole('button', { name: 'Add local server', exact: true }).click()
+    await page.goto('/settings/mcp'); await local().locator('.stdio-server-disclosure > summary').click(); await local().getByRole('button', { name: 'Add local server', exact: true }).click()
     await local().getByRole('textbox', { name: 'Server name', exact: true }).nth(1).fill('second')
     await local().getByRole('textbox', { name: 'Command', exact: true }).nth(1).fill('runner')
     await local().getByRole('button', { name: 'Review local servers', exact: true }).click()

@@ -112,10 +112,10 @@ for (const width of [1280, 390]) {
       await expect(page.getByRole('heading', { name: 'hennery is set up', exact: true })).toBeVisible()
       await page.getByRole('button', { name: 'Skip', exact: true }).click()
       await expect(page).toHaveURL(`${collector.origin}/sessions`)
-      // Signed out: the rail's button on a desktop; a phone shows none, so
-      // the browser drops its session there.
+      // Signed out: the Settings page's button on a desktop; a phone drops
+      // the browser's session instead.
       if (narrow) await page.context().clearCookies()
-      else await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+      else { await page.goto('/settings'); await page.getByRole('button', { name: 'Sign out', exact: true }).click() }
       await page.goto('/sessions')
       await expect(page).toHaveURL(`${collector.origin}/login?next=%2Fsessions`)
       await page.getByLabel('Password', { exact: true }).fill(PASSWORD)

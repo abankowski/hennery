@@ -33,7 +33,7 @@ for (const width of [1280, 390]) for (const outcome of ['allow', 'deny', 'curren
       const setup = await setupContext.request.post('/api/setup', { headers: { Origin: collector.origin }, data: { token: new URL(collector.setupLink).hash.slice(1), password: PASSWORD, public_url: collector.origin } })
       expect(setup.status()).toBe(201)
       const setupPage = await setupContext.newPage()
-      await setupPage.goto('/hosts')
+      await setupPage.goto('/settings/hosts')
       await setupPage.getByRole('button', { name: 'Add host', exact: true }).click()
       const command = (await setupPage.getByLabel('Pairing command', { exact: true }).textContent())!
       expect(await host.join(command, ['--name', 'External fixture host', '--no-runtime'])).toBe(0)
@@ -95,7 +95,7 @@ for (const width of [1280, 390]) for (const outcome of ['allow', 'deny', 'curren
       if (outcome === 'deny') {
         expect(returned!.searchParams.get('error')).toBe('access_denied')
         expect(returned!.searchParams.has('code')).toBe(false)
-        await page.goto(origin + '/external-mcp')
+        await page.goto(origin + '/settings/apps')
         const listed = await page.request.get('/api/external-clients'); expect(await listed.json()).toEqual([])
       } else {
         const tokenResponse = await remote.post('/oauth/external/token', { form: { grant_type: 'authorization_code', client_id: client, resource: origin + '/mcp/external/hennery', redirect_uri: 'https://client.example/callback', code: returned!.searchParams.get('code')!, code_verifier: verifier } })
@@ -114,7 +114,7 @@ for (const width of [1280, 390]) for (const outcome of ['allow', 'deny', 'curren
         expect(data.scope.all_hosts).toBe(outcome === 'future')
         expect(data.scope.hat_ids).toHaveLength(outcome === 'future' ? 0 : 2)
         expect(data.scope.roots).toHaveLength(outcome === 'future' ? 0 : 2)
-        await page.goto(origin + '/external-mcp')
+        await page.goto(origin + '/settings/apps')
         await page.getByRole('button', { name: 'Revoke access to Remote fixture app', exact: true }).click()
         await expect(page.getByText('Revoked', { exact: true })).toBeVisible()
         expect((await rpc(token.access_token)).status()).toBe(401)

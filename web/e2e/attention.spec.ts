@@ -46,7 +46,8 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
     await expect(queue.getByText("Couldn't deliver this child's report to its parent", { exact: true })).toBeVisible()
     await expect(queue.getByText('Closed', { exact: true })).toBeVisible()
     await expect(queue.getByText('Child of Coordinator', { exact: true })).toBeVisible()
-    await page.getByRole('group', { name: 'Hat', exact: true }).getByRole('button', { name: 'Personal', exact: true }).click()
+    // The rail's switch on a desktop; the one under the page header on a phone.
+    await page.getByRole('group', { name: width === 1280 ? 'Show hat' : 'Hat', exact: true }).getByRole('button', { name: 'Personal', exact: true }).click()
     await expect(queue.getByText('2 sessions need you', { exact: true })).toBeVisible()
     const card = queue.getByRole('article', { name: 'Choose parser', exact: true })
     await expect(card.locator('.preview-elicitation')).toBeVisible()
@@ -86,7 +87,7 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
     await card.getByRole('link', { name: 'Open to answer Choose parser', exact: true }).click()
     await expect(page).toHaveURL(collector.origin + '/sessions/question?pending=two')
     await expect(page.locator('[data-pending-id="two"]').getByRole('radio', { name: 'Strict', exact: true })).toBeVisible()
-    if (width === 390) await page.goto(collector.origin + '/more')
+    await page.goto(collector.origin + '/more')
     await page.getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page).toHaveURL(collector.origin + '/login')
     expect(await page.evaluate(() => localStorage.getItem('hennery.dismissedAttention'))).toBeNull()

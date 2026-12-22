@@ -57,7 +57,7 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     const context = await browser.newContext({ baseURL: collector.origin, viewport: { width, height: 844 } })
     page = await context.newPage()
     const setup = await page.request.post('/api/setup', { headers: { Origin: collector.origin }, data: { token: new URL(collector.setupLink).hash.slice(1), password: PASSWORD, public_url: collector.origin } })
-    expect(setup.status()).toBe(201); await page.goto('/mcp')
+    expect(setup.status()).toBe(201); await page.goto('/settings/mcp')
   })
   test.afterAll(async () => { try { await page?.context().close() } finally { try { await host?.stop() } finally { try { await collector?.stop() } finally { await vendor?.stop() } } } })
   test('creates DCR and completes real consent/cookie/PKCE exchange', async () => {
@@ -72,11 +72,11 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
   test('mounts the OAuth grant on a real paired host before reconnecting', async () => {
-    await page.goto('/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
+    await page.goto('/settings/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
     const command = (await page.getByLabel('Pairing command', { exact: true }).textContent())!
     expect(await host.join(command, ['--name', 'OAuth test host', '--no-runtime'])).toBe(0)
     await expect(page.getByText('Paired: OAuth test host', { exact: true })).toBeVisible({ timeout: 15000 })
-    await page.goto('/mcp')
+    await page.goto('/settings/mcp')
     await card().locator('.connection-settings > summary').click()
     const mounted = card().getByRole('checkbox', { name: 'OAuth test host', exact: true })
     await mounted.click(); await expect(mounted).toBeChecked()
