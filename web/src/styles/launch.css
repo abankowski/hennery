@@ -60,13 +60,13 @@
 .launcher-frame .prompt-box textarea { min-height:100px; font-size:14px; }
 .launcher-frame .picker-path { white-space:normal; overflow-wrap:anywhere; }
 .launch-section-head { display:flex; align-items:center; justify-content:space-between; gap:12px; }
-.launch-config h2,.catalog-context h2,.defaults-editor h2 { font-size:14px; font-weight:600; margin:0; }
+.launch-config h2 { font-size:14px; font-weight:600; margin:0; }
 .launch-config { border-top:1px solid var(--hn-line); padding-top:16px; }
 .config-summary { font-size:13px; overflow-wrap:anywhere; }
 .config-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr)); gap:12px; margin:12px 0; }
 .config-field { min-width:0; padding:12px; border:1px solid var(--hn-control); border-radius:var(--radius-md); background:var(--hn-panel); }
 .config-select { display:flex; flex-direction:column; gap:8px; font:500 12px var(--font-display); }
-.config-select select,.catalog-context select,.hat-editor-picker select,.defaults-screen input { width:100%; min-height:32px; padding:6px 10px; border:1px solid var(--hn-control-strong); border-radius:var(--radius-sm); color:var(--hn-fg-1); background:var(--hn-surface); }
+.config-select select { width:100%; min-height:32px; padding:6px 10px; border:1px solid var(--hn-control-strong); border-radius:var(--radius-sm); color:var(--hn-fg-1); background:var(--hn-surface); }
 .config-boolean { display:flex; align-items:center; gap:8px; min-height:32px; font:500 13px var(--font-display); }
 .config-source { display:block; margin-top:8px; font-size:11px; color:var(--hn-fg-2); }
 .config-source.override { color:var(--hn-accent-fg); }
@@ -74,23 +74,6 @@
 .config-field > .btn { font-size:11px; white-space:normal; text-align:left; margin-top:8px; }
 .config-warning { border-left:3px solid var(--st-warn-fg); padding:8px 12px; color:var(--st-warn-fg); background:var(--st-warn-bg); font-size:13px; }
 .opt-out { display:flex; gap:10px; align-items:center; margin:12px 0; min-height:44px; }
-.defaults-screen { width:100%; max-width:1200px; padding:24px; overflow-wrap:anywhere; }
-.defaults-screen > header { display:flex; align-items:flex-start; justify-content:space-between; gap:16px; }
-.defaults-screen h1 { font-size:20px; margin:0; }
-.defaults-screen p { font-size:13px; }
-.catalog-context { margin:24px 0; padding:16px; border:1px solid var(--hn-line); border-radius:var(--radius-md); background:var(--hn-panel); display:grid; grid-template-columns:1fr 1fr; gap:16px; align-items:end; }
-.catalog-context > div { grid-column:1/-1; }
-.catalog-context label,.hat-editor-picker { display:flex; flex-direction:column; gap:8px; font-size:12px; }
-.agent-tabs { display:flex; gap:8px; border-bottom:1px solid var(--hn-line); padding-bottom:8px; }
-.agent-tabs button { border:0; padding:8px 16px; border-radius:var(--radius-sm); color:var(--hn-fg-2); background:transparent; }
-.agent-tabs button[aria-selected="true"] { background:var(--hn-accent-wash); color:var(--hn-accent-fg); }
-.defaults-matrix { width:100%; border-collapse:collapse; margin:24px 0; font-size:13px; table-layout:fixed; }
-.defaults-matrix caption { text-align:left; font-size:12px; color:var(--hn-fg-2); padding-bottom:12px; }
-.defaults-matrix th,.defaults-matrix td { border:1px solid var(--hn-line); padding:12px; text-align:left; overflow-wrap:anywhere; }
-.defaults-matrix th { background:var(--hn-panel); font-weight:500; }
-.hat-editor-picker { max-width:280px; margin:24px 0 16px; }
-.defaults-editor { border:1px solid var(--hn-line); border-radius:var(--radius-lg); background:var(--hn-panel); padding:20px; }
-.defaults-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:8px; margin-top:20px; }
 @media(max-width:767px) {
   .launcher-frame { width:100%; max-height:calc(100dvh - 24px); border-radius:20px 20px 0 0; margin-top:auto; }
   .launcher-frame .modal-head { padding:20px 64px 12px 16px; }
@@ -98,15 +81,8 @@
   .launcher-frame .launch-fields { gap:16px; }
   .launcher-frame .modal-foot { padding:12px 16px calc(12px + env(safe-area-inset-bottom)); }
   .launcher-frame .modal-foot .btn-primary { width:100%; min-height:48px; }
-  .launcher-frame .seg-item,.config-field .btn,.agent-tabs button { min-height:44px; }
-  .launcher-frame input,.launcher-frame textarea,.config-select select,.defaults-screen input,.defaults-screen select { font-size:16px; min-height:44px; }
-  .defaults-screen { padding:16px; }
-  .defaults-screen > header { flex-direction:column; }
-  .catalog-context { grid-template-columns:1fr; }
-  .defaults-matrix { display:none; }
-  .defaults-editor { padding:16px; }
-  .defaults-actions { flex-direction:column; }
-  .defaults-actions > button { min-height:44px; }
+.launcher-frame .seg-item, .config-field .btn { min-height:44px; }
+.launcher-frame input, .launcher-frame textarea, .config-select select { font-size:16px; min-height:44px; }
 }
 .launch-choice { border:0; padding:0; min-width:0; }
 .launch-choice legend { margin-bottom:10px; }
@@ -122,14 +98,8 @@
   .launcher-frame .modal-foot .spacer { display:none; }
   .launcher-frame .modal-foot .btn-primary { flex:1 0 100%; }
 }
-.runtime-id { margin:12px 0; font-size:12px; }
-.runtime-id summary { cursor:pointer; min-height:32px; padding:8px 0; }
-.runtime-id label { display:block; }
-@media(max-width:767px) { .runtime-id summary { min-height:44px; } }
-.defaults-screen .config-boolean input,.launcher-frame .config-boolean input,.launcher-frame .opt-out input { width:16px; height:16px; min-height:0; margin:0; flex:none; accent-color:var(--hn-accent); }
 @media(max-width:767px) {
-  .defaults-screen button,.config-boolean,.launch-section-head button { min-height:44px; }
-  .launcher-frame .launch-fields > a,.defaults-screen > header a { display:inline-flex; align-items:center; min-height:44px; }
+.launcher-frame .launch-fields > a { display:inline-flex; align-items:center; min-height:44px; }
 }
 .launch-fields { border:0; margin:0; padding:0; min-width:0; }
 .picker-item { display:flex; align-items:center; gap:8px; }
@@ -181,43 +151,6 @@
 @media(max-width:767px) { .launch-subtitle { display:none; } }
 .launcher-frame .launch-config:has(.config-fields) .config-summary { display:none; }
 .launcher-frame .launch-config .config-fields { margin:10px 0 0; }
-/* Fidelity: Defaults opens on the matrix, with a live preview for every hat. */
-.defaults-screen { padding:0 24px 24px; max-width:none; }
-.defaults-screen > header { min-height:68px; align-items:center; border-bottom:1px solid var(--hn-line); margin:0 -24px 16px; padding:12px 24px; }
-.defaults-screen > header > div { display:flex; align-items:baseline; gap:14px; }.defaults-screen > header p { margin:0; color:var(--hn-fg-3); }
-.defaults-order { margin:20px 0; font-size:12px; color:var(--hn-fg-2); }
-.defaults-order > span { display:inline-block; padding:5px 10px; margin:0 6px 6px 0; border:1px solid var(--hn-line); border-radius:6px; background:var(--hn-panel); }
-.defaults-order p { margin:4px 0 0; color:var(--hn-fg-3); }
-.catalog-options,.defaults-screen > .runtime-id,.defaults-context-note { font-size:11px; color:var(--hn-fg-3); margin:8px 0; }
-.catalog-options summary,.defaults-advanced summary { cursor:pointer; padding:6px 0; }
-.catalog-options .catalog-context { margin:10px 0; }
-.defaults-matrix-scroll { overflow-x:auto; border:1px solid var(--hn-line); border-radius:8px; margin:18px 0; }
-.defaults-matrix { table-layout:auto; margin:0; background:var(--hn-surface); }
-.defaults-matrix caption { padding:10px 12px; background:var(--hn-bg); }
-.defaults-matrix th,.defaults-matrix td { border:0; border-right:1px solid var(--hn-line); border-bottom:1px solid var(--hn-line); padding:12px 16px; min-width:150px; }
-.defaults-matrix th:last-child,.defaults-matrix td:last-child { border-right:0; }.defaults-matrix tr:last-child td,.defaults-matrix tr:last-child th { border-bottom:0; }
-.defaults-matrix .config-select > label { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
-.defaults-matrix .config-select select { background:transparent; border:0; padding:0 18px 0 0; min-height:24px; font:400 13px var(--font-data); cursor:pointer; }
-.defaults-matrix .config-source { margin-top:4px; font-size:10px; color:var(--hn-fg-3); }
-.defaults-matrix .matrix-override { background:var(--hn-accent-wash); }.defaults-matrix .matrix-override select { color:var(--hn-accent-fg); }
-.matrix-reset { padding:0; margin-top:4px; border:0; background:none; color:var(--hn-accent-fg); font-size:10px; }
-.defaults-previews { padding:16px; border:1px solid var(--hn-line); border-radius:8px; background:var(--hn-surface); }
-.defaults-previews h2 { margin:0 0 12px; font:500 13px var(--font-display); }.defaults-previews > div { display:flex; flex-wrap:wrap; gap:24px; }
-.defaults-previews article { flex:1; min-width:160px; }.defaults-previews h3 { margin:0 0 8px; font:500 13px var(--font-display); }
-.defaults-previews p { margin:4px 0; font-size:12px; }.defaults-previews p span { color:var(--hn-fg-3); }
-.defaults-advanced { margin-top:20px; }
-@media(max-width:767px) {
- .defaults-screen { padding:0 16px 20px; }.defaults-screen > header { margin:0 -16px 12px; padding:12px 16px; }
- .defaults-screen > header > div { display:block; }.defaults-screen h1 { font-size:18px; }
- .defaults-matrix { display:table; min-width:560px; }.defaults-matrix th,.defaults-matrix td { min-width:140px; padding:10px; }
- .defaults-matrix .config-select select { min-height:44px; font-size:14px; }.matrix-reset { min-height:44px; }
- .defaults-previews > div { flex-direction:column; gap:16px; }
-}
-.defaults-matrix-scroll,.defaults-matrix .config-select { position:relative; }
-.matrix-pin { display:block; margin-top:4px; padding:0; border:0; border-bottom:1px dashed var(--hn-control-strong); background:none; color:var(--hn-fg-3); font-size:10px; cursor:pointer; }
-.shell:has(.defaults-screen) > .mtopbar { display:none; }
-@media(max-width:767px) { .defaults-screen > header { align-items:flex-start; }.matrix-pin { min-height:32px; } }
-@media(max-width:767px) { .defaults-matrix .config-select select { font-size:16px; } }
 
 /* Operator review: one form rhythm and one collapsed settings disclosure. */
 .launcher-frame .modal-head { align-items:baseline; }.launcher-frame .modal-head,.launcher-frame .modal-foot { padding:18px 24px; }

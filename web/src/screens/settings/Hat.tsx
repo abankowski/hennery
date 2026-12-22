@@ -110,7 +110,7 @@ function Agents({ hat, hosts }: { hat: HatItem; hosts: HostItem[] | null }) {
   }
   return <Group title="Agents in this hat" hint="Model, permission mode and MCP servers.">
     {agents.map(agent => <Row key={agent} title={<Text>{agentLabel(agent)}</Text>} hint={<Text>{words(agent)}</Text>}>
-      <Link to={`/settings/defaults?hat=${encodeURIComponent(hat.id)}&agent=${encodeURIComponent(agent)}`} className="btn btn-secondary btn-sm" aria-label={`Open ${visible(agentLabel(agent))}`}>Open</Link>
+      <Link to={`/settings/agents/${encodeURIComponent(agent)}?hat=${encodeURIComponent(hat.id)}`} className="btn btn-secondary btn-sm" aria-label={`Open ${visible(agentLabel(agent))}`}>Open</Link>
     </Row>)}
   </Group>
 }

@@ -10,7 +10,7 @@ it('lists only enabled registered commands and keeps the contextual provider lab
   const actions = new AppActions()
   actions.register('new-session', { label: 'New session', enabled: true, run() {} }, -1)
   actions.register('new-session', { label: 'New session in this project', enabled: true, run() {} })
-  actions.register('open-defaults', { label: 'Defaults', enabled: false, run() {} })
+  actions.register('open-claude', { label: 'Claude', enabled: false, run() {} })
   expect(registeredCommands(actions)).toEqual([{ id: 'new-session', label: 'New session in this project' }])
 })
 it.each([false, true])('uses only the platform modifier (mac=%s)', mac => {

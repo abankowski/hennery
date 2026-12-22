@@ -103,7 +103,7 @@ describe('the hats in Settings', () => {
     const agents = await screen.findByRole('region', { name: 'Agents in this hat' })
     expect(await within(agents).findByText('Set here: Model: stored-model, fast: Off')).toBeVisible()
     expect(within(agents).getAllByText('Same as all hats')).toHaveLength(2)
-    expect(within(agents).getByRole('link', { name: 'Open Claude' })).toHaveAttribute('href', '/settings/defaults?hat=hat-b&agent=claude')
+    expect(within(agents).getByRole('link', { name: 'Open Claude' })).toHaveAttribute('href', '/settings/agents/claude?hat=hat-b')
   })
   it('saves each notification switch as it changes, and previews the result', async () => {
     const server = open('/settings/hats/hat-b', {

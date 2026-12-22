@@ -41,7 +41,7 @@ function useStatusLines(views: readonly View[]): Partial<Record<View, string>> {
   }, [client, full])
   const r = reads.data
   const lines: Partial<Record<View, string>> = {
-    browser: 'Theme and notifications', defaults: 'What new sessions start with', mcp: 'Tools your agents can use',
+    browser: 'Theme and notifications', claude: 'What a new Claude session starts with', codex: 'What a new Codex session starts with', mcp: 'Tools your agents can use',
     skills: 'Instructions and commands for hosts', limits: 'Idle and child sessions', usage: 'How much of each plan is used',
   }
   if (r?.keys && r.devices) lines.settings = `${plural(r.keys.length, 'passkey')}, ${plural(r.devices.length, 'device')}`

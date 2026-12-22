@@ -6,7 +6,7 @@ export type RouteName =
   | 'work'
   | 'needs-you'
   | 'more'
-  | 'defaults'
+  | 'agents'
   | 'session'
   | 'new'
   | 'hosts'
@@ -25,7 +25,8 @@ export type RouteName =
 export interface Route {
   name: RouteName
   /** `/sessions/:id`'s id, decoded; a hat's on `/settings/hats/:id`, an
-   *  MCP server's on `/settings/mcp/:id`, a skill's on `/settings/skills/:id`. */
+   *  MCP server's on `/settings/mcp/:id`, a skill's on `/settings/skills/:id`,
+   *  an agent's name on `/settings/agents/:agent`. */
   id?: string
   /** `/settings/hats/:id/edit`: the hat's name, colour and folders. */
   edit?: boolean
@@ -41,7 +42,6 @@ const STATIC: Record<string, RouteName> = {
   '/more': 'more',
   '/new': 'new',
   '/settings': 'settings',
-  '/settings/defaults': 'defaults',
   '/settings/hosts': 'hosts',
   '/settings/mcp': 'mcp',
   '/settings/skills': 'skills',
@@ -58,7 +58,8 @@ const STATIC: Record<string, RouteName> = {
  *  Settings (redesign 2026-12 §9): still understood, and replaced by the new
  *  one on arrival (`movedTo`). */
 export const MOVED: Record<string, string> = {
-  '/defaults': '/settings/defaults',
+  '/defaults': '/settings/agents/claude',
+  '/settings/defaults': '/settings/agents/claude',
   '/hosts': '/settings/hosts',
   '/mcp': '/settings/mcp',
   '/skills': '/settings/skills',
@@ -70,8 +71,9 @@ export const MOVED: Record<string, string> = {
 export function match(pathname: string): Route {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
   if (path === '/') return { name: 'sessions' }
-  const name = STATIC[path] ?? STATIC[MOVED[path]]
+  const name = STATIC[path]
   if (name) return { name }
+  if (MOVED[path]) return match(MOVED[path])
   const session = /^\/sessions\/([^/]+)$/.exec(path)
   if (session) {
     try {
@@ -80,7 +82,7 @@ export function match(pathname: string): Route {
       return { name: 'not_found' }
     }
   }
-  const one = /^\/settings\/(mcp|skills)\/([^/]+)$/.exec(path)
+  const one = /^\/settings\/(mcp|skills|agents)\/([^/]+)$/.exec(path)
   if (one) {
     try {
       return { name: one[1] as RouteName, id: decodeURIComponent(one[2]) }
@@ -99,10 +101,18 @@ export function match(pathname: string): Route {
   return { name: 'not_found' }
 }
 
-/** Where an old configuration address now lives, or `null` for any other. */
-export function movedTo(pathname: string): string | null {
+/** Where an old configuration address now lives, or `null` for any other.
+ *  The old Defaults page named its agent and hat in the query: they go into
+ *  the agent page's address (`?agent=codex&hat=x` is `/codex?hat=x`). */
+export function movedTo(pathname: string, search = ''): string | null {
   const path = pathname.length > 1 ? pathname.replace(/\/+$/, '') : pathname
-  return MOVED[path] ?? null
+  const to = MOVED[path]
+  if (!to) return null
+  if (path !== '/defaults' && path !== '/settings/defaults') return to + search
+  const query = new URLSearchParams(search), agent = query.get('agent') || 'claude'
+  const kept = new URLSearchParams()
+  for (const key of ['hat', 'return']) if (query.get(key)) kept.set(key, query.get(key)!)
+  return `/settings/agents/${encodeURIComponent(agent)}${kept.size ? `?${kept}` : ''}`
 }
 
 /** App documents only; API, auth and MCP proxy documents never get replaced. */

@@ -25,6 +25,7 @@ import BottomNavigation from './BottomNavigation'
 import Toasts from './Toasts'
 import { CollectorVersionContext } from './VersionInfo'
 import { usePersistentToggle } from '../hooks/usePersistentToggle'
+import { agentLabel } from '../lib/agent'
 import '../styles/shell.css'
 const Work = lazy(() => import('../screens/work/Work'))
 const Settings = lazy(() => import('../screens/Settings'))
@@ -33,7 +34,7 @@ const Limits = lazy(() => import('../screens/settings/Limits'))
 const Worktrees = lazy(() => import('../screens/settings/Worktrees'))
 const Collector = lazy(() => import('../screens/settings/Collector'))
 const UsagePage = lazy(() => import('../screens/settings/Usage'))
-const Defaults = lazy(() => import('../screens/Defaults'))
+const AgentPage = lazy(() => import('../screens/settings/Agent'))
 const NewSessionFrame = lazy(() => import('./NewSessionFrame'))
 const NewSession = lazy(() => import('../screens/NewSession'))
 const ExternalMcp = lazy(() => import('../screens/ExternalMcp'))
@@ -53,12 +54,12 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
   const [collapsed, setCollapsed] = usePersistentToggle('hennery.railCollapsed', false)
   const { pathname, search } = useLocation()
   // The configuration pages moved under Settings: an old address is replaced by the new one.
-  const moved = movedTo(pathname)
-  useEffect(() => { if (moved) navigate(moved + search, { replace: true }) }, [moved, search])
+  const moved = movedTo(pathname, search)
+  useEffect(() => { if (moved) navigate(moved, { replace: true }) }, [moved])
   const views = viewsOf(caps.mode)
-  const advertised = views.filter(view => (view !== 'work' || caps.features.includes('native_work')) && (view !== 'defaults' || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
-  const current = viewOf(route.name)
-  const shown = current !== null && views.includes(current)
+  const advertised = views.filter(view => (view !== 'work' || caps.features.includes('native_work')) && ((view !== 'claude' && view !== 'codex') || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
+  const current = viewOf(route.name, route.id)
+  const shown = (current !== null && views.includes(current)) || (route.name === 'agents' && views.includes('claude'))
   const scope = useSessionScope()
   useRegisterContext({ hatId: scope?.hat || undefined }, -1)
   useRegisterAction('toggle-rail', { label: 'Toggle navigation', enabled: true, run: () => setCollapsed(!collapsed) }, -1)
@@ -68,14 +69,14 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
     // A request on another route focuses only after the overview has mounted.
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus())
   } }, -1)
-  const settingsPage = shown && isSettingsView(current)
+  const settingsPage = shown && (isSettingsView(current) || route.name === 'agents')
   const page = route.name === 'not_found' ? <Placeholder title="Not found" text="No page lives at this address." />
       : !shown ? <Placeholder title={current ? LABEL[current] : 'hennery'} text="This view is not part of this deployment." />
       : route.name === 'work' ? caps.features.includes('native_work') ? <Work /> : <Placeholder title="Work" text="This view is not part of this deployment." />
       : route.name === 'sessions' ? <Sessions />
       : route.name === 'needs-you' ? <NeedsYou />
       : route.name === 'more' ? <More views={advertised} />
-      : route.name === 'defaults' ? caps.features.includes('session_defaults') ? <Defaults /> : <Placeholder title="Defaults" text="Per-hat session defaults are not part of this deployment." />
+      : route.name === 'agents' ? caps.features.includes('session_defaults') ? <AgentPage key={route.id} agent={route.id ?? ''} /> : <Placeholder title={agentLabel(route.id)} text="Agent settings are not part of this deployment." />
       : route.name === 'hosts' ? <Hosts />
       : route.name === 'hats' ? <Hats id={route.id} edit={route.edit === true} push={caps.features.includes('web_push')} />
       : route.name === 'browser' ? <Browser push={caps.features.includes('web_push')} />
@@ -90,10 +91,10 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} id={route.id} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
       : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null
   return <div className={'app' + (collapsed ? ' app-collapsed' : '') + (route.name === 'session' ? ' app-session' : '')}>
-    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'defaults', 'settings', 'browser', 'apps', 'limits', 'worktrees', 'collector', 'usage'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (view !== 'defaults' || caps.features.includes('session_defaults'))} />)}
+    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'claude', 'codex', 'settings', 'browser', 'apps', 'limits', 'worktrees', 'collector', 'usage'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && ((view !== 'claude' && view !== 'codex') || caps.features.includes('session_defaults'))} />)}
     {caps.features.includes('web_push') && <PushForeground />}
     <NavigationRail views={advertised} current={current} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} />
-    <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
+    <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{route.name === 'agents' ? agentLabel(route.id) : current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
       <Suspense fallback={<p role="status">Loading…</p>}>
       {settingsPage ? <SettingsFrame views={advertised} current={current} hatId={route.name === 'hats' ? route.id : undefined}>{page}</SettingsFrame> : page}
       </Suspense>

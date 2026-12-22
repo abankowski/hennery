@@ -23,13 +23,14 @@ import { Icon, Keycap, useModalLayer, type IconName } from './ui'
 
 interface SearchState { key: string; rows: SessionSummary[]; cursor?: string; loading: boolean; error?: string }
 interface Result { id: string; label: string; provisional: boolean; unseen: boolean; hint: string; detail: string; meta: string; icon: ReactNode; run: () => void }
-const PAGE_ICON: Partial<Record<View, IconName>> = { 'needs-you': 'hand-raised', work: 'list-bullet', sessions: 'chat-bubble-left-right', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'light-bulb', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'code-bracket', collector: 'server' }
-const ACTION_ICON: Partial<Record<AppActionId, IconName>> = { 'add-host': 'server-stack', 'new-session': 'plus-circle', 'open-defaults': 'adjustments-horizontal', 'rename-session': 'pencil' }
+const PAGE_ICON: Partial<Record<View, IconName>> = { 'needs-you': 'hand-raised', work: 'list-bullet', sessions: 'chat-bubble-left-right', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'light-bulb', hats: 'rectangle-stack', claude: 'command-line', codex: 'code-bracket', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'code-bracket', collector: 'server' }
+const ACTION_ICON: Partial<Record<AppActionId, IconName>> = { 'add-host': 'server-stack', 'new-session': 'plus-circle', 'rename-session': 'pencil' }
 /** A page's name in Go to: the Settings pages read "Settings, session limits". */
 export function pageLabel(view: View): string {
   const label = LABEL[view]
   if (view === 'settings' || !SETTINGS_VIEWS.includes(view)) return label
-  return `Settings, ${/^[A-Z]{2}/.test(label) ? label : label[0].toLowerCase() + label.slice(1)}`
+  // A proper name (an agent's, an initialism) keeps its capital.
+  return `Settings, ${view === 'claude' || view === 'codex' || /^[A-Z]{2}/.test(label) ? label : label[0].toLowerCase() + label.slice(1)}`
 }
 /** "Acme, now": the hat, the host where two rows would otherwise be alike, and the time. */
 function whenLabel(iso: string, now: number) { return relTime(iso, now).replace(/^just now$/, 'now').replace(/ ago$/, '') }
@@ -115,10 +116,10 @@ export default function CommandPalette({ actions, loaded, close, help }: {
       run: () => navigate(`/sessions/${encodeURIComponent(row.session_id)}`),
     }
   }
-  const primary = new Set(['new-session', 'rename-session', 'add-host', 'open-defaults'])
-  const isPage = (id: AppActionId) => id.startsWith('open-') && id !== 'open-defaults' && id !== 'open-commands'
+  const primary = new Set(['new-session', 'rename-session', 'add-host'])
+  const isPage = (id: AppActionId) => id.startsWith('open-') && id !== 'open-commands'
   const commands = registeredCommands(actions, desktop)
-    .map(action => ({ ...action, label: action.id === 'open-defaults' ? 'Edit defaults' : isPage(action.id) ? pageLabel(action.id.slice(5) as View) : action.label }))
+    .map(action => ({ ...action, label: isPage(action.id) ? pageLabel(action.id.slice(5) as View) : action.label }))
     // A Settings page is found by its own name: "limits" finds "Settings, session limits"; "sett" the Settings page alone.
     .filter(action => q ? (isPage(action.id) && action.id !== 'open-settings' ? LABEL[action.id.slice(5) as View] : action.label).toLocaleLowerCase().includes(q.toLocaleLowerCase()) : primary.has(action.id))
   const actionResult = (action: { id: AppActionId; label: string }): Result => ({

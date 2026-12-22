@@ -86,6 +86,13 @@
 .more-nav button.ui-row { width:100%; border:0; background:transparent; cursor:pointer; text-align:left; font:inherit; color:var(--hn-fg-1); }
 .more-nav .ui-row + .ui-row { border-top:1px solid var(--hn-line); }
 
+/* A table in a card (the Usage and the agent pages). */
+.tbl { width:100%; min-width:560px; border-collapse:collapse; font:400 13px/18px var(--font-body); color:var(--hn-fg-1); }
+.tbl th, .tbl td { padding:11px 16px; text-align:left; border-bottom:1px solid var(--hn-line); }
+.tbl thead th { background:var(--hn-sunken); font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }
+.tbl tbody th { font:500 13px/18px var(--font-display); color:var(--hn-fg-1); }
+.tbl tbody tr:last-child th, .tbl tbody tr:last-child td { border-bottom:0; }
+
 /* The step-up dialog (redesign 2026-12 `StepUp`): the passkey first and
    wide, "or", then the password. */
 .wk-dlg .auth-b { width:100%; justify-content:center; }

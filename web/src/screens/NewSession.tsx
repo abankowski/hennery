@@ -624,7 +624,7 @@ export default function NewSession() {
                   />
                 )}
                 {current && <LaunchConfig context={context} picks={picks} onPicks={setPicks} expanded={expanded} onExpanded={setExpanded} />}
-                {current && <Link className="btn btn-ghost btn-sm launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/settings/defaults?${new URLSearchParams({ host: hostId, cwd: current.canonical, agent: agentName, hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
+                {current && <Link className="btn btn-ghost btn-sm launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/settings/agents/${encodeURIComponent(agentName)}?${new URLSearchParams({ hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
               </div>
               {choices !== null && options.length === 0 && !choices.other && <p className="ns-note" role="status"><Icon name="information-circle" size={16} /><span>This host offers no agent.</span></p>}
             </section>

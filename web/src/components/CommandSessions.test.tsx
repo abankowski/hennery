@@ -54,7 +54,7 @@ it('command host has an empty map in gateway mode without session reads', async 
   expect(server.calls.map(c => c.path).sort()).toEqual(['/api/auth/passkeys', '/api/auth/sessions', '/api/capabilities'])
 })
 
-it.each([false, true])('Defaults is advertised in the Settings menu and More only with its capability: %s', async enabled => {
+it.each([false, true])('the agent pages are advertised in the Settings menu and More only with their capability: %s', async enabled => {
   history.replaceState(null, '', '/more')
   const server = routed(({ path }) => {
     if (path === '/api/capabilities') return json({ mode: 'full', features: enabled ? ['session_defaults'] : [] })
@@ -65,8 +65,9 @@ it.each([false, true])('Defaults is advertised in the Settings menu and More onl
   })
   render(<App fetchImpl={server.fetch} />)
   const more = await screen.findByRole('navigation', { name: 'More navigation' })
-  expect(within(more).queryAllByRole('link', { name: /^Defaults/ })).toHaveLength(enabled ? 1 : 0)
+  expect(within(more).queryAllByRole('link', { name: /^(Claude|Codex)/ })).toHaveLength(enabled ? 2 : 0)
   act(() => navigate('/settings'))
   const menu = await screen.findByRole('navigation', { name: 'Settings' })
-  expect(within(menu).queryAllByRole('link', { name: 'Defaults' })).toHaveLength(enabled ? 1 : 0)
+  expect(within(menu).queryAllByRole('link', { name: 'Claude' })).toHaveLength(enabled ? 1 : 0)
+  expect(within(menu).queryAllByRole('link', { name: 'Codex' })).toHaveLength(enabled ? 1 : 0)
 })

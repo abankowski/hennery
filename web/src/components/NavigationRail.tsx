@@ -19,7 +19,7 @@ import type { SessionSummary } from '../generated/view'
 import type { HatItem } from '../generated/protocol'
 import UsageTiles from './UsageTiles'
 import { useAccountUsage } from '../hooks/useAccountUsage'
-export const NAV_ICON: Record<View, IconName> = { work: 'list-bullet', 'needs-you': 'hand-raised', sessions: 'chat-bubble-left-right', new: 'plus', defaults: 'command-line', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'document-text', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'folder', collector: 'server', usage: 'gauge', more: 'ellipsis-horizontal' }
+export const NAV_ICON: Record<View, IconName> = { work: 'list-bullet', 'needs-you': 'hand-raised', sessions: 'chat-bubble-left-right', new: 'plus', claude: 'command-line', codex: 'code-bracket', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'document-text', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'folder', collector: 'server', usage: 'gauge', more: 'ellipsis-horizontal' }
 
 function RecentRow({ row, hats, mixed, current, hint, pinned = false }: { row: SessionSummary; hats: HatItem[] | null; mixed: boolean; current: boolean; hint?: string; pinned?: boolean }) {
   const status = recentStatus(row), name = sessionName(row), hat = hats?.find(h => h.id === row.hat_id)
