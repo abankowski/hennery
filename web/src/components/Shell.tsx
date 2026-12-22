@@ -11,6 +11,7 @@ import Hats from '../screens/Hats'
 import Hosts from '../screens/Hosts'
 import Mcp from '../screens/Mcp'
 import Placeholder from '../screens/Placeholder'
+import CollectorDown from '../screens/CollectorDown'
 import Skills from '../screens/Skills'
 import Sessions from '../screens/Sessions'
 import NeedsYou from '../screens/NeedsYou'
@@ -107,6 +108,7 @@ export default function Shell({ route }: { route: Route }) {
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
+  const retry = useCallback(() => setAttempt(n => n + 1), [])
   const refresh = useCallback(() => {
     clearTimeout(refreshTimer.current)
     refreshTimer.current = setTimeout(() => { refreshTimer.current = undefined; setAttempt(n => n + 1) }, COLLECTOR_REFRESH_MS)
@@ -129,7 +131,7 @@ export default function Shell({ route }: { route: Route }) {
       clearTimeout(refreshTimer.current)
     }
   }, [refresh])
-  if (!caps) return <main className="auth"><div className="auth-card" role="status">{error ? <><p className="form-error"><bdi>{error}</bdi></p><button type="button" className="btn btn-ghost" onClick={() => setAttempt(n => n + 1)}>Try again</button></> : 'Loading…'}</div></main>
+  if (!caps) return error ? <CollectorDown key={attempt} error={error} onRetry={retry} /> : <div className="auth"><p className="auth-loading" role="status">Loading…</p></div>
   const frame = <CollectorVersionContext.Provider value={caps}><Frame caps={caps} route={route} /></CollectorVersionContext.Provider>
   const scoped = caps.mode === 'full' ? <SessionScope route={route} onReconnect={refresh}>{frame}</SessionScope> : frame
   return caps.features.includes('mcp_connections') && caps.features.includes('mcp_oauth') ? <McpScope active={route.name === 'mcp'}>{scoped}</McpScope> : scoped
