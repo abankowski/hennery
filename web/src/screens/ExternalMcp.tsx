@@ -1,7 +1,13 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { Fragment, useEffect, useRef, useState, type FormEvent } from 'react'
 import { useClient } from '../app-client'
 import { messageOf } from '../api/errors'
+import { hats as listHats } from '../api/manage'
+import { Icon } from '../components/ui'
+import { useResource } from '../hooks/useResource'
+import { visible } from '../lib/text'
 import { Link, useLocation } from '../router'
+import { Group, Outcome, SettingsPage } from './settings/shared'
+import '../styles/connections.css'
 
 interface ScopeOption { id: string; name: string }
 interface Pending {
@@ -17,6 +23,25 @@ interface Grant {
   read_transcript?: boolean; read_events?: boolean; control_sessions?: boolean; session_capacity?: number
 }
 function callbackHost(uri: string): string { try { return new URL(uri).host } catch { return 'Invalid callback' } }
+
+/** What a grant lets the app do, in one sentence. */
+export function grantCan(g: Grant): string {
+  const verbs = [g.read_metadata ? 'See' : 'Discover', ...(g.read_transcript ? ['read'] : []), ...(g.control_sessions ? ['control'] : [])]
+  const list = verbs.length === 1 ? verbs[0] : `${verbs.slice(0, -1).join(', ')} and ${verbs[verbs.length - 1]}`
+  const what = g.existing_sessions ? 'all sessions' : 'sessions it started'
+  const cap = g.control_sessions ? `, up to ${g.session_capacity ?? 32} at once` : ''
+  return `${list} ${what}${cap}.${g.read_events ? ' Gets session events.' : ''}`
+}
+
+/** When a grant ends: "In 3 days" soon, else the date. */
+export function grantEnds(expiresAt: number, now = Date.now()): string {
+  const at = expiresAt * 1000
+  const days = Math.ceil((at - now) / 86_400_000)
+  if (days <= 0) return 'Ended'
+  if (days === 1) return 'Tomorrow'
+  if (days < 7) return `In ${days} days`
+  return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
+}
 
 export default function ExternalMcp({ consent = false }: { consent?: boolean }) {
   const client = useClient()
@@ -34,8 +59,10 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
     }).catch(err => { if (!abort.signal.aborted) setEndpointError(messageOf(err)) })
     return () => abort.abort()
   }, [client, consent])
+  const hatList = useResource(() => (consent ? Promise.resolve(null) : listHats(client)), [consent])
   const [pending, setPending] = useState<Pending | null>(null)
   const [grants, setGrants] = useState<Grant[]>([])
+  const [loaded, setLoaded] = useState(false)
   const [after, setAfter] = useState<string | null>(null)
   const [hats, setHats] = useState<string[]>([])
   const [hatMode, setHatMode] = useState<Selection>('selected')
@@ -61,13 +88,13 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
     const epoch = ++generation.current
     const abort = new AbortController()
     locked.current = null
-    setBusy(false); setPending(null); setGrants([]); setAfter(null); setError(''); setHats([]); setHosts([]); setHatMode('selected'); setHostMode('selected'); setAllWorkspaces(false); setRoot(''); setExisting(false); setMetadata(false); setTranscript(false); setControl(false); setEvents(false); setCapacity('32'); setDays(7)
+    setBusy(false); setPending(null); setGrants([]); setLoaded(false); setAfter(null); setError(''); setHats([]); setHosts([]); setHatMode('selected'); setHostMode('selected'); setAllWorkspaces(false); setRoot(''); setExisting(false); setMetadata(false); setTranscript(false); setControl(false); setEvents(false); setCapacity('32'); setDays(7)
     const operation = consent
       ? client.request<Pending>('GET', '/api/external-oauth/requests/' + encodeURIComponent(requestId), undefined, { signal: abort.signal }).then(p => {
         if (abort.signal.aborted || epoch !== generation.current) return
         setPending(p); setMetadata(p.request.scope.split(' ').includes('hennery:sessions:read'))
       })
-      : client.request<Grant[]>('GET', '/api/external-clients', undefined, { signal: abort.signal }).then(rows => { if (!abort.signal.aborted && epoch === generation.current) { setGrants(rows); setAfter(rows.length === 100 ? rows.at(-1)!.client_id : null) } })
+      : client.request<Grant[]>('GET', '/api/external-clients', undefined, { signal: abort.signal }).then(rows => { if (!abort.signal.aborted && epoch === generation.current) { setGrants(rows); setLoaded(true); setAfter(rows.length === 100 ? rows.at(-1)!.client_id : null) } })
     void operation.catch(err => { if (!abort.signal.aborted && epoch === generation.current) setError(messageOf(err)) })
     return () => { abort.abort(); mutation.current?.abort(); generation.current++ }
   }, [client, consent, requestId])
@@ -120,22 +147,55 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
     } catch (err) { if (!controller.signal.aborted && epoch === generation.current) setError(messageOf(err)) }
     finally { if (locked.current === epoch) locked.current = null; if (!controller.signal.aborted && epoch === generation.current) setBusy(false) }
   }
+  const copy = () => {
+    void Promise.resolve().then(() => navigator.clipboard.writeText(endpoint)).then(() => setCopyStatus('Address copied.'), () => setCopyStatus('Copy unavailable. Select the address above to copy it.'))
+  }
+  const hatName = (hatId: string) => hatList.data?.find(h => h.id === hatId)?.name ?? hatId
+  const where = (g: Grant) => {
+    const hatIds = g.scope?.hat_ids ?? (g.hat_id ? [g.hat_id] : [])
+    return <>
+      <span>{g.scope?.all_hats ? 'Every hat, also new ones' : hatIds.length === 0 ? 'No hat' : hatIds.map((hid, i) => <Fragment key={hid}>{i > 0 && ', '}<bdi>{visible(hatName(hid))}</bdi></Fragment>)}</span>
+      {g.scope?.all_hosts ? <span>All workspaces on all current and future hosts.</span> : g.roots.map(r => <span key={r.host_id + r.root}><bdi>{visible(r.host_id)}: {visible(r.root)}</bdi></span>)}
+    </>
+  }
+  if (!consent) {
+    return <SettingsPage title="Connected apps" lead="Apps outside Hennery that can see or run your sessions. The tools your agents use are under MCP servers." className="apps-page">
+      <Outcome error={error || null} />
+      <Group title="Connect an app" hint="Paste this address into Claude, ChatGPT or another MCP client. You choose its access when it asks.">
+        <div className="ui-row ui-row-stack">
+          <div className="cmd"><input aria-label="Server address" readOnly value={endpoint} onFocus={e => e.currentTarget.select()} /><button type="button" className="btn btn-secondary btn-sm" aria-label="Copy server address" disabled={!endpoint} onClick={copy}><Icon name="clipboard-document" size={14} />Copy</button></div>
+          {copyStatus && <p role="status" className="ns-note">{copyStatus}</p>}
+          {endpointError && <p role="alert" className="sp-outcome form-error">Could not load the server address: {endpointError}</p>}
+        </div>
+      </Group>
+      <Group title="Apps with access" foot={after ? <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void more()}>Load more clients</button> : undefined}>
+        {loaded && grants.length === 0 && <p className="sp-empty">No app has access.</p>}
+        {grants.length > 0 && <ul className="hlist hlist-plain" aria-label="Client grants">{grants.map(g => <li key={g.client_id} className={`arow${g.revoked ? ' ui-row-off' : ''}`} aria-labelledby={`grant-${g.client_id}`}>
+          <div className="hr-id">
+            <h2 id={`grant-${g.client_id}`}><bdi>{visible(g.label)}</bdi></h2>
+            {!g.revoked && <dl className="facts">
+              <dt>Can</dt><dd>{grantCan(g)}</dd>
+              <dt>Where</dt><dd>{where(g)}</dd>
+              <dt>Ends</dt><dd>{grantEnds(g.expires_at)}</dd>
+            </dl>}
+          </div>
+          <div className="ar-end">
+            {g.revoked ? <span className="ui-status ui-status-idle">Revoked</span> : <>
+              {g.control_sessions && <span className="ui-status ui-status-warn">High impact</span>}
+              <button type="button" className="btn btn-danger btn-sm" disabled={busy} aria-label={`Revoke access to ${visible(g.label)}`} onClick={() => void revoke(g.client_id)}>Revoke</button>
+            </>}
+          </div>
+        </li>)}</ul>}
+      </Group>
+    </SettingsPage>
+  }
   return <main className="auth" style={{ alignItems: 'flex-start', overflowY: 'auto', minHeight: 0, flex: 1 }}><section className="auth-card" aria-label="External MCP access" style={{ overflowWrap: 'anywhere' }}>
     <div className="brand-name">hennery</div>
-    <h1>{consent ? 'Connect an external MCP client' : 'External MCP clients'}</h1>
+    <h1>Connect an external MCP client</h1>
     <p>Choose whether this client may inspect sessions, read conversations, or create and control agents within the selected scope. Permissions requested by agents still require your approval in Hennery.</p>
-    {!consent && <section aria-label="MCP server connection">
-      <label className="field"><span className="field-label">MCP server URL</span><input className="text-input" readOnly value={endpoint} /></label>
-      <p>Use this URL to connect ChatGPT, Claude, or another remote MCP client. Sign in with OAuth to choose its access.</p>
-      <button type="button" className="btn btn-ghost" disabled={!endpoint} onClick={() => {
-        void Promise.resolve().then(() => navigator.clipboard.writeText(endpoint)).then(() => setCopyStatus('URL copied.'), () => setCopyStatus('Copy unavailable. Select the URL above to copy it.'))
-      }}>Copy MCP server URL</button>
-      {copyStatus && <p role="status">{copyStatus}</p>}
-      {endpointError && <p role="alert">Could not load MCP server URL: {endpointError}</p>}
-    </section>}
     {error && <p role="alert">{error}</p>}
-    {consent && !pending && !error && <p role="status">Loading request…</p>}
-    {consent && pending && pending.request.request_id === requestId && <>
+    {!pending && !error && <p role="status">Loading request…</p>}
+    {pending && pending.request.request_id === requestId && <>
       <h2><bdi>{pending.request.client_name}</bdi></h2>
       <p>Application identity: <bdi>{pending.request.client_id}</bdi></p>
       <p>Returns authorization to: <strong><bdi>{callbackHost(pending.request.redirect_uri)}</bdi></strong></p>
@@ -177,18 +237,6 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
         <button type="submit" className="btn btn-primary" disabled={busy || (hatMode === 'selected' && !hats.length) || (hostMode === 'selected' && !hosts.length) || (hostMode !== 'future' && !allWorkspaces && !root.startsWith('/')) || (control && !capacityValid)}>Allow selected access</button>
       </form>
     </>}
-    {!consent && <ul aria-label="Client grants">{grants.map(g => <li key={g.client_id}>
-      <h2><bdi>{g.label}</bdi></h2>
-      <p>Hats: {g.scope?.all_hats ? 'All current and future hats' : (g.scope?.hat_ids ?? (g.hat_id ? [g.hat_id] : [])).map(id => <bdi key={id}>{id} </bdi>)}</p>
-      {g.scope?.all_hosts && <p>All workspaces on all current and future hosts.</p>}
-      {g.roots.map(r => <p key={r.host_id + r.root}><bdi>{r.host_id}: {r.root}</bdi></p>)}
-      <p>{g.existing_sessions ? 'Existing sessions included' : 'Created by this client only'}; {g.read_metadata ? 'metadata enabled' : 'discovery only'}.</p>
-      <p>{g.read_transcript ? 'Conversation access enabled' : 'No conversation access'}; {g.control_sessions ? `session control enabled, up to ${g.session_capacity ?? 32} live sessions` : 'no session control'}.</p>
-      <p>{g.read_events ? 'Session events enabled' : 'No session events'}</p>
-      <p>Expires: {new Date(g.expires_at * 1000).toLocaleString()}</p>
-      {g.revoked ? <p>Revoked</p> : <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void revoke(g.client_id)}>Revoke access to {g.label}</button>}
-    </li>)}</ul>}
-    {!consent && after && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void more()}>Load more clients</button>}
     <p><Link to="/settings/apps">Manage external client grants</Link> · <Link to="/settings">Settings</Link></p>
   </section></main>
 }

@@ -193,7 +193,8 @@ it('management shows each client capacity', async () => {
   history.replaceState(null, '', '/settings/apps')
   const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, [{ client_id: 'c', label: 'Cap', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: 9999999999, revoked: false, control_sessions: true, session_capacity: 40 }]) })
   render(<App fetchImpl={s.fetch} />)
-  expect(await screen.findByText(/session control enabled, up to 40 live sessions/)).toBeVisible()
+  expect(await screen.findByText('See and control sessions it started, up to 40 at once.', { exact: true })).toBeVisible()
+  expect(screen.getByText('High impact', { exact: true })).toBeVisible()
 })
 it('capacity must be a whole number and clearing it does not leave a stray zero', async () => {
   const p = pending(); p.request.scope += ' hennery:sessions:control'
@@ -246,8 +247,9 @@ it('shows the configured public MCP endpoint instead of the browser origin', asy
   history.replaceState(null, '', '/settings/apps')
   const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, []), 'GET /api/settings': json(200, { public_url: 'https://remote.example' }) })
   render(<App fetchImpl={s.fetch} />)
-  const input = await screen.findByRole('textbox', { name: 'MCP server URL' })
+  const input = await screen.findByRole('textbox', { name: 'Server address' })
   await waitFor(() => expect(input).toHaveValue('https://remote.example/mcp/external/hennery'))
   expect(input).toHaveAttribute('readonly')
-  expect(screen.getByRole('button', { name: 'Copy MCP server URL' })).toBeEnabled()
+  expect(screen.getByRole('button', { name: 'Copy server address' })).toBeEnabled()
+  expect(screen.getByText('No app has access.', { exact: true })).toBeVisible()
 })
