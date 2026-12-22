@@ -1,8 +1,13 @@
 /* The Connections pages (redesign 2026-12 §9): Hosts, MCP servers, Skills
    and hooks, Connected apps. Lists of rows in one card (`hlist`), a row's
    grid per page, the pairing command, the facts of one server. */
-.hlist { margin:0; padding:0; list-style:none; border-radius:14px; background:var(--hn-surface); box-shadow:var(--shadow-card); overflow:clip; font:400 13px/18px var(--font-body); color:var(--hn-fg-1); }
+.hlist { margin:0; padding:0; list-style:none; border-radius:14px; background:var(--hn-surface); box-shadow:var(--shadow-card); font:400 13px/18px var(--font-body); color:var(--hn-fg-1); }
+/* No overflow clip: a row's More menu may hang below the last row. The
+   corners round on the first and last rows instead. */
 .hlist > li { padding:12px 16px; }
+.hlist > li:first-child { border-radius:14px 14px 0 0; }
+.hlist > li:last-child { border-radius:0 0 14px 14px; }
+.hlist > li:only-child { border-radius:14px; }
 .hlist > li + li { border-top:1px solid var(--hn-line); }
 .hlist .hh { padding-block:8px; background:var(--hn-sunken); font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }
 .hlist h2, .hlist strong { display:block; margin:0; font:500 14px/20px var(--font-display); color:var(--hn-fg-1); }
@@ -74,6 +79,7 @@
 .mcp-server .mounts-compact .mount-predictions { font-size:12px; line-height:16px; color:var(--hn-fg-2); }
 .mcp-server .mounts-compact .mount-predictions summary { color:var(--hn-fg-3); }
 .hlist-plain { border-radius:0; box-shadow:none; background:none; }
+.hlist-plain > li { border-radius:0; }
 .mcp-server .mounts, .mcp-server .token-form, .mcp-server .oauth-client, .mcp-server .oauth-connect, .mcp-server .mcp-report { margin:0; padding:0; border:0; }
 .mcp-server .mounts legend { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden; }
 .mcp-server .mounts > div { display:flex; flex-wrap:wrap; align-items:center; gap:8px 16px; }
