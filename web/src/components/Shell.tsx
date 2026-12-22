@@ -86,8 +86,8 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'apps' ? <ExternalMcp />
       : route.name === 'settings' ? <Settings push={caps.features.includes('web_push')} sessions={caps.mode === 'full'} />
       : route.name === 'new' ? <NewSessionFrame><NewSession /></NewSessionFrame>
-      : route.name === 'mcp' ? caps.features.includes('mcp_connections') ? <Mcp stdio={caps.features.includes('mcp_stdio')} oauth={caps.features.includes('mcp_oauth')} /> : <Placeholder title="MCP" text="The MCP gateway is not part of this deployment." />
-      : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
+      : route.name === 'mcp' ? caps.features.includes('mcp_connections') ? <Mcp stdio={caps.features.includes('mcp_stdio')} oauth={caps.features.includes('mcp_oauth')} id={route.id} /> : <Placeholder title="MCP" text="The MCP gateway is not part of this deployment." />
+      : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} id={route.id} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
       : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null
   return <div className={'app' + (collapsed ? ' app-collapsed' : '') + (route.name === 'session' ? ' app-session' : '')}>
     {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'defaults', 'settings', 'browser', 'apps', 'limits', 'worktrees', 'collector', 'usage'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (view !== 'defaults' || caps.features.includes('session_defaults'))} />)}

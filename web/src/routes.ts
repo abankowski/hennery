@@ -24,7 +24,8 @@ export type RouteName =
 
 export interface Route {
   name: RouteName
-  /** `/sessions/:id`'s id, decoded; a hat's on `/settings/hats/:id`. */
+  /** `/sessions/:id`'s id, decoded; a hat's on `/settings/hats/:id`, an
+   *  MCP server's on `/settings/mcp/:id`, a skill's on `/settings/skills/:id`. */
   id?: string
   /** `/settings/hats/:id/edit`: the hat's name, colour and folders. */
   edit?: boolean
@@ -75,6 +76,14 @@ export function match(pathname: string): Route {
   if (session) {
     try {
       return { name: 'session', id: decodeURIComponent(session[1]) }
+    } catch {
+      return { name: 'not_found' }
+    }
+  }
+  const one = /^\/settings\/(mcp|skills)\/([^/]+)$/.exec(path)
+  if (one) {
+    try {
+      return { name: one[1] as RouteName, id: decodeURIComponent(one[2]) }
     } catch {
       return { name: 'not_found' }
     }

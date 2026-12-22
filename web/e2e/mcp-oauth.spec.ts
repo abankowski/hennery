@@ -10,15 +10,16 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
   test.describe.configure({ mode: 'serial' })
   let collector: Collector, vendor: Vendor, page: Page
   let host: TestHost, mountedHost: string
-  const card = (name = 'OAuth docs') => page.getByRole('listitem', { name, exact: true })
+  // The server's own page, where its sign-in, hosts and report are.
+  const card = (name = 'OAuth docs') => page.getByRole('region', { name, exact: true })
   const listed = async (slug = 'oauth-docs') => {
     const response = await page.request.get('/api/mcp/connections'); expect(response.status()).toBe(200)
     const text = await response.text(); expect(text).not.toContain(SECRET)
     return JSON.parse(text).find((c: { slug: string }) => c.slug === slug)
   }
   async function add(name: string, slug: string, kind = 'oauth_dcr') {
-    await page.getByRole('button', { name: 'Add connection', exact: true }).click()
-    const form = page.getByRole('region', { name: 'Add a connection', exact: true })
+    await page.getByRole('button', { name: 'Add server', exact: true }).click()
+    const form = page.getByRole('dialog', { name: 'Add a server', exact: true })
     await form.getByRole('textbox', { name: 'Name', exact: true }).fill(name)
     await form.getByRole('textbox', { name: 'Slug', exact: true }).fill(slug)
     await form.getByRole('textbox', { name: 'Server URL', exact: true }).fill(vendor.mcpUrl)
@@ -26,7 +27,6 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     await form.getByRole('checkbox', { name: 'Internal network', exact: true }).check()
     await form.getByRole('button', { name: 'Create', exact: true }).click()
     await expect(card(name)).toBeVisible()
-    await card(name).locator('.connection-settings > summary').click()
   }
   async function popup(name = 'OAuth docs', button = 'Reconnect') {
     const opened = page.context().waitForEvent('page')
@@ -77,7 +77,7 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     expect(await host.join(command, ['--name', 'OAuth test host', '--no-runtime'])).toBe(0)
     await expect(page.getByText('Paired: OAuth test host', { exact: true })).toBeVisible({ timeout: 15000 })
     await page.goto('/settings/mcp')
-    await card().locator('.connection-settings > summary').click()
+    await page.getByRole('listitem', { name: 'OAuth docs', exact: true }).getByRole('link', { name: 'Open OAuth docs', exact: true }).click()
     const mounted = card().getByRole('checkbox', { name: 'OAuth test host', exact: true })
     await mounted.click(); await expect(mounted).toBeChecked()
     const mounts = (await listed()).mounts; expect(mounts).toHaveLength(1); mountedHost = mounts[0]

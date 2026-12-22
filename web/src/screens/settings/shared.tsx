@@ -6,12 +6,13 @@ import { Icon, type IconName } from '../../components/ui'
 import { Link } from '../../router'
 import '../../styles/settings.css'
 
-export function SettingsPage({ title, lead, action, crumb, children, className = '' }: { title: ReactNode; lead?: ReactNode; action?: ReactNode; crumb?: { to: string; label: string; here: string }; children: ReactNode; className?: string }) {
-  return <div className={`sp ${className}`}>
+/** `label` names the page as a region, for a page about one thing (a server, a skill). */
+export function SettingsPage({ title, lead, action, crumb, children, className = '', label }: { title: ReactNode; lead?: ReactNode; action?: ReactNode; crumb?: { to: string; label: string; here: string }; children: ReactNode; className?: string; label?: string }) {
+  return <div className={`sp ${className}`} role={label ? 'region' : undefined} aria-label={label}>
     <header className="sp-head">
       <div className="sp-title">
         {crumb && <nav className="crumb" aria-label="Where you are"><Link to={crumb.to}>{crumb.label}</Link><span aria-hidden="true">/</span><span>{crumb.here}</span></nav>}
-        <h1>{title}</h1>
+        <h1 tabIndex={-1}>{title}</h1>
         {lead && <p>{lead}</p>}
       </div>
       {action && <div className="sp-action">{action}</div>}

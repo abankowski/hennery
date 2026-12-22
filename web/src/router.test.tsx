@@ -31,6 +31,13 @@ describe('match', () => {
     expect(match('/sessions/s%2F1')).toEqual({ name: 'session', id: 's/1' })
     expect(match('/sessions/%E0%A4%A')).toEqual({ name: 'not_found' })
   })
+
+  it('names one MCP server or one skill under Settings', () => {
+    expect(match('/settings/mcp/conn-1')).toEqual({ name: 'mcp', id: 'conn-1' })
+    expect(match('/settings/skills/s%2F1')).toEqual({ name: 'skills', id: 's/1' })
+    expect(match('/settings/mcp/%E0%A4%A')).toEqual({ name: 'not_found' })
+    expect(match('/settings/mcp/a/b').name).toBe('not_found')
+  })
 })
 
 describe('Link', () => {

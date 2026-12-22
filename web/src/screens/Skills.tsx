@@ -192,7 +192,7 @@ function SkillsTab() {
 
 const TABS = ['Skills', 'Hook sets'] as const
 
-export default function Skills({ hookSets = false }: { hookSets?: boolean }) {
+export default function Skills({ hookSets = false }: { hookSets?: boolean; id?: string }) {
   const [tab, setTab] = useState<(typeof TABS)[number]>('Skills')
   const base = useId()
   const active = hookSets ? tab : 'Skills'

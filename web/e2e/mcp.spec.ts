@@ -108,21 +108,20 @@ for (const width of [1280, 390]) {
 
     test('a connection is created after a fresh confirmation', async () => {
       await page.goto('/settings/mcp')
-      await expect(page.getByRole('region', { name: 'How sessions get these', exact: true })).toContainText(
-        'Changes apply to new and resumed sessions.',
-      )
+      await expect(page.getByRole('heading', { name: 'MCP servers', level: 1, exact: true })).toBeVisible()
+      await expect(page.getByText(/^Tools your agents can use\./)).toContainText('Changes reach new and resumed sessions.')
       const refused = await refuseOnce(page, '**/api/mcp/connections', 'POST')
-      await page.getByRole('button', { name: 'Add connection', exact: true }).click()
-      const form = page.getByRole('region', { name: 'Add a connection', exact: true })
+      await page.getByRole('button', { name: 'Add server', exact: true }).click()
+      const form = page.getByRole('dialog', { name: 'Add a server', exact: true })
       await form.getByRole('textbox', { name: 'Name', exact: true }).fill('Docs')
       await form.getByRole('textbox', { name: 'Slug', exact: true }).fill('docs')
       await form.getByRole('textbox', { name: 'Server URL', exact: true }).fill('https://mcp.example.com/mcp')
       await captureManagement(page, 'mcp-add', 'Desktop mcp / add connection')
       await form.getByRole('button', { name: 'Create', exact: true }).click()
       await stepUp(page)
-      const card = page.getByRole('listitem', { name: 'Docs', exact: true })
-      await expect(card.getByRole('heading', { name: 'Docs', exact: true })).toBeFocused()
-      await card.locator('.connection-settings > summary').click()
+      // The new server's own page opens, its title focused.
+      const card = page.getByRole('region', { name: 'Docs', exact: true })
+      await expect(card.getByRole('heading', { name: 'Docs', level: 1, exact: true })).toBeFocused()
       await expect(card.getByText('hennery-docs', { exact: true })).toBeVisible()
       await expect(card.getByText('Not used yet', { exact: true })).toBeVisible()
       await expect(card.getByText('Not set yet', { exact: true })).toBeVisible()
@@ -131,7 +130,7 @@ for (const width of [1280, 390]) {
     })
 
     test('its token is set after a fresh confirmation, and is gone from the page at once', async () => {
-      const card = page.getByRole('listitem', { name: 'Docs', exact: true })
+      const card = page.getByRole('region', { name: 'Docs', exact: true })
       const refused = await refuseOnce(page, '**/api/mcp/connections/*/credential', 'PUT')
       const field = card.getByLabel('Token', { exact: true })
       await field.fill(TOKEN)
@@ -156,7 +155,7 @@ for (const width of [1280, 390]) {
     })
 
     test('it is mounted on the host, and stays so after a reload', async () => {
-      const card = page.getByRole('listitem', { name: 'Docs', exact: true })
+      const card = page.getByRole('region', { name: 'Docs', exact: true })
       const tick = card.getByRole('checkbox', { name: 'e2e host', exact: true })
       await expect(tick).not.toBeChecked()
       // Ticked once the server's answer lands, not before: a click, not
@@ -167,7 +166,7 @@ for (const width of [1280, 390]) {
       await expect(tick).toBeFocused()
       await expect(page.getByRole('dialog')).toHaveCount(0)
       await page.reload()
-      await expect(page.getByRole('listitem', { name: 'Docs', exact: true }).getByRole('checkbox', { name: 'e2e host', exact: true })).toBeChecked()
+      await expect(page.getByRole('region', { name: 'Docs', exact: true }).getByRole('checkbox', { name: 'e2e host', exact: true })).toBeChecked()
     })
 
     test('broke no Content-Security-Policy rule', async () => {
