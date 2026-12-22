@@ -73,6 +73,9 @@ for (const width of [1280, 390]) for (const outcome of ['allow', 'deny', 'curren
       await expect(page.getByRole('button', { name: 'Allow access', exact: true })).toBeDisabled()
       const before = await page.request.get('/api/external-clients'); expect(await before.json()).toEqual([])
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
+      // The app root clips at the viewport: the consent scrolls on its own where it is taller.
+      expect(await page.evaluate(() => { const m = document.querySelector('main.consent')!; return getComputedStyle(m).overflowY === 'auto' && (m.scrollHeight <= m.clientHeight || m.scrollTop === 0) })).toBe(true)
+      if (width === 390) expect(await page.evaluate(() => { const m = document.querySelector('main.consent')!; return m.scrollHeight > m.clientHeight })).toBe(true)
       if (outcome !== 'deny') {
         if (outcome === 'allow') {
           for (const name of ['Chosen hats', 'Chosen hosts']) {

@@ -1,11 +1,12 @@
 /* Sign-in card (redesign 2026-12 §2): one centred card with the H mark on the
    page colour, the theme switch at the foot. Sign in, setup, collector down. */
-.auth { min-height:100dvh; box-sizing:border-box; display:flex; flex-direction:column; align-items:center; justify-content:space-between; padding:calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); background:var(--hn-bg); color:var(--hn-fg-1); font-family:var(--font-body); }
+/* The app root clips at the viewport, so the page scrolls itself. */
+.auth { height:100dvh; overflow-y:auto; box-sizing:border-box; display:flex; flex-direction:column; align-items:center; justify-content:space-between; padding:calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); background:var(--hn-bg); color:var(--hn-fg-1); font-family:var(--font-body); }
 .auth-c { display:flex; flex-direction:column; gap:14px; width:100%; max-width:400px; box-sizing:border-box; margin:auto 0; padding:32px; border-radius:20px; background:var(--hn-surface); box-shadow:var(--shadow-card); }
 .auth-c > img { border-radius:11px; }
 .auth-c h1 { margin:0; font:500 24px/30px var(--font-display); letter-spacing:-.01em; overflow-wrap:anywhere; }
 .auth-l { margin:-4px 0 4px; font:400 14px/21px var(--font-body); color:var(--hn-fg-2); overflow-wrap:anywhere; }
-.auth-l a { color:var(--hn-accent-fg); }
+.auth-l a { color:var(--hn-accent-fg); text-decoration:underline; }
 .auth-l strong { font-weight:500; color:var(--hn-fg-1); }
 .auth-b { width:100%; min-height:42px; }
 .auth-or { display:flex; align-items:center; gap:12px; margin:0; color:var(--hn-fg-3); font:400 12px/16px var(--font-body); }
