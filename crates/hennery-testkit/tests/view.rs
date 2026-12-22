@@ -2803,8 +2803,11 @@ async fn the_summaries_count_the_sessions_waiting_whatever_the_page() {
 }
 
 /// 4c's request: the list stream sends the count within its `?hat=` after
-/// its resume, then whenever it changes, as its burst's last message; a
-/// change outside the hat sends its upsert and no count.
+/// its resume, then whenever it changes, as its burst's last message. A
+/// change outside the hat leaves that count alone, but it changes every
+/// hat's waiting count (`hats_waiting`, redesign 2026-12 §11.6), so it
+/// sends its upsert and then the counts, which end the burst with the
+/// resume id. A client keeps the id of whichever message carries it.
 #[tokio::test]
 async fn the_list_stream_counts_the_sessions_waiting_within_its_hat() {
     let collector = Collector::start().await;
@@ -2820,16 +2823,23 @@ async fn the_list_stream_counts_the_sessions_waiting_within_its_hat() {
         stream.counted().await,
         (0, Some(format!("{}:{}", page.epoch, page.revision)))
     );
-    // Outside the hat: the upsert ends the burst.
+    // Outside the hat: the upsert, then the counts (this hat's unchanged,
+    // the other hat's waiting count now 1), which end the burst.
     block(&collector, "b");
     let event = collector.event("b", "acp_update", &chunk("1"));
     let message = stream.message().await;
     assert_eq!(
-        (message.summary().session.session_id, message.id),
-        ("b".to_string(), at(&event))
+        (message.summary().session.session_id.as_str(), message.id.as_deref()),
+        ("b", None)
     );
+    let counts = stream.message().await;
+    assert_eq!((counts.event.as_str(), counts.id), ("waiting_changed", at(&event)));
+    let counts: Value = serde_json::from_str(&counts.data).unwrap();
+    assert_eq!(counts["count"], 0);
+    assert_eq!(counts["hats_waiting"], json!([{"hat_id": "g", "waiting": 1}]));
     // Outside-hat tombstones are broadcast too, without changing this hat's
     // waiting count. Clients can prune Recent even when the row is filtered.
+    // The other hat's count goes back to 0: the counts follow, with the id.
     collector
         .conn()
         .execute("UPDATE sessions SET lifecycle='closed' WHERE id='b'", [])
@@ -2840,9 +2850,10 @@ async fn the_list_stream_counts_the_sessions_waiting_within_its_hat() {
     collector.state.hub.publish(deleted.clone());
     let removed = stream.message().await;
     assert_eq!(
-        (removed.event.as_str(), removed.data.as_str(), removed.id),
-        ("session_removed", r#"{"session_id":"b"}"#, at(&deleted))
+        (removed.event.as_str(), removed.data.as_str(), removed.id.as_deref()),
+        ("session_removed", r#"{"session_id":"b"}"#, None)
     );
+    assert_eq!(stream.counted().await, (0, at(&deleted)));
     // Within it: the upsert, then the count.
     block(&collector, "a");
     let event = collector.event("a", "acp_update", &chunk("1"));

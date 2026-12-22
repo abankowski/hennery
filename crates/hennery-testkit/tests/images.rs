@@ -616,8 +616,15 @@ async fn deleting_an_active_session_closes_it_on_its_host_then_removes_it_and_it
     host.emit(&session, SessionBody::SessionClosed).await;
     assert_eq!(call.await.unwrap().status(), 200);
 
+    // The session is a tombstone (410 `deleted`); its events and stream are gone (404).
+    let detail = c
+        .get(collector.url(&format!("/api/sessions/{session}")))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(detail.status(), 410);
+    assert_eq!(detail.json::<Value>().await.unwrap()["code"], "deleted");
     for path in [
-        format!("/api/sessions/{session}"),
         format!("/api/sessions/{session}/events"),
         format!("/api/stream/sessions/{session}"),
     ] {

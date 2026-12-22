@@ -3155,7 +3155,9 @@ async fn deleting_a_parked_session_deletes_it_at_once() {
     let (status, body) = delete(&client(&collector), session_url(&collector, &session)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(collector.state.store.find_session(&session).unwrap(), None);
-    assert_eq!(get(&client(&collector), session_url(&collector, &session)).await.0, 404);
+    // A tombstone (redesign 2026-12 §11.5): 410 `deleted`, not 404.
+    let (status, body) = get(&client(&collector), session_url(&collector, &session)).await;
+    assert_eq!((status, body["code"].as_str()), (410, Some("deleted")));
     // Deleted again: not found.
     assert_eq!(
         delete(&client(&collector), session_url(&collector, &session)).await.0,
@@ -3179,7 +3181,8 @@ async fn deleting_a_closed_session_deletes_it() {
     let (status, body) = delete(&client(&collector), session_url(&collector, &session)).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(collector.state.store.find_session(&session).unwrap(), None);
-    assert_eq!(get(&client(&collector), session_url(&collector, &session)).await.0, 404);
+    let (status, body) = get(&client(&collector), session_url(&collector, &session)).await;
+    assert_eq!((status, body["code"].as_str()), (410, Some("deleted")));
 }
 
 /// Decision 5: an active session whose host answers the close

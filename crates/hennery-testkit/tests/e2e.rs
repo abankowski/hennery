@@ -2154,8 +2154,13 @@ async fn deleting_a_session_scrubs_queued_text_images_and_transcript_routes() {
             0
         );
     }
+    // The session itself is a tombstone (redesign 2026-12 §11.5): 410
+    // `deleted`, so a client can tell it from an id that never was one.
+    // Everything of it is gone: 404.
+    let detail = c.get(collector.url("/api/sessions/saved")).send().await.unwrap();
+    assert_eq!(detail.status(), 410);
+    assert_eq!(detail.json::<Value>().await.unwrap()["code"], "deleted");
     for path in [
-        "/api/sessions/saved",
         "/api/sessions/saved/events",
         "/api/sessions/saved/catalog",
         "/api/sessions/saved/view",
