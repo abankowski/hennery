@@ -118,9 +118,9 @@ it('acknowledges only filtered changes using their observed versions across page
   await userEvent.click(screen.getByRole('button', { name: /^Changed/ }))
   await userEvent.type(screen.getByLabelText('Find tickets'), 'report')
   await userEvent.click(screen.getByRole('button', { name: 'Mark 1 reviewed' }))
-  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/reviewed'))?.body).toEqual({
+  await waitFor(() => expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/reviewed'))?.body).toEqual({
     tickets: [{ id: late.id, version: late.version }],
-  })
+  }))
 })
 it('requires a new check when a proposed enabled rule changes', async () => {
   const preview = base + '/work-rules/preview'
@@ -181,7 +181,7 @@ it('turns a rule off from its row without touching its token', async () => {
   expect(within(row).getByText('Gap')).toBeVisible()
   expect(row).toHaveTextContent('GitHub, acme/platform, acme/web, opened by dev.')
   await userEvent.click(within(row).getByRole('switch', { name: 'My open pull requests' }))
-  const put = server.sent.find((r) => r.method === 'PUT')
+  const put = await waitFor(() => { const sent = server.sent.find((r) => r.method === 'PUT'); expect(sent).toBeDefined(); return sent })
   expect(put?.body).toMatchObject({ expected_version: 2, enabled: false, repositories: ['acme/platform', 'acme/web'], observer_host_id: null, finish: 'Merged' })
   expect(put?.body).not.toHaveProperty('token')
 })
@@ -394,8 +394,8 @@ it('shows and saves the observed project authority for a quick request', async (
   await waitFor(() => expect(screen.getByLabelText('Quick request')).toHaveAttribute('title', 'Agents may: ' + authority))
   await userEvent.type(screen.getByLabelText('Quick request'), '#41')
   await userEvent.click(screen.getByRole('button', { name: 'Add to Work' }))
-  expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body)
-    .toMatchObject({ authority, expected_runner_revision: 3 })
+  await waitFor(() => expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body)
+    .toMatchObject({ authority, expected_runner_revision: 3 }))
 })
 it('displays the prior answer before resuming the observed question with it', async () => {
   const path = base + '/work/tickets/ticket-1'
@@ -408,7 +408,7 @@ it('displays the prior answer before resuming the observed question with it', as
   })
   expect(await screen.findByText('Review only')).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'Resume with previous answer' }))
-  const body = server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/answer'))?.body
+  const body = await waitFor(() => { const sent = server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/answer')); expect(sent).toBeDefined(); return sent?.body })
   expect(body).toMatchObject({ expected_version: ticket.version, previous_answer_version: 2, request_key: expect.any(String) })
   expect(body).not.toHaveProperty('answer')
 })
@@ -428,7 +428,7 @@ it('renders agent Markdown safely while preserving raw evidence when edited', as
   await userEvent.click(screen.getByRole('button', { name: 'Edit evidence' }))
   expect(screen.getByLabelText('Evidence')).toHaveValue(evidence)
   await userEvent.click(screen.getByRole('button', { name: 'Save evidence' }))
-  expect(server.sent.find(r => r.method === 'PATCH')?.body).toMatchObject({ criteria: [{ text: 'Build verified', evidence }] })
+  await waitFor(() => expect(server.sent.find(r => r.method === 'PATCH')?.body).toMatchObject({ criteria: [{ text: 'Build verified', evidence }] }))
 })
 
 it('formats recorded and older results, completion evidence and attempt checkpoints', async () => {
@@ -518,10 +518,10 @@ it('discovers runner-only projects and preserves the selected settings when savi
   await userEvent.type(concurrency, '6')
   expect(server.sent.filter(r => r.method !== 'GET')).toHaveLength(0)
   await userEvent.click(within(agents).getByRole('button', { name: 'Save' }))
-  expect(server.sent.find(r => r.method === 'PUT')).toMatchObject({
+  await waitFor(() => expect(server.sent.find(r => r.method === 'PUT')).toMatchObject({
     path: base + '/work/runner?project=open-mercato',
     body: expect.objectContaining({ revision: 5, concurrency: 6, enabled: true, cwd: '/scratch/project', agent: 'claude' }),
-  })
+  }))
 })
 
 it('saves what quick requests may do with the rest of the runner unchanged', async () => {
@@ -539,7 +539,7 @@ it('saves what quick requests may do with the rest of the runner unchanged', asy
   expect(text).toHaveValue('Old policy')
   await userEvent.type(text, ', merged only after approval')
   await userEvent.click(within(policy).getByRole('button', { name: 'Save' }))
-  expect(server.sent.find(r => r.method === 'PUT')?.body).toEqual({ revision: 5, enabled: true, concurrency: 2, host_id: 'host-1', cwd: '/srv/app', agent: 'codex', quick_request_authority: 'Old policy, merged only after approval' })
+  await waitFor(() => expect(server.sent.find(r => r.method === 'PUT')?.body).toEqual({ revision: 5, enabled: true, concurrency: 2, host_id: 'host-1', cwd: '/srv/app', agent: 'codex', quick_request_authority: 'Old policy, merged only after approval' }))
 })
 
 it('keeps URL project scope and supports explicit entry of a new project', async () => {
