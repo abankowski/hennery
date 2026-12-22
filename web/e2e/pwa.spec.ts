@@ -180,7 +180,8 @@ for (const width of [1280, 390]) test(`embedded PWA and gesture-safe device life
     await expect(toggle).toBeChecked()
     await expect(page.getByText('Hennery tells this browser when a session needs you.', { exact: true })).toBeVisible()
     expect(await permissionCalls()).toBe(1)
-    expect(await toggle.locator('xpath=ancestor::*[contains(@class, "ui-row")]').evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
+    // The row itself, not its `.ui-row-end` column: a 44 px tap target.
+    expect(await toggle.locator('xpath=ancestor::*[contains(concat(" ", normalize-space(@class), " "), " ui-row ")]').evaluate((el) => el.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
     const keys = await page.evaluate(async () => (await Promise.all((await caches.keys()).map(async (name) => (await (await caches.open(name)).keys()).map((r) => new URL(r.url).pathname)))).flat().sort())
     expect(keys).toContain('/index.html'); expect(keys).toContain('/theme.js'); expect(keys).toContain('/manifest.webmanifest')
     expect(keys.some((k) => k.includes('Settings-') && k.endsWith('.js'))).toBe(true)
@@ -195,7 +196,8 @@ for (const width of [1280, 390]) test(`embedded PWA and gesture-safe device life
     await context.setOffline(false)
     await expect(page.getByRole('heading', { name: 'This browser', exact: true })).toBeVisible()
     await page.goto(collector.origin + '/settings')
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click()
+    // Every signed-in device has its own Sign out; this device's row says so.
+    await page.locator('.ui-row', { hasText: 'This device' }).getByRole('button', { name: 'Sign out', exact: true }).click()
     await page.getByRole('dialog', { name: 'Sign out of this device?', exact: true }).getByRole('button', { name: 'Sign out', exact: true }).click()
     await expect(page).toHaveURL(`${collector.origin}/login`)
     expect(await page.evaluate(() => (window as unknown as { csp?: string[] }).csp ?? [])).toEqual([])
@@ -443,12 +445,18 @@ test('permission denial stays off without another permission loop', async ({ bro
     await login(context); await mockPush(context)
     const page = await context.newPage(); await controlled(page)
     await page.evaluate(() => localStorage.setItem('mock-denied', '1'))
-    await page.getByRole('button', { name: 'Prepare notifications', exact: true }).click()
+    await page.goto(collector.origin + '/settings/browser')
+    const toggle = page.getByRole('switch', { name: 'Notifications in this browser', exact: true })
+    await expect(toggle).toBeEnabled()
+    // The tap asks the browser (which refuses) and then the password.
+    await toggle.click()
     await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
     await page.getByRole('button', { name: 'Confirm', exact: true }).click()
-    await page.getByRole('button', { name: 'Enable notifications', exact: true }).click()
-    await expect(page.getByText('Notifications are blocked by browser or OS settings. Change those settings to enable them.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('status').filter({ hasText: 'Notifications were not turned on. Check the browser or system settings.' })).toBeVisible()
+    await expect(toggle).not.toBeChecked()
+    // The browser now blocks them: the switch says so and cannot ask again.
+    await expect(page.getByText('The browser or the system blocks notifications. Allow them in its settings first.', { exact: true })).toBeVisible()
+    await expect(toggle).toBeDisabled()
     expect(await page.evaluate(() => localStorage.getItem('mock-permission-calls'))).toBe('1')
-    expect(await page.getByRole('button', { name: 'Prepare notifications', exact: true }).count()).toBe(0)
   } finally { await context.close() }
 })
