@@ -19,8 +19,13 @@ const IDLE = [
   { value: '900', label: 'After 15 minutes' }, { value: '1800', label: 'After 30 minutes' }, { value: '3600', label: 'After an hour' },
   { value: '7200', label: 'After 2 hours' }, { value: '14400', label: 'After 4 hours' }, { value: '0', label: 'Never' },
 ]
-const idleValue = (s: IdleParkingSettings) => s.idle_timeout_secs === null ? 'host' : String(s.idle_timeout_secs)
+/** The select's value for a saved setting: a preset, `custom` for other
+ *  whole minutes, or the seconds themselves when not whole minutes. */
+const idleValue = (s: IdleParkingSettings) => s.idle_timeout_secs === null ? 'host' : IDLE.some(o => o.value === String(s.idle_timeout_secs)) ? String(s.idle_timeout_secs) : s.idle_timeout_secs % 60 === 0 ? 'custom' : String(s.idle_timeout_secs)
 const idleLabel = (secs: number) => secs % 3600 === 0 ? `After ${secs / 3600} hours` : secs % 60 === 0 ? `After ${secs / 60} minutes` : `After ${secs} seconds`
+/** Whole minutes, 1 up to what the collector takes in seconds. */
+const MAX_MINUTES = Math.floor(4294967295 / 60)
+const validMinutes = (text: string) => /^\d+$/.test(text) && Number(text) >= 1 && Number(text) <= MAX_MINUTES
 
 const FIELDS = [
   { key: 'children', title: 'Open at once, per parent', hint: 'Default 8', fallback: 8 },
@@ -52,17 +57,38 @@ export default function Limits() {
 function Idle({ saved, onSaved }: { saved: IdleParkingSettings; onSaved: (value: IdleParkingSettings) => void }) {
   const client = useClient()
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null), [notice, setNotice] = useState<string | null>(null)
-  const value = idleValue(saved)
-  const options = IDLE.some(o => o.value === value) ? IDLE : [...IDLE, { value, label: idleLabel(Number(value)) }]
-  const change = async (next: string) => {
+  const savedValue = idleValue(saved)
+  const savedMinutes = savedValue === 'custom' ? String(saved.idle_timeout_secs! / 60) : ''
+  // The choice shown: a preset saves as it changes; "Custom" takes whole
+  // minutes and saves on request, so a saved value never changes on its own.
+  const [picked, setPicked] = useState<{ value: string; minutes: string } | null>(null)
+  const value = picked?.value ?? savedValue
+  const shownMinutes = picked?.minutes ?? savedMinutes
+  const options = [...IDLE.slice(0, -1), { value: 'custom', label: 'Custom…' }, IDLE[IDLE.length - 1]]
+  if (!options.some(o => o.value === savedValue)) options.splice(options.length - 1, 0, { value: savedValue, label: idleLabel(Number(savedValue)) })
+  const save = async (secs: number | null) => {
     setBusy(true); setError(null); setNotice(null)
-    try { onSaved(await client.request<IdleParkingSettings>('PUT', PARKING, { idle_timeout_secs: next === 'host' ? null : Number(next) })); setNotice('Parking settings saved.') }
+    try { onSaved(await client.request<IdleParkingSettings>('PUT', PARKING, { idle_timeout_secs: secs })); setPicked(null); setNotice('Parking settings saved.') }
     catch (err) { setError(`Parking settings could not be saved. ${messageOf(err)}`) } finally { setBusy(false) }
   }
+  const change = (next: string) => {
+    if (next === 'custom') { setPicked({ value: 'custom', minutes: shownMinutes }); setNotice(null); return }
+    setPicked(null)
+    void save(next === 'host' ? null : Number(next))
+  }
+  const custom = value === 'custom'
+  const minutesOk = validMinutes(shownMinutes)
+  const dirty = custom && (savedValue !== 'custom' || shownMinutes !== savedMinutes)
   return <>
     <Row title="Park idle sessions" hint="Never while a session works, waits for you or is pinned.">
-      <select className="ui-select" aria-label="Park idle sessions" value={value} disabled={busy} onChange={e => void change(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
+      <select className="ui-select" aria-label="Park idle sessions" value={value} disabled={busy} onChange={e => change(e.target.value)}>{options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}</select>
     </Row>
+    {custom && <Row title="Minutes idle before parking" hint={minutesOk || shownMinutes === '' ? 'Whole minutes, 1 or more.' : <span className="form-error">Whole minutes, 1 or more.</span>}>
+      <span className="sp-inline">
+        <input type="number" inputMode="numeric" className="text-input sp-num" aria-label="Minutes idle before parking" min={1} max={MAX_MINUTES} step={1} value={shownMinutes} disabled={busy} aria-invalid={shownMinutes !== '' && !minutesOk} onChange={e => { setPicked({ value: 'custom', minutes: e.target.value }); setNotice(null) }} />
+        <Button small variant="primary" disabled={busy || !minutesOk || !dirty} onClick={() => void save(Number(shownMinutes) * 60)}>Save minutes</Button>
+      </span>
+    </Row>}
     {(error || notice) && <div className="ui-row"><Outcome error={error} notice={notice} /></div>}
   </>
 }

@@ -16,6 +16,7 @@
 .sp-sec .ui-row-end .ui-select, .sp-sec .ui-row-end .text-input { min-height:34px; padding-block:5px; }
 .sp-sec .ui-row-end .ui-select { min-width:180px; max-width:100%; }
 .sp-sec .ui-row-end .sp-num { width:72px; text-align:right; font-variant-numeric:tabular-nums; }
+.sp-inline { display:inline-flex; align-items:center; gap:8px; }
 .sp-sec .ui-row-end .sp-text { width:220px; max-width:100%; }
 .sp-sec .ui-row-end .sp-mono { font-family:var(--font-mono); font-size:12px; }
 .sp-sec .ui-row-end .sp-value { font:400 13px/18px var(--font-data); color:var(--hn-fg-2); text-align:right; }

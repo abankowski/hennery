@@ -16,8 +16,8 @@ function page(routes: Record<string, Answer | Answer[]> = {}, confirm = vi.fn(as
     ...routes,
   })
   const client = new Client({ fetch: server.fetch, here: () => ({ pathname: '/settings/limits', search: '' }), navigate: vi.fn(), stepUp: confirm })
-  render(<ClientContext.Provider value={client}><Limits /></ClientContext.Provider>)
-  return { server, confirm }
+  const { unmount } = render(<ClientContext.Provider value={client}><Limits /></ClientContext.Provider>)
+  return { server, confirm, unmount }
 }
 
 describe('the Session limits page', () => {
@@ -30,10 +30,48 @@ describe('the Session limits page', () => {
     expect(await screen.findByRole('status')).toHaveTextContent('Parking settings saved.')
     expect(select).toHaveValue('3600')
   })
-  it('offers a saved value none of the choices has', async () => {
-    page({ 'GET /api/settings/idle-parking': json(200, { idle_timeout_secs: 600 }) })
-    expect(await screen.findByRole('option', { name: 'After 10 minutes' })).toBeInTheDocument()
-    expect(screen.getByRole('combobox', { name: 'Park idle sessions' })).toHaveValue('600')
+  it('shows a saved value none of the presets has as custom minutes, and one of odd seconds as it is', async () => {
+    const { server, unmount } = page({ 'GET /api/settings/idle-parking': json(200, { idle_timeout_secs: 600 }) })
+    expect(await screen.findByRole('combobox', { name: 'Park idle sessions' })).toHaveValue('custom')
+    expect(screen.getByRole('spinbutton', { name: 'Minutes idle before parking' })).toHaveValue(10)
+    expect(screen.getByRole('button', { name: 'Save minutes' })).toBeDisabled()
+    unmount()
+    page({ 'GET /api/settings/idle-parking': json(200, { idle_timeout_secs: 90 }) })
+    expect(await screen.findByRole('option', { name: 'After 90 seconds' })).toBeInTheDocument()
+    expect(screen.getByRole('combobox', { name: 'Park idle sessions' })).toHaveValue('90')
+    expect(screen.queryByRole('spinbutton', { name: 'Minutes idle before parking' })).toBeNull()
+    expect(server.sent.filter(row => row.method === 'PUT')).toEqual([])
+  })
+  it('saves custom minutes on request and shows what the collector read back', async () => {
+    const { server } = page({ 'PUT /api/settings/idle-parking': json(200, { idle_timeout_secs: 2700 }) })
+    const select = await screen.findByRole('combobox', { name: 'Park idle sessions' })
+    await userEvent.selectOptions(select, 'custom')
+    expect(server.sent.filter(row => row.method === 'PUT')).toEqual([])
+    const minutes = screen.getByRole('spinbutton', { name: 'Minutes idle before parking' })
+    await userEvent.type(minutes, '45')
+    expect(server.sent.filter(row => row.method === 'PUT')).toEqual([])
+    await userEvent.click(screen.getByRole('button', { name: 'Save minutes' }))
+    await waitFor(() => expect(server.sent.filter(row => row.method === 'PUT').map(row => row.body)).toEqual([{ idle_timeout_secs: 2700 }]))
+    expect(await screen.findByRole('status')).toHaveTextContent('Parking settings saved.')
+    expect(select).toHaveValue('custom'); expect(minutes).toHaveValue(45)
+  })
+  it.each(['', '0', '-1', '1.5'])('does not save custom minutes of “%s”', async value => {
+    const { server } = page()
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Park idle sessions' }), 'custom')
+    const minutes = screen.getByRole('spinbutton', { name: 'Minutes idle before parking' })
+    if (value) await userEvent.type(minutes, value)
+    expect(screen.getByRole('button', { name: 'Save minutes' })).toBeDisabled()
+    expect(server.sent.filter(row => row.method === 'PUT')).toEqual([])
+  })
+  it('keeps the typed minutes after a refused save', async () => {
+    page({ 'PUT /api/settings/idle-parking': json(500, { code: 'internal', message: 'Disk full' }) })
+    await userEvent.selectOptions(await screen.findByRole('combobox', { name: 'Park idle sessions' }), 'custom')
+    await userEvent.type(screen.getByRole('spinbutton', { name: 'Minutes idle before parking' }), '45')
+    await userEvent.click(screen.getByRole('button', { name: 'Save minutes' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Parking settings could not be saved. Disk full')
+    expect(screen.getByRole('spinbutton', { name: 'Minutes idle before parking' })).toHaveValue(45)
+    expect(screen.getByRole('button', { name: 'Save minutes' })).toBeEnabled()
+    expect(screen.queryByRole('status')).toBeNull()
   })
   it('saves the child limits together after a confirmation, no step-up in the write', async () => {
     const { server, confirm } = page()
