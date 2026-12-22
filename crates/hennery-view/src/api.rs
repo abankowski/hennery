@@ -203,6 +203,16 @@ pub struct SummaryPage {
     /// or with an open question (`question_waits`). Within `hat` when one
     /// is given; whatever the cursor, `q` and `lifecycle`.
     pub waiting: u32,
+    /// The list's tab counts (redesign 2026-12 §4), within `hat` as
+    /// `waiting` is; absent from an older collector.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub counts: Option<ListCounts>,
+    /// How many sessions wait for the operator in each hat with one, for
+    /// the hat switch; absent from an older collector.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<HatWaiting>>", optional)]
+    pub hats_waiting: Vec<HatWaiting>,
     // Navigation shortcuts across hats and lifecycles, outside the paged result.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[ts(as = "Option<Vec<SessionSummary>>", optional)]
@@ -215,6 +225,38 @@ pub struct SummaryPage {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct WaitingChanged {
     pub count: u32,
+    /// `SummaryPage`'s `counts`, as of the same cursor.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub counts: Option<ListCounts>,
+    /// `SummaryPage`'s `hats_waiting`, as of the same cursor.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[ts(as = "Option<Vec<HatWaiting>>", optional)]
+    pub hats_waiting: Vec<HatWaiting>,
+}
+
+/// The session list's tab counts (redesign 2026-12 §4): sessions, each
+/// counted once, as the list's status filter reads a summary. Within the
+/// page's hat; every lifecycle but `deleted`; whatever the cursor, `q`
+/// and `lifecycle`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ListCounts {
+    /// `SummaryPage`'s `waiting`.
+    pub waiting: u32,
+    /// Active, with a turn running (or its activity unknown).
+    pub running: u32,
+    /// Active and idle, with background work still active.
+    pub background: u32,
+    /// Parked, or presumed parked because the host went quiet.
+    pub parked: u32,
+    pub failed: u32,
+}
+
+/// One hat's count of sessions waiting for the operator.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct HatWaiting {
+    pub hat_id: String,
+    pub waiting: u32,
 }
 
 /// SSE `item_removed`'s data. Reserved: the fold removes nothing yet, and

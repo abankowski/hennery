@@ -508,6 +508,24 @@
       ],
       "type": "object"
     },
+    "HatWaiting": {
+      "description": "One hat's count of sessions waiting for the operator.",
+      "properties": {
+        "hat_id": {
+          "type": "string"
+        },
+        "waiting": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "hat_id",
+        "waiting"
+      ],
+      "type": "object"
+    },
     "InputOrigin": {
       "oneOf": [
         {
@@ -980,6 +998,48 @@
       },
       "required": [
         "id"
+      ],
+      "type": "object"
+    },
+    "ListCounts": {
+      "description": "The session list's tab counts (redesign 2026-12 §4): sessions, each\ncounted once, as the list's status filter reads a summary. Within the\npage's hat; every lifecycle but `deleted`; whatever the cursor, `q`\nand `lifecycle`.",
+      "properties": {
+        "background": {
+          "description": "Active and idle, with background work still active.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "failed": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "parked": {
+          "description": "Parked, or presumed parked because the host went quiet.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "running": {
+          "description": "Active, with a turn running (or its activity unknown).",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "waiting": {
+          "description": "`SummaryPage`'s `waiting`.",
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "waiting",
+        "running",
+        "background",
+        "parked",
+        "failed"
       ],
       "type": "object"
     },
@@ -2077,9 +2137,27 @@
     "SummaryPage": {
       "description": "`GET /api/view/sessions`: a page of summaries, as `GET /api/sessions`\npages its items.",
       "properties": {
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The list's tab counts (redesign 2026-12 §4), within `hat` as\n`waiting` is; absent from an older collector."
+        },
         "epoch": {
           "description": "The collector's epoch: `?after=<epoch>:<revision>` on the list stream.",
           "type": "string"
+        },
+        "hats_waiting": {
+          "description": "How many sessions wait for the operator in each hat with one, for\nthe hat switch; absent from an older collector.",
+          "items": {
+            "$ref": "#/$defs/HatWaiting"
+          },
+          "type": "array"
         },
         "next_cursor": {
           "description": "Where the next page starts, for `cursor` (opaque); absent on the\nlast page.",
@@ -2383,6 +2461,24 @@
           "format": "uint32",
           "minimum": 0,
           "type": "integer"
+        },
+        "counts": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ListCounts"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "`SummaryPage`'s `counts`, as of the same cursor."
+        },
+        "hats_waiting": {
+          "description": "`SummaryPage`'s `hats_waiting`, as of the same cursor.",
+          "items": {
+            "$ref": "#/$defs/HatWaiting"
+          },
+          "type": "array"
         }
       },
       "required": [

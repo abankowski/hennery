@@ -8,6 +8,17 @@ use hennery_proto::rest::SessionItem;
 use hennery_view::api::*;
 use rusqlite::{Connection, OptionalExtension, params};
 
+/// A listed session of the owner's (`?1`), within the hat `?2` when one is
+/// given: every lifecycle but `deleted`, outside a purged hat.
+const LISTED: &str = "s.owner_id = ?1 AND s.lifecycle<>'deleted' AND (?2 IS NULL OR s.hat_id = ?2)
+    AND NOT EXISTS(SELECT 1 FROM purged_hats h WHERE h.owner_id = ?1 AND h.hat_id=s.hat_id)";
+/// The session `s` waits for the operator: a question routed to the
+/// operator, open delegation attention of its own, or blocked with no
+/// open question (the owner is `?1`).
+const WAITING: &str = "EXISTS(SELECT 1 FROM delegation_question_routing q WHERE q.owner_id = ?1 AND q.session_id=s.id AND q.handling='operator_required')
+    OR EXISTS(SELECT 1 FROM delegation_attention a WHERE a.owner_id = ?1 AND a.child_id=s.id AND a.hat_id=s.hat_id AND a.state='open' AND a.pending_id IS NULL)
+    OR (s.activity='blocked' AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=s.id AND p.state='open'))";
+
 fn item(conn: &Connection, owner: &str, id: &str) -> Result<Option<SessionItem>> {
     Ok(conn
         .query_row(
@@ -339,12 +350,53 @@ impl Store {
         )?)
     }
     pub fn operator_waiting_count(&self, hat: Option<&str>) -> Result<u32> {
-        Ok(self.conn().query_row("SELECT count(*) FROM sessions s WHERE s.owner_id = ?1 AND s.lifecycle<>'deleted'
-            AND (?2 IS NULL OR s.hat_id = ?2)
-            AND NOT EXISTS(SELECT 1 FROM purged_hats h WHERE h.owner_id = ?1 AND h.hat_id=s.hat_id)
-            AND (EXISTS(SELECT 1 FROM delegation_question_routing q WHERE q.owner_id = ?1 AND q.session_id=s.id AND q.handling='operator_required')
-              OR EXISTS(SELECT 1 FROM delegation_attention a WHERE a.owner_id = ?1 AND a.child_id=s.id AND a.hat_id=s.hat_id AND a.state='open' AND a.pending_id IS NULL)
-              OR (s.activity='blocked' AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=s.id AND p.state='open')))",params![self.owner_id(),hat],|r|r.get(0))?)
+        Ok(self.conn().query_row(
+            &format!("SELECT count(*) FROM sessions s WHERE {LISTED} AND ({WAITING})"),
+            params![self.owner_id(), hat],
+            |r| r.get(0),
+        )?)
+    }
+    /// The list's tab counts (redesign 2026-12 §4), within `hat` as
+    /// `operator_waiting_count` is: how the list's status filter reads a
+    /// summary, so a tab's count is its rows' whatever page is loaded.
+    pub fn list_counts(&self, hat: Option<&str>) -> Result<ListCounts> {
+        Ok(self.conn().query_row(
+            &format!(
+                "SELECT COALESCE(sum({WAITING}),0),
+                    COALESCE(sum(s.lifecycle='active' AND s.activity IN ('running','busy','unknown')),0),
+                    COALESCE(sum(s.lifecycle='active' AND s.activity IN ('idle','background')
+                        AND COALESCE(json_extract(s.background_info,'$.active'),0) > 0),0),
+                    COALESCE(sum(s.lifecycle='parked' OR s.presumed_parked),0),
+                    COALESCE(sum(s.lifecycle='failed'),0)
+                 FROM sessions s WHERE {LISTED}"
+            ),
+            params![self.owner_id(), hat],
+            |r| {
+                Ok(ListCounts {
+                    waiting: r.get(0)?,
+                    running: r.get(1)?,
+                    background: r.get(2)?,
+                    parked: r.get(3)?,
+                    failed: r.get(4)?,
+                })
+            },
+        )?)
+    }
+    /// `operator_waiting_count` of every hat with a session waiting, for the
+    /// hat switch's badges; by hat id.
+    pub fn hats_waiting(&self) -> Result<Vec<HatWaiting>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(&format!(
+            "SELECT s.hat_id, count(*) FROM sessions s WHERE {LISTED} AND ({WAITING})
+             GROUP BY s.hat_id ORDER BY s.hat_id"
+        ))?;
+        let rows = stmt.query_map(params![self.owner_id(), None::<&str>], |r| {
+            Ok(HatWaiting {
+                hat_id: r.get(0)?,
+                waiting: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
     /// Both source and parent invalidations are derived from owner-authorized
     /// current edges. On resume, durable owner-scope removals replay even

@@ -290,9 +290,11 @@ async fn summaries(State(state): State<AppState>, Query(params): Query<ListParam
             next_cursor: page.next_cursor,
             revision,
             epoch: epoch().to_string(),
-            // The hat's alone of the filters: the count is the list's
+            // The hat's alone of the filters: the counts are the list's
             // whole, not the page's.
             waiting: state.store.operator_waiting_count(filter.hat())?,
+            counts: Some(state.store.list_counts(filter.hat())?),
+            hats_waiting: state.store.hats_waiting()?,
         })
     };
     match page() {
@@ -1230,15 +1232,20 @@ async fn list_follow(
     // What this stream last sent of each session: one equal to it is not
     // sent again.
     let mut sent: HashMap<String, SessionSummary> = HashMap::new();
-    // The count this stream last sent: none yet, so the resume's burst
-    // ends with it, whatever changed.
-    let mut counted: Option<u32> = None;
+    // The counts this stream last sent: none yet, so the resume's burst
+    // ends with them, whatever changed.
+    let mut counted: Option<WaitingChanged> = None;
     let mut changed = store.family_changed_after(after)?;
     loop {
         // Every change to what it counts (an activity, a question's state,
         // a hat, a delete) is written with an event of the session's.
         let count = if counted.is_none() || !changed.is_empty() {
-            Some(store.operator_waiting_count(hat)?)
+            let counts = store.list_counts(hat)?;
+            Some(WaitingChanged {
+                count: counts.waiting,
+                counts: Some(counts),
+                hats_waiting: store.hats_waiting()?,
+            })
         } else {
             None
         };
@@ -1268,11 +1275,8 @@ async fn list_follow(
         }
         // Last, so it carries the id when it is sent: the count as of the
         // cursor.
-        if let Some(count) = count.filter(|count| counted != Some(*count)) {
-            messages.push(Out::new(
-                "waiting_changed",
-                serde_json::to_string(&WaitingChanged { count })?,
-            ));
+        if let Some(count) = count.filter(|count| counted.as_ref() != Some(count)) {
+            messages.push(Out::new("waiting_changed", serde_json::to_string(&count)?));
             counted = Some(count);
         }
         if !messages.is_empty() && !send_burst(tx, messages, anchor_now(cursor)).await {

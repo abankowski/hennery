@@ -306,7 +306,17 @@ epoch: string,
  * or with an open question (`question_waits`). Within `hat` when one
  * is given; whatever the cursor, `q` and `lifecycle`.
  */
-waiting: number, sidebar_pins?: Array<SessionSummary>, };
+waiting: number,
+/**
+ * The list's tab counts (redesign 2026-12 §4), within `hat` as
+ * `waiting` is; absent from an older collector.
+ */
+counts?: ListCounts,
+/**
+ * How many sessions wait for the operator in each hat with one, for
+ * the hat switch; absent from an older collector.
+ */
+hats_waiting?: Array<HatWaiting>, sidebar_pins?: Array<SessionSummary>, };
 
 export type ReviewResult = { event_id: number, turn_id: string, outcome: TurnOutcome, };
 
@@ -324,7 +334,35 @@ export type TurnContent = { turn_id: string,
  */
 content: Array<StoredBlock>, };
 
-export type WaitingChanged = { count: number, };
+export type WaitingChanged = { count: number,
+/**
+ * `SummaryPage`'s `counts`, as of the same cursor.
+ */
+counts?: ListCounts,
+/**
+ * `SummaryPage`'s `hats_waiting`, as of the same cursor.
+ */
+hats_waiting?: Array<HatWaiting>, };
+
+export type ListCounts = {
+/**
+ * `SummaryPage`'s `waiting`.
+ */
+waiting: number,
+/**
+ * Active, with a turn running (or its activity unknown).
+ */
+running: number,
+/**
+ * Active and idle, with background work still active.
+ */
+background: number,
+/**
+ * Parked, or presumed parked because the host went quiet.
+ */
+parked: number, failed: number, };
+
+export type HatWaiting = { hat_id: string, waiting: number, };
 
 export type FamilyLink = { session_id: string, title?: string, title_source?: TitleSource, agent: string, model?: string, };
 
