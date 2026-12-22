@@ -17,6 +17,7 @@ const USAGE: UsageAccounts = {
     account({ id: 'codex:me@example.com', agent: 'codex', account: { label: 'ChatGPT Plus', email: 'me@example.com' }, pools: [{ pool_id: 'codex', meters: [{ meter_id: 'secondary', used_percent: 44, window: 'P7D' }] }], reported_at: at(-3), hats: [{ hat_id: 'acme', host_ids: ['dev'] }, { hat_id: 'private', host_ids: ['studio'] }, { hat_id: 'robot', host_ids: ['robot-dev'] }, { hat_id: 'club', host_ids: ['dev'] }] }),
     account({ id: 'codex:new', agent: 'codex', account: { label: 'ChatGPT Pro' }, pools: [], hats: [] }),
     account({ id: 'claude:over', account: { label: 'Claude Pro' }, pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', label: '5-hour limit', used_percent: 100, status: 'exceeded', window: 'PT5H', resets_at: at(2) }] }], hats: [] }),
+    account({ id: 'claude:stale', account: { label: 'Claude Stale' }, pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', label: '5-hour limit', used_percent: 100, status: 'exceeded', window: 'PT5H', resets_at: at(-1) }] }], reported_at: at(-2), hats: [] }),
   ],
   hats: [], hosts_without_quota: [], generated_at: at(0),
 }
@@ -44,6 +45,12 @@ describe('the rail\'s usage rings', () => {
     const over = screen.getByRole('link', { name: /^Claude Pro, limit reached, works again / })
     expect(over).not.toHaveTextContent('%'); expect(over.querySelector('.arc')?.getAttribute('stroke-dasharray')).toBe('69.1 69.1')
     expect(screen.queryByRole('link', { name: /cur/ })).toBeNull()
+    // A limit whose reset has passed: a dashed ring, not red, not "works again" at a past time.
+    const stale = screen.getByRole('link', { name: 'Claude Stale, limit renewed, no new report yet.' })
+    expect(stale.querySelector('.ring')).toHaveClass('none'); expect(stale.querySelector('.ring')).not.toHaveClass('l4'); expect(stale).toHaveTextContent('—')
+    fireEvent.mouseEnter(stale)
+    const card = screen.getByRole('dialog', { name: 'Claude Stale' })
+    expect(within(card).getByText('Renewed')).toBeVisible(); expect(within(card).queryByRole('meter')).toBeNull()
   })
   it('opens the account\'s card on hover or focus and closes it on Escape', async () => {
     render(<UsageTiles usage={USAGE} hats={HATS} hosts={null} hat="" now={NOW} />)

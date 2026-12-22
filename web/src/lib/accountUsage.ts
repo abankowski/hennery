@@ -66,30 +66,38 @@ export function limitWord(word: string | null): string | null {
   return `${word.replace(/ (hours?|days?|weeks?|months?)$/, '-$1').replace(/s$/, '')} limit`
 }
 
-export interface Meter { pool: QuotaPool; meter: QuotaMeter; name: string; short: string; limit: string; percent: number | null; level: Level | null; exceeded: boolean; resetsAt: string | null }
+export interface Meter { pool: QuotaPool; meter: QuotaMeter; name: string; short: string; limit: string; percent: number | null; level: Level | null; exceeded: boolean; resetsAt: string | null; /** The reset has passed: the reading is from before the limit renewed, and no newer report came. */ renewed: boolean }
 
-/** Every meter of an account that has a reading, as the page shows them: the plan's windows first, then the per-model weeks, then the rest; each named by its window ("5 hours", "Week, all models", "Week, Opus"). */
-export function meters(account: AccountUsage): Meter[] {
+/** Whether a meter's reset has passed by `now`: its reading says nothing about the account any more. */
+export function renewed(meter: QuotaMeter, now: number): boolean {
+  if (!meter.resets_at) return false
+  const t = Date.parse(meter.resets_at)
+  return !isNaN(t) && t < now
+}
+
+/** Every meter of an account that has a reading, as the page shows them: the plan's windows first, then the per-model weeks, then the rest; each named by its window ("5 hours", "Week, all models", "Week, Opus"). A meter whose reset has passed is kept, with no reading. */
+export function meters(account: AccountUsage, now: number = Date.now()): Meter[] {
   const pools = account.pools
   const modelWeeks = pools.filter(p => /^seven_day_/.test(p.pool_id) || / weekly$/i.test(p.label ?? ''))
   const out: Meter[] = []
   for (const pool of pools) for (const meter of pool.meters) {
-    const percent = percentOf(meter)
-    if (percent === null) continue
+    const stale = renewed(meter, now)
+    const percent = stale ? null : percentOf(meter)
+    if (percent === null && !stale) continue
     const word = windowWord(meter.window)
     const model = modelWeeks.includes(pool) ? (pool.label ?? pool.pool_id).replace(/\s+weekly$/i, '').replace(/^seven_day_/, '') : null
     const base = word ?? meter.label ?? meter.meter_id
     const name = model ? `${word ?? 'Week'}, ${model[0].toLocaleUpperCase()}${model.slice(1)}` : word === 'Week' && modelWeeks.length > 0 && pool.pool_id === 'plan' ? 'Week, all models' : pools.length > 1 && !modelWeeks.includes(pool) && pool.pool_id !== 'plan' && pool.label ? `${pool.label}, ${base[0].toLocaleLowerCase()}${base.slice(1)}` : base
     const short = model ? `${windowWord(meter.window, true) ?? 'Week'} ${model[0].toLocaleUpperCase()}${model.slice(1)}` : windowWord(meter.window, true) ?? (meter.label ?? meter.meter_id).slice(0, 6)
     const limit = meter.label ?? limitWord(word) ?? meter.meter_id
-    out.push({ pool, meter, name, short, limit, percent, level: level(percent), exceeded: exceeded(meter), resetsAt: meter.resets_at ?? null })
+    out.push({ pool, meter, name, short, limit, percent, level: percent === null ? null : level(percent), exceeded: !stale && exceeded(meter), resetsAt: meter.resets_at ?? null, renewed: stale })
   }
   return out
 }
 
-/** The meter the ring shows: an exceeded one first (the soonest to reset), else the fullest. */
-export function headline(account: AccountUsage): Meter | null {
-  const all = meters(account)
+/** The meter the ring shows: an exceeded one first (the soonest to reset), else the fullest. A meter past its reset never is. */
+export function headline(account: AccountUsage, now: number = Date.now()): Meter | null {
+  const all = meters(account, now).filter(m => !m.renewed)
   const over = all.filter(m => m.exceeded).sort((a, b) => (a.resetsAt ?? '').localeCompare(b.resetsAt ?? ''))
   if (over.length) return over[0]
   return all.reduce<Meter | null>((best, m) => (best === null || (m.percent ?? 0) > (best.percent ?? 0) ? m : best), null)
@@ -140,10 +148,10 @@ export function byAgent(accounts: AccountUsage[]): { agent: string; name: string
 
 /** What a ring says to a screen reader: the account, the headline reading, the hats that use it. */
 export function tileLabel(account: AccountUsage, hatNames: string[], now: number = Date.now()): string {
-  const head = headline(account)
+  const head = headline(account, now)
   const who = hatNames.length ? ` ${hatNames.join(', ')}` : ''
   const title = accountTitle(account)
-  if (!head) return `${title}, no usage reported.${who}`
+  if (!head) return meters(account, now).some(m => m.renewed) ? `${title}, limit renewed, no new report yet.${who}` : `${title}, no usage reported.${who}`
   const old = isOld(account.reported_at, now) ? `, reported ${reportedAgo(account.reported_at, now)}` : ''
   if (head.exceeded) return `${title}, limit reached, works again ${resetShort(head.resetsAt, now)}${old}.${who}`
   return `${title}, ${Math.round(head.percent ?? 0)}% of ${head.limit} used${old}.${who}`
@@ -151,7 +159,7 @@ export function tileLabel(account: AccountUsage, hatNames: string[], now: number
 
 /** The warning a card shows when a meter is at 90% or past its limit, naming the hats whose work may stop. */
 export function warning(account: AccountUsage, hatNames: string[], now: number = Date.now()): string | null {
-  const head = headline(account)
+  const head = headline(account, now)
   if (!head || (head.level ?? 0) < 4) return null
   const who = hatNames.length === 0 ? 'New work' : hatNames.length === 1 ? `New work in ${hatNames[0]}` : `New work in ${hatNames.slice(0, -1).join(', ')} and ${hatNames[hatNames.length - 1]}`
   const when = resetWhen(head.resetsAt, now)

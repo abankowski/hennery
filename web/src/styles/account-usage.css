@@ -34,6 +34,8 @@ a.use-dot:hover { background:var(--hn-hover); color:var(--hn-fg-1); }
 .rail-collapsed .use-g > span { display:none; }
 .rail-collapsed .use-g > div { flex-direction:column; }
 
+.meter.none { background:repeating-linear-gradient(90deg, var(--hn-line) 0 4px, transparent 4px 8px); }
+
 /* The page. */
 .use-card { display:flex; flex-direction:column; gap:16px; min-width:0; padding:16px 20px; }
 .use-card-h { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 16px; }

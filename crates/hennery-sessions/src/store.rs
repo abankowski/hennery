@@ -3340,9 +3340,13 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (session_id, hat_id, host_id, agent, account_key, report, reported_at) = row?;
-            let Ok(report) = serde_json::from_str(&report) else {
+            let Ok(report) = serde_json::from_str::<hennery_proto::usage::QuotaReport>(&report) else {
                 continue;
             };
+            // The key as it is made now, not as it was stored: a row from
+            // before the organization was part of it joins the right account.
+            let _ = account_key;
+            let account_key = crate::account_usage::account_key(&agent, report.account.as_ref());
             out.push(crate::account_usage::QuotaRow {
                 session_id,
                 hat_id,

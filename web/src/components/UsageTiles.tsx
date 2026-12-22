@@ -33,7 +33,7 @@ export function Ring({ percent, level, none = false, old = false }: { percent: n
 }
 
 function Tile({ account, hats, current, open, onOpen, onClose, now }: { account: AccountUsage; hats: HatItem[]; current: boolean; open: boolean; onOpen: (touch: boolean) => void; onClose: () => void; now: number }) {
-  const head = headline(account)
+  const head = headline(account, now)
   const old = isOld(account.reported_at, now)
   const label = tileLabel(account, hats.map(h => visible(h.name)), now)
   const value = !head ? '—' : head.exceeded ? resetShort(head.resetsAt, now) : `${Math.round(head.percent ?? 0)}%`
@@ -58,14 +58,16 @@ export function cardPlace(section: HTMLElement, collapsed: boolean): CSSProperti
 }
 
 function Card({ account, hats, touch, now, id, style }: { account: AccountUsage; hats: HatItem[]; touch: boolean; now: number; id: string; style?: CSSProperties }) {
-  const rows = meters(account).slice(0, 3)
-  const head = headline(account)
+  const rows = meters(account, now).slice(0, 3)
+  const head = headline(account, now)
   const reset = head?.resetsAt ? `${windowWord(head.meter.window, true) ?? head.short} resets ${resetShort(head.resetsAt, now)}` : null
   return <div role="dialog" id={id} aria-label={accountTitle(account)} className="use-tile use-pop" style={style}>
     <span className="use-h"><strong>{agentName(account.agent)}</strong><span>{planWord(account)}</span></span>
     {hats.length > 0 && <span className="use-hats">{hats.map(h => <HatChip key={h.id} colour={safeColour(h.colour)}>{visible(h.name)}</HatChip>)}</span>}
     {rows.length === 0 && <span className="use-f">No usage reported yet.</span>}
-    {rows.map(m => <span key={`${m.pool.pool_id}/${m.meter.meter_id}`} className="use-mini"><span>{m.short}</span><span className={`meter l${m.level}`} role="meter" aria-label={m.limit} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(m.percent ?? 0)}><span style={{ width: `${Math.min(100, m.percent ?? 0)}%` }} /></span><span className={`use-v l${m.level}`}>{m.exceeded ? 'Full' : `${Math.round(m.percent ?? 0)}%`}</span></span>)}
+    {rows.map(m => <span key={`${m.pool.pool_id}/${m.meter.meter_id}`} className="use-mini"><span>{m.short}</span>{m.renewed
+      ? <><span className="meter none" aria-hidden="true"><span /></span><span className="use-v" title="The limit renewed. No new report yet.">Renewed</span></>
+      : <><span className={`meter l${m.level}`} role="meter" aria-label={m.limit} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(m.percent ?? 0)}><span style={{ width: `${Math.min(100, m.percent ?? 0)}%` }} /></span><span className={`use-v l${m.level}`}>{m.exceeded ? 'Full' : `${Math.round(m.percent ?? 0)}%`}</span></>}</span>)}
     <span className="use-f">{[reset, `Reported ${reportedAgo(account.reported_at, now)}`].filter(Boolean).join(' · ')}</span>
     {touch && <Link to={USAGE_PATH} className="use-go">Usage</Link>}
   </div>

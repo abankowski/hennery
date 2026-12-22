@@ -10,6 +10,8 @@ use hennery_kernel::hosts::HostRecord;
 use hennery_proto::frames::Capability;
 use hennery_proto::usage::{AccountHat, AccountUsage, AgentAccount, HatAccount, QuotaPool, QuotaReport, UsageAccounts};
 use std::collections::BTreeMap;
+use time::OffsetDateTime;
+use time::format_description::well_known::Rfc3339;
 
 /// A session's latest report with where it ran (`Store::quota_rows`).
 #[derive(Debug, Clone)]
@@ -26,23 +28,51 @@ pub struct QuotaRow {
 }
 
 /// The id that joins reports of one account: `<agent>:<email>` lowercased,
-/// or `<agent>:<label>` for an account without an email. `None` for a
-/// report that names no account.
+/// or `<agent>:<label>` for an account without an email, with
+/// `|<organization>` after it when the adapter names one (one e-mail can
+/// hold a plan in each organization, each with its own limits). `None`
+/// for a report that names no account. Rows keep the key they were stored
+/// with, but `Store::quota_rows` computes it again from the report, so a
+/// row stored before the organization was part of it joins the right
+/// account.
 pub fn account_key(agent: &str, account: Option<&AgentAccount>) -> Option<String> {
     let account = account?;
     let key = match &account.email {
         Some(email) => email.trim().to_lowercase(),
         None => account.label.trim().to_string(),
     };
-    (!key.is_empty()).then(|| format!("{agent}:{key}"))
+    if key.is_empty() {
+        return None;
+    }
+    let organization = account
+        .organization
+        .as_deref()
+        .map(|o| o.trim().to_lowercase())
+        .filter(|o| !o.is_empty());
+    Some(match organization {
+        Some(org) => format!("{agent}:{key}|{org}"),
+        None => format!("{agent}:{key}"),
+    })
+}
+
+/// Whether a meter's reset has passed: its reading is from before the
+/// limit renewed, so it says nothing about the account now. A reset time
+/// that does not parse never counts as passed.
+pub fn renewed(meter: &hennery_proto::usage::QuotaMeter, now: Option<OffsetDateTime>) -> bool {
+    match (meter.resets_at.as_deref(), now) {
+        (Some(at), Some(now)) => OffsetDateTime::parse(at, &Rfc3339).is_ok_and(|at| at < now),
+        _ => false,
+    }
 }
 
 /// The fullest meter of some pools, in percent: an exceeded meter counts
-/// as full. `None` when no meter has a percentage.
-fn fullest(pools: &[QuotaPool]) -> Option<f64> {
+/// as full; one whose reset has passed does not count. `None` when no
+/// meter has a current percentage.
+fn fullest(pools: &[QuotaPool], now: Option<OffsetDateTime>) -> Option<f64> {
     pools
         .iter()
         .flat_map(|p| p.meters.iter())
+        .filter(|m| !renewed(m, now))
         .filter_map(|m| {
             let exceeded = m.status.as_deref() == Some("exceeded");
             m.used_percent
@@ -102,9 +132,10 @@ pub fn compose(rows: &[QuotaRow], hosts: &[HostRecord], generated_at: String) ->
         }
     }
     let mut accounts: Vec<AccountUsage> = accounts.into_values().collect();
+    let now = OffsetDateTime::parse(&generated_at, &Rfc3339).ok();
     accounts.sort_by(|a, b| {
-        let fa = fullest(&a.pools);
-        let fb = fullest(&b.pools);
+        let fa = fullest(&a.pools, now);
+        let fb = fullest(&b.pools, now);
         fb.partial_cmp(&fa)
             .unwrap_or(std::cmp::Ordering::Equal)
             .then_with(|| a.account.label.cmp(&b.account.label))
@@ -192,6 +223,104 @@ mod tests {
             Some("codex:ChatGPT Plus")
         );
         assert_eq!(account_key("codex", None), None);
+    }
+
+    #[test]
+    fn the_key_tells_one_emails_organizations_apart() {
+        let personal = AgentAccount {
+            label: "Claude Max".into(),
+            email: Some("me@example.com".into()),
+            ..Default::default()
+        };
+        let work = AgentAccount {
+            organization: Some(" Acme ".into()),
+            ..personal.clone()
+        };
+        assert_eq!(
+            account_key("claude", Some(&work)).as_deref(),
+            Some("claude:me@example.com|acme")
+        );
+        assert_ne!(
+            account_key("claude", Some(&work)),
+            account_key("claude", Some(&personal))
+        );
+        let mut at_work = report("Claude Team", Some("me@example.com"), Some(70.0));
+        at_work.account.as_mut().unwrap().organization = Some("Acme".into());
+        let rows = [
+            row("s2", "hat-b", "dev-box", "claude", at_work, "2"),
+            row(
+                "s1",
+                "hat-a",
+                "dev-box",
+                "claude",
+                report("Claude Max", Some("me@example.com"), Some(20.0)),
+                "1",
+            ),
+        ];
+        let usage = compose(&rows, &[], "now".into());
+        let ids: Vec<&str> = usage.accounts.iter().map(|a| a.id.as_str()).collect();
+        assert_eq!(ids, ["claude:me@example.com|acme", "claude:me@example.com"]);
+        assert_eq!(usage.accounts[0].hats[0].hat_id, "hat-b");
+        assert_eq!(usage.accounts[1].hats[0].hat_id, "hat-a");
+    }
+
+    /// A row stored before the organization was part of the key (or under
+    /// any older key) is served under the key as made now.
+    #[test]
+    fn a_stored_row_is_served_under_the_key_as_made_now() {
+        use hennery_proto::frames::SessionBody;
+        let store = crate::store::Store::open_in_memory().unwrap();
+        store.create_session("s1", "h1", "fake", "/tmp", "hat-1", None).unwrap();
+        store
+            .ingest("s1", 1, &SessionBody::session_started("r0", "a1"))
+            .unwrap();
+        let mut at_work = report("Claude Team", Some("me@example.com"), Some(70.0));
+        at_work.account.as_mut().unwrap().organization = Some("Acme".into());
+        at_work.observed_at = "2026-12-22T10:00:00Z".into();
+        store
+            .ingest("s1", 2, &SessionBody::QuotaStatus { report: at_work })
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE quota_reports SET account_key = 'fake:me@example.com' WHERE session_id = 's1'",
+                [],
+            )
+            .unwrap();
+        let rows = store.quota_rows().unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].account_key.as_deref(), Some("fake:me@example.com|acme"));
+    }
+
+    #[test]
+    fn a_meter_past_its_reset_neither_ranks_the_card_nor_counts_as_full() {
+        let now = OffsetDateTime::parse("2026-12-22T15:00:00Z", &Rfc3339).ok();
+        let mut stale = report("Stale", Some("s@x"), Some(100.0));
+        stale.pools[0].meters[0].status = Some("exceeded".into());
+        stale.pools[0].meters[0].resets_at = Some("2026-12-22T14:00:00+01:00".into());
+        assert!(renewed(&stale.pools[0].meters[0], now));
+        assert!(!renewed(&stale.pools[0].meters[0], None));
+        assert_eq!(fullest(&stale.pools, now), None);
+        let mut soon = report("Soon", Some("n@x"), Some(100.0));
+        soon.pools[0].meters[0].resets_at = Some("2026-12-22T15:00:01Z".into());
+        assert!(!renewed(&soon.pools[0].meters[0], now));
+        let mut odd = report("Odd", None, Some(5.0));
+        odd.pools[0].meters[0].resets_at = Some("yesterday".into());
+        assert!(!renewed(&odd.pools[0].meters[0], now));
+        let rows = [
+            row("s1", "h", "x", "claude", stale, "2026-12-22T14:30:00Z"),
+            row(
+                "s2",
+                "h",
+                "y",
+                "claude",
+                report("Half", Some("h@x"), Some(50.0)),
+                "2026-12-22T14:20:00Z",
+            ),
+        ];
+        let usage = compose(&rows, &[], "2026-12-22T15:00:00Z".into());
+        let labels: Vec<&str> = usage.accounts.iter().map(|a| a.account.label.as_str()).collect();
+        assert_eq!(labels, ["Half", "Stale"]);
     }
 
     #[test]
@@ -293,8 +422,8 @@ mod tests {
     fn an_exceeded_meter_without_a_percentage_counts_as_full() {
         let mut exceeded = report("A", None, None);
         exceeded.pools[0].meters[0].status = Some("exceeded".into());
-        assert_eq!(fullest(&exceeded.pools), Some(100.0));
-        assert_eq!(fullest(&report("A", None, None).pools), None);
+        assert_eq!(fullest(&exceeded.pools, None), Some(100.0));
+        assert_eq!(fullest(&report("A", None, None).pools, None), None);
         let rows = [
             row("s1", "h", "x", "claude", report("Low", Some("a@x"), Some(10.0)), "2"),
             row("s2", "h", "y", "claude", exceeded, "1"),

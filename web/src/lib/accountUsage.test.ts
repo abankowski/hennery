@@ -41,6 +41,18 @@ describe('usage per account', () => {
     const head = headline(over)
     expect(head?.exceeded).toBe(true); expect(head?.percent).toBe(100); expect(head?.name).toBe('Week')
   })
+  it('treats a meter past its reset as no reading: never the headline, never exhausted, named as renewed', () => {
+    const stale = account({ pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', used_percent: 100, status: 'exceeded', window: 'PT5H', resets_at: at(-1) }, { meter_id: 'seven_day', used_percent: 31, window: 'P7D', resets_at: at(72) }] }] })
+    const rows = meters(stale, NOW)
+    expect(rows.map(m => [m.name, m.renewed, m.percent, m.level, m.exceeded])).toEqual([['5 hours', true, null, null, false], ['Week', false, 31, 1, false]])
+    expect(headline(stale, NOW)?.name).toBe('Week')
+    expect(warning(stale, ['Acme'], NOW)).toBeNull()
+    const only = account({ pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', used_percent: 100, status: 'exceeded', window: 'PT5H', resets_at: at(-1) }] }] })
+    expect(headline(only, NOW)).toBeNull()
+    expect(tileLabel(only, ['Acme'], NOW)).toBe('Claude Max, limit renewed, no new report yet. Acme')
+    // One second before the reset it still counts.
+    expect(headline(account({ pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', used_percent: 95, window: 'PT5H', resets_at: new Date(NOW + 1000).toISOString() }] }] }), NOW)?.percent).toBe(95)
+  })
   it('says when a meter resets relative to today', () => {
     expect(resetWhen(at(2), NOW)).toMatch(/^today /)
     expect(resetWhen(at(26), NOW)).toMatch(/^tomorrow /)

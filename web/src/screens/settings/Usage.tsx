@@ -41,7 +41,7 @@ function Accounts({ usage, hats, hosts, hostName, hatOf, now }: { usage: UsageAc
 
 function Card({ account, hatOf, hostName, now }: { account: AccountUsage; hatOf: (id: string) => HatItem | undefined; hostName: (id: string) => string; now: number }) {
   const title = accountTitle(account)
-  const rows = meters(account)
+  const rows = meters(account, now)
   const names = account.hats.map(h => visible(hatOf(h.hat_id)?.name ?? 'Unknown hat'))
   const warn = warning(account, names, now)
   return <section className="ui-group use-card" aria-label={title}>
@@ -50,6 +50,11 @@ function Card({ account, hatOf, hostName, now }: { account: AccountUsage; hatOf:
     {rows.length === 0 && <p className="use-none">No limit read yet. The first one comes with the next turn.</p>}
     {rows.length > 0 && <div className="use-grid">{rows.map(m => {
       const pct = Math.round(m.percent ?? 0), when = resetWhen(m.resetsAt, now)
+      if (m.renewed) return <span key={`${m.pool.pool_id}/${m.meter.meter_id}`} className="use-m">
+        <span className="use-l"><span>{m.name}</span><span className="use-v use-none">Renewed</span></span>
+        <span className="meter none" aria-hidden="true"><span /></span>
+        <span className="use-r">The limit renewed. No new report yet.</span>
+      </span>
       return <span key={`${m.pool.pool_id}/${m.meter.meter_id}`} className="use-m">
         <span className="use-l"><span>{m.name}</span><span className={`use-v l${m.level}`}>{m.exceeded ? 'Limit reached' : `${pct}%`}</span></span>
         <span className={`meter l${m.level}`} role="meter" aria-label={m.name} aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.min(100, pct)}><span style={{ width: `${Math.min(100, pct)}%` }} /></span>
