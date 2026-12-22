@@ -71,6 +71,10 @@ pub struct Ticket {
     #[serde(default)]
     pub dependencies: Vec<String>,
     pub source: Option<Source>,
+    /// How many external objects besides `source` link to this ticket. The
+    /// list fills it so a card can show "+N"; the stored body never carries it.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub linked_sources: i64,
     pub priority: i32,
     pub status: String,
     pub archived: bool,
@@ -82,6 +86,10 @@ pub struct Ticket {
     pub updated_at: i64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub history: Vec<History>,
+}
+
+fn is_zero(n: &i64) -> bool {
+    *n == 0
 }
 
 fn project() -> String {

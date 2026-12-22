@@ -231,6 +231,16 @@ impl Store {
             if !ticket.dependencies.is_empty() {
                 ticket.dependency_blockers = self.blocking_dependencies(&tx, ticket)?;
             }
+            ticket.linked_sources = tx.query_row(
+                "SELECT count(*) FROM native_work_links WHERE owner_id=?1 AND hat_id=?2 AND ticket_id=?3 AND url<>?4",
+                params![
+                    self.owner_id(),
+                    hat,
+                    ticket.id,
+                    ticket.source.as_ref().map_or("", |s| s.url.as_str())
+                ],
+                |r| r.get(0),
+            )?;
         }
         tx.commit()?;
         Ok(TicketPage { tickets, next_cursor })
@@ -301,6 +311,7 @@ impl Store {
             parent_id: input.parent_id.clone(),
             dependencies: input.dependencies.clone(),
             source,
+            linked_sources: 0,
             priority: input.priority,
             status: "queued".into(),
             archived: false,
