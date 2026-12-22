@@ -61,6 +61,22 @@ Boards: `SessionOpen`, `SessionDetails`, `SessionOpenPhone`, `SessionAsk`, `Sess
   - Something is left (agent transcript still on a host, kept branch or worktree, an unsent draft): full page "<title> was deleted" with a "What is left" list; the draft has Copy (`GoneLeft`). Keep the draft.
   - Unknown id or 404: separate page "No session at this address", "It was deleted, or the link is not complete", the id, "All sessions" and "Find a session" (`GoneLink`).
 
+### 5.1 Conversation history (long sessions and long turns)
+
+Boards: `History`, `HistoryOlder`, `HistoryLimit`, `HistoryLimitDark`, `HistoryPhone`, `HistoryStates`; setting: `SettingsHatHistory`, `SettingsHat`.
+
+Today a session opens with its last 20 whole turns (up to 32 MiB), and a turn stops at 2,000 items: the start stays and the newest part, with the final answer, is lost. Replace both.
+
+- An entry is one transcript item: a message, a tool call or a question. Items folded into "Ran 48 commands" count one by one.
+- Open a session with its newest 100 entries, also when they are the middle of one long turn.
+- Load the next 100 older entries on scroll, before the reader reaches the top. Keep the reader's place: the content on screen must not move. Show the skeleton only while a page is loading.
+- "Load older entries" stays at the top as a real button, for the keyboard and screen readers. Failure: "Could not load older entries." with "Try again", and no automatic retry loop.
+- When the message that started the turn is out of view, show it in the strip under the header, with the start time and the duration. A click goes to that message and loads what is between.
+- When the reader is not at the end, new entries do not move the view. "Latest, 14 new entries" goes to the end.
+- Limit of the hat, off by default. When it is on, automatic loading stops at that many newest entries of the turn and the card "Limit reached" shows in their place. "Load them anyway" lifts the limit for this turn in this view only. "Change the limit" opens the hat page. The limit never stops the agent, never deletes entries, and never hides the newest entries, the final answer or a question that waits.
+- With the limit on and a running turn, new entries push the oldest ones out behind the card, but never entries that are on the reader's screen.
+- `CutNote` with its link to raw JSON goes away for this case. Keep a clear message only for one item that is too large to show.
+
 ## 6. New session (from scratch, New like this, worktree)
 
 Boards: `NewSession`, `NewWorktree`, `NewLike`, `NewPick`, `NewFail`, `NewWorktreeDark`, `NewPhone`.
@@ -94,11 +110,11 @@ Boards: `UsageOpen`, `UsageStates`, `UsageStatesDark`, `Usage`, `UsagePhone`, `U
 
 ## 9. Settings
 
-Boards: `SettingsHat`, `SettingsHatDark`, `SettingsPhone`, `SettingsHatPhone`, `SettingsAccount`, `SettingsBrowser`, `SettingsLimits`, `SettingsApps`, `SettingsWorktrees`, `SettingsCollector`, `SettingsHosts`, `HostPair`, `HostRevoke`, `HostsPhone`, `SettingsMcp`, `McpOpen`, `McpPhone`, `SettingsSkills`, `SkillOpen`, `SettingsHooks`, `HatEdit`, `HatNew`, `HatPurge`, `StepUp`, and agents: `AgentAll`, `AgentHat`, `AgentCompare`, `AgentPhone`, `AgentCodex`, `AgentLocked`, `AgentHatDark`.
+Boards: `SettingsHat`, `SettingsHatHistory`, `SettingsHatDark`, `SettingsPhone`, `SettingsHatPhone`, `SettingsAccount`, `SettingsBrowser`, `SettingsLimits`, `SettingsApps`, `SettingsWorktrees`, `SettingsCollector`, `SettingsHosts`, `HostPair`, `HostRevoke`, `HostsPhone`, `SettingsMcp`, `McpOpen`, `McpPhone`, `SettingsSkills`, `SkillOpen`, `SettingsHooks`, `HatEdit`, `HatNew`, `HatPurge`, `StepUp`, and agents: `AgentAll`, `AgentHat`, `AgentCompare`, `AgentPhone`, `AgentCodex`, `AgentLocked`, `AgentHatDark`.
 
 - One Settings area with a left menu: **You** (Account, This browser), **Agents** (Claude, Codex, Usage), **Hats** (one page per hat, New hat), **Connections** (Hosts, MCP servers, Skills and hooks, Connected apps), **System** (Session limits, Worktrees, Collector). Today's separate routes `/defaults`, `/hosts`, `/mcp`, `/skills`, `/hats` move under it; `/more` is the phone menu (list of the same items with one-line status).
 - Every page: title, one sentence what it sets, groups (`ui-group`) of rows with a hint under each label.
-- Hat page: working with other sessions, agents in this hat (link to the agent page), notifications with a preview; "Name, colour and folders" sub-page with folder rules and "Try a folder".
+- Hat page: working with other sessions, agents in this hat (link to the agent page), conversation history (`Limit entries per turn` off by default; on: 1,000 / 2,000 / 5,000 / Custom, see 5.1), notifications with a preview; "Name, colour and folders" sub-page with folder rules and "Try a folder".
 - Agent page (Claude, Codex): tabs All hats / each hat / Compare; a chain Host > All hats > Each hat > Session showing what wins; "Set here" chips on own values; warnings for risky modes; "What a new session gets" table per host; "What hosts use on their own" table; locked variant when values for all hats cannot be set yet.
 - Session limits: live sessions at once as presets 32 / 64 / 128 / custom; child-session limits.
 - Hosts: table with version, default hat, sessions; pairing dialog with the one-time command; revoke dialog. MCP servers: over the network / on a host, sign-in state; one server page. Skills and hooks: tabs; hooks behind the existing feature flag.
@@ -119,6 +135,9 @@ Boards: `Main` (desktop), `ConsentDark`, `ConsentPhone` - canvas templates with 
 7. Work: ticket `source` is already in the list; add linked-sources count (or the list), and a cross-hat ticket list for "All hats".
 8. Usage per account: adapters already have `quota/status` and `auth/status`; needs the host flag `unstable_quota`, storage on the collector and an endpoint that returns accounts, limits, reset times, report time and hats per account.
 9. Hosts API: agent versions and sign-in state per host (for "Codex is not signed in on studio" and the usage table).
+10. History by entries: page the transcript by entries with an opaque cursor that can point inside a turn, not by whole turns (`crates/hennery-sessions/src/view.rs`). Remove the fold's stop at `GROUP_MAX_ITEMS` (`crates/hennery-view/src/cap.rs`, `fold.rs`): keep a bounded window of the newest entries in memory and read older ones from stored events. Page size also has a byte cap. Entry ids stay stable, a late change to an older entry is not lost, and waiting questions are always returned. A page must not need a replay of the full turn on every request.
+11. History limit per hat: stored on the hat, returned with the session view, changed through the hat API. Validate the custom value on the server.
+12. External clients: `session_read` over MCP must reach the end of a turn of any length, with the same cursor.
 
 ## 12. Out of scope
 

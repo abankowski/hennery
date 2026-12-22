@@ -374,14 +374,67 @@
    "x": 4560,
    "y": 3060
   },
+  "History.dc.html": {
+   "page": "session",
+   "w": 1440,
+   "h": 900,
+   "title": "History, opens at the newest entries",
+   "expand": "fill",
+   "x": 0,
+   "y": 4091
+  },
+  "HistoryOlder.dc.html": {
+   "page": "session",
+   "w": 1440,
+   "h": 900,
+   "title": "History, older entries load on scroll",
+   "expand": "fill",
+   "x": 1520,
+   "y": 4091
+  },
+  "HistoryLimit.dc.html": {
+   "page": "session",
+   "w": 1440,
+   "h": 900,
+   "title": "History, the limit of the hat is reached",
+   "expand": "fill",
+   "x": 3040,
+   "y": 4091
+  },
+  "HistoryPhone.dc.html": {
+   "page": "session",
+   "w": 390,
+   "h": 844,
+   "title": "History, limit reached, phone",
+   "x": 4560,
+   "y": 4091
+  },
+  "HistoryStates.dc.html": {
+   "page": "session",
+   "w": 900,
+   "h": 900,
+   "title": "History, states of the top edge",
+   "expand": "fill",
+   "x": 0,
+   "y": 5111
+  },
   "SessionAskDark.dc.html": {
    "page": "session",
    "w": 1440,
    "h": 900,
    "title": "Session, asks to run a command, dark",
    "expand": "fill",
-   "x": 0,
-   "y": 4091
+   "x": 980,
+   "y": 5111
+  },
+  "HistoryLimitDark.dc.html": {
+   "page": "session",
+   "w": 1440,
+   "h": 900,
+   "title": "History, limit reached, dark",
+   "expand": "fill",
+   "x": 2500,
+   "y": 5111
   },
   "NewSession.dc.html": {
    "page": "new",
@@ -583,10 +636,19 @@
   "SettingsHat.dc.html": {
    "page": "settings",
    "w": 1440,
-   "h": 961,
+   "h": 1102,
    "title": "Settings, one page per hat",
    "expand": "fill",
    "x": 0,
+   "y": 0
+  },
+  "SettingsHatHistory.dc.html": {
+   "page": "settings",
+   "w": 1440,
+   "h": 1163,
+   "title": "Settings, one page per hat, history limit on",
+   "expand": "fill",
+   "x": 1520,
    "y": 0
   },
   "SettingsPhone.dc.html": {
@@ -594,24 +656,24 @@
    "w": 390,
    "h": 1433,
    "title": "Settings, phone",
-   "x": 1520,
+   "x": 3040,
    "y": 0
   },
   "SettingsHatPhone.dc.html": {
    "page": "settings",
    "w": 390,
-   "h": 1137,
+   "h": 1300,
    "title": "One hat, phone",
-   "x": 1990,
+   "x": 3510,
    "y": 0
   },
   "SettingsHatDark.dc.html": {
    "page": "settings",
    "w": 1440,
-   "h": 961,
+   "h": 1102,
    "title": "Settings, one page per hat, dark",
    "expand": "fill",
-   "x": 2460,
+   "x": 3980,
    "y": 0
   },
   "SettingsAccount.dc.html": {
@@ -768,7 +830,7 @@
   "HatNew.dc.html": {
    "page": "manage",
    "w": 1440,
-   "h": 961,
+   "h": 1102,
    "title": "Settings, new hat",
    "expand": "fill",
    "x": 1520,
@@ -777,7 +839,7 @@
   "HatPurge.dc.html": {
    "page": "manage",
    "w": 1440,
-   "h": 961,
+   "h": 1102,
    "title": "Settings, delete a hat",
    "expand": "fill",
    "x": 3040,
@@ -945,7 +1007,13 @@
   "GoneLeft.dc.html",
   "GoneLink.dc.html",
   "GonePhone.dc.html",
+  "History.dc.html",
+  "HistoryOlder.dc.html",
+  "HistoryLimit.dc.html",
+  "HistoryPhone.dc.html",
+  "HistoryStates.dc.html",
   "SessionAskDark.dc.html",
+  "HistoryLimitDark.dc.html",
   "NewSession.dc.html",
   "NewWorktree.dc.html",
   "NewLike.dc.html",
@@ -969,6 +1037,7 @@
   "RuleNew.dc.html",
   "WorkDark.dc.html",
   "SettingsHat.dc.html",
+  "SettingsHatHistory.dc.html",
   "SettingsPhone.dc.html",
   "SettingsHatPhone.dc.html",
   "SettingsHatDark.dc.html",

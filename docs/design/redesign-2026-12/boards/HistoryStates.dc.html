@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>History, states of the top edge</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/hennery/tokens.css">
+<link rel="stylesheet" href="ds/hennery/components/bundle.css">
+<link rel="stylesheet" href="hats.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:var(--hn-accent-fg)}a:hover{color:var(--hn-accent-hover)}
+</style>
+</helmet>
+<div class="soft hat-acme" data-theme="light" style="background: var(--hn-bg); padding: 32px; display: flex; flex-direction: column; gap: 32px; min-height: 100%"><div style="display: flex; flex-direction: column; gap: 8px"><p class="t-small" style="margin: 0; color: var(--hn-fg-2)">At rest. The button is for the keyboard and for screen readers, scrolling does the same.</p><div class="tolder"><button type="button" class="btn btn-ghost">Load older entries</button></div></div><div style="display: flex; flex-direction: column; gap: 8px"><p class="t-small" style="margin: 0; color: var(--hn-fg-2)">Loading, 100 entries at a time</p><div class="tload" role="status" aria-label="Loading older entries"><i style="width: 82%"></i><i style="width: 56%"></i><b></b><i style="width: 74%"></i></div></div><div style="display: flex; flex-direction: column; gap: 8px"><p class="t-small" style="margin: 0; color: var(--hn-fg-2)">Could not load</p><div class="tolder" role="alert"><span><svg class="ui-icon" width="16" height="16" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-8-5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0v-4.5A.75.75 0 0 1 10 5Zm0 10a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z" clip-rule="evenodd"/></svg>Could not load older entries.</span><button type="button" class="btn btn-secondary btn-sm" >Try again</button></div></div><div style="display: flex; flex-direction: column; gap: 8px"><p class="t-small" style="margin: 0; color: var(--hn-fg-2)">Limit of the hat reached</p><section class="tlim" aria-label="History limit reached"><svg class="ui-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg><div><strong>Limit reached: 2,000 entries per turn in Acme</strong><p>2,310 older entries of this turn are saved but not loaded. The agent keeps working, and new entries still appear below.</p><div><button type="button" class="btn btn-secondary btn-sm" >Load them anyway</button><a href="SettingsHatHistory.dc.html" class="btn btn-ghost">Change the limit</a></div></div></section></div><div style="display: flex; flex-direction: column; gap: 8px"><p class="t-small" style="margin: 0; color: var(--hn-fg-2)">Limit reached, the turn has finished</p><section class="tlim" aria-label="History limit reached"><svg class="ui-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 1 1-18 0 9 9 0 0 1 18 0Z"/></svg><div><strong>Limit reached: 2,000 entries per turn in Acme</strong><p>2,310 older entries of this turn are saved but not loaded.</p><div><button type="button" class="btn btn-secondary btn-sm" >Load them anyway</button><a href="SettingsHatHistory.dc.html" class="btn btn-ghost">Change the limit</a></div></div></section></div><div style="display: flex; flex-direction: column; gap: 8px"><p class="t-small" style="margin: 0; color: var(--hn-fg-2)">The start of the session</p><p class="mark">Session started, 21 December, 18:04</p></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":900,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>
