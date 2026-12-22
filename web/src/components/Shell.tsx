@@ -22,6 +22,7 @@ import McpScope, { McpBadge } from './McpScope'
 import NavigationRail from './NavigationRail'
 import SettingsFrame from './SettingsFrame'
 import BottomNavigation from './BottomNavigation'
+import Toasts from './Toasts'
 import { CollectorVersionContext } from './VersionInfo'
 import { usePersistentToggle } from '../hooks/usePersistentToggle'
 import '../styles/shell.css'
@@ -86,7 +87,7 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       <Suspense fallback={<p role="status">Loading…</p>}>
       {settingsPage ? <SettingsFrame views={advertised} current={current}>{page}</SettingsFrame> : page}
       </Suspense>
-    </main><BottomNavigation mode={caps.mode} current={current} work={advertised.includes('work')} /></div>
+    </main><Toasts /><BottomNavigation mode={caps.mode} current={current} work={advertised.includes('work')} /></div>
   </div>
 }
 export default function Shell({ route }: { route: Route }) {

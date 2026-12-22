@@ -1,7 +1,8 @@
-// The notice of a session that is not running (frontend spec §6.6), above
-// its composer. The composer stays: a draft put there ("Answer as a new
-// message", "Send again") is sent once the session runs again, and a prompt
-// refused as `not_attached` offers its own "Resume and send".
+// The notice of a session that is not running (frontend spec §6.6; redesign
+// SPEC §4.3 "state bar"), above its composer. The composer stays: a draft
+// put there ("Answer as a new message", "Send again") is sent once the
+// session runs again, and a prompt refused as `not_attached` offers its own
+// "Resume and send".
 //
 // - Parked or closed: "Resume", with "the host is offline" while the host
 //   is away (lib/hostAway.ts: the session is presumed parked, or the newest
@@ -28,6 +29,7 @@ import { PATH } from '../lib/views'
 import { Link } from '../router'
 import type { HeaderInfo } from './SessionHeader'
 import { failureWords, loginSteps, resumeRefusal } from './sessionWords'
+import { Icon } from './ui'
 
 /** Why a session failed, as a sentence. A reason this client does not know
  *  is shown as sent, in a <bdi>: it is the server's text, and its direction
@@ -57,9 +59,20 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
 
   if (lifecycle === 'starting') {
     return (
-      <div className="resume-bar session-footer" role="status">
+      <div className="resume-bar session-footer sbar" role="status">
         <span className="spinner" aria-hidden="true" />
-        <span className="txt">The session is starting…</span>
+        <div className="session-footer-text"><span className="txt">The session is starting…</span></div>
+      </div>
+    )
+  }
+  if (lifecycle === 'active' && hostAway) {
+    return (
+      <div className="resume-bar session-footer sbar warn" role="status">
+        <Icon name="signal-slash" size={18} />
+        <div className="session-footer-text">
+          <strong className="txt"><bdi>{hostName ?? 'The host'}</bdi> is offline</strong>
+          <span className="sbar-sub">The agent may still be working there. You see it again when the host connects.</span>
+        </div>
       </div>
     )
   }
@@ -82,22 +95,24 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
   }
 
   return (
-    <div className="resume-bar session-footer">
+    <div className={'resume-bar session-footer sbar' + (lifecycle === 'failed' ? ' fail' : hostAway ? ' warn' : '')}>
+      <Icon name={lifecycle === 'failed' ? 'exclamation-circle' : hostAway ? 'signal-slash' : 'pause-circle'} size={18} />
       <div className="session-footer-text">
-        <p className="txt">
+        <strong className="txt">
           {lifecycle === 'parked'
             ? 'This session is parked.'
             : lifecycle === 'closed'
               ? 'This session is closed.'
               : <FailureText reason={reason} />}
-        </p>
-        {lifecycle === 'parked' && queuedCount > 0 && <p className="txt">{queuedCount} queued {queuedCount === 1 ? 'message' : 'messages'} will be sent when you resume.</p>}
+        </strong>
+        {lifecycle === 'parked' && !hostAway && queuedCount === 0 && <span className="sbar-sub">Write a message and it goes on where it stopped.</span>}
+        {lifecycle === 'parked' && queuedCount > 0 && <span className="txt">{queuedCount} queued {queuedCount === 1 ? 'message' : 'messages'} will be sent when you resume.</span>}
         {hostAway && (
-          <p className="txt session-footer-offline">
+          <span className="txt session-footer-offline">
             {info.presumed_parked
               ? 'The host is offline: it has been away, and may still be running this session. Resume and send once it is back.'
               : 'The host is offline: resume and send once it is back.'}
-          </p>
+          </span>
         )}
         {reason === 'agent_not_logged_in' && <LoginSteps agent={info.agent} host={host} />}
         {refusal !== null && (
@@ -112,7 +127,7 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
         </Link>
       ) : (
         <div className="session-resume-actions">
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy} onClick={() => void resume()}>
+          <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => void resume()}>
             {busy ? 'Resuming…' : 'Resume'}
           </button>
           <ResumeProtocolActions busy={busy} onResume={resume} />
@@ -147,7 +162,7 @@ function ResumeProtocolActions({ busy, onResume }: { busy: boolean; onResume: (p
   return <div ref={container} className="session-menu session-resume-menu" onKeyDown={event => {
     if (event.key === 'Escape' && open) { event.preventDefault(); event.stopPropagation(); dismiss() }
   }}>
-    <button ref={trigger} type="button" className="btn btn-sm" disabled={busy} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>Resume with…</button>
+    <button ref={trigger} type="button" className="btn btn-ghost btn-sm" disabled={busy} aria-expanded={open} aria-controls={open ? id : undefined} onClick={() => setOpen(!open)}>Resume with…</button>
     {open && <div ref={actions} id={id} className="session-menu-list">
       {([
         ['v1', 'ACP v1'],
@@ -160,9 +175,9 @@ function ResumeProtocolActions({ busy, onResume }: { busy: boolean; onResume: (p
 
 function LoginSteps({ agent, host }: { agent: string; host: string }) {
   return (
-    <p className="txt">
+    <span className="txt">
       The agent is not logged in on <bdi>{host}</bdi>. {loginSteps(agent)}
-    </p>
+    </span>
   )
 }
 

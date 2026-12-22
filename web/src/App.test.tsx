@@ -88,12 +88,12 @@ describe('the shell', () => {
     at('/sessions/%3Cb%3Ex%3C%2Fb%3E')
     const server = stubServer({ 'GET /api/capabilities': json(200, FULL) })
     render(<App fetchImpl={server.fetch} />)
-    // The view shows the id while it loads, and with the deleted notice
-    // (this stub has no session): text either way.
+    // The view shows the id while it loads, and on the page of an address
+    // no session has (this stub has none): text either way.
     await waitFor(() => expect(screen.getByText('<b>x</b>')).toBeInTheDocument())
     expect(document.querySelector('b')).toBeNull()
     // The session view, not a placeholder: this stub knows no session.
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No session at this address' })).toBeInTheDocument()
   })
 
   it('goes from / to /sessions', async () => {

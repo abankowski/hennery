@@ -7,7 +7,7 @@ import SessionSettings from './SessionSettings'
 import { agentLabel } from '../lib/agent'
 import { Text } from '../lib/text'
 import { useMediaQuery } from '../hooks/useMediaQuery'
-import { useModalLayer } from './ui'
+import { Icon, useModalLayer } from './ui'
 import McpDelivery from './McpDelivery'
 import McpSourcePolicy from './McpSourcePolicy'
 import type { McpSourceState } from '../generated/protocol'
@@ -62,7 +62,7 @@ export default function SessionDetails(props: Props) {
     target?.scrollIntoView?.({ block: 'nearest' })
   }, [open, props.settingsFocus, sheet])
   const body = <>
-    <div className="session-details-heading"><h2>Session details</h2>{sheet && <WaitingBadge />}<button type="button" className="btn btn-ghost btn-sm" onClick={onClose} aria-label="Close session details">×</button></div>
+    <div className="session-details-heading"><h2>Details</h2>{sheet && <WaitingBadge />}<button type="button" className="btn btn-ghost btn-icon" onClick={onClose} aria-label="Close session details"><Icon name="x-mark" size={18} /></button></div>
     {sheet && <div className="session-detail-tabs" role="tablist" aria-label="Session information">
       {TABS.map((name, i) => <button key={name} type="button" role="tab" id={`${prefix}-${name}`} aria-controls={`${prefix}-${name}-panel`} aria-selected={tab === name} tabIndex={tab === name ? 0 : -1}
         onClick={() => setTab(name)} onKeyDown={e => {

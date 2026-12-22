@@ -85,13 +85,13 @@ export function FilterPopover({ open, onOpen, children }: { open: boolean; onOpe
 }
 
 /** The bar's tool row: search, sort, Filters. */
-export default function SessionFilters({ open, onOpen, count, phone = false }: { open: boolean; onOpen: (open: boolean) => void; count: number; phone?: boolean }) {
+export default function SessionFilters({ open, onOpen, count, phone = false, trigger = true }: { open: boolean; onOpen: (open: boolean) => void; count: number; phone?: boolean; /** Whether the row holds the Filters button; a phone's header holds it instead. */ trigger?: boolean }) {
   const scope = useSessionScope()
   if (!scope) return null
   return <div className="s-tools">
     <SearchBox />
     {!phone && <SortSelect />}
-    {phone ? <button type="button" className="btn btn-secondary filter-trigger" aria-expanded={open} onClick={() => onOpen(!open)}><Icon name="adjustments-horizontal" size={16} />Filters</button>
+    {phone ? trigger && <button type="button" className="btn btn-secondary filter-trigger" aria-expanded={open} onClick={() => onOpen(!open)}><Icon name="adjustments-horizontal" size={16} />Filters</button>
       : <FilterPopover open={open} onOpen={onOpen}><FilterPanel count={count} /></FilterPopover>}
   </div>
 }

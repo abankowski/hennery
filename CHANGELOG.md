@@ -4,6 +4,8 @@
 
 - Redesign the shell: a compact rail with one hat switch, five destinations and Recent sessions; configuration pages live under Settings (`/settings/…`, old addresses redirect); depth comes from shadows instead of borders.
 - Redesign the session list and Needs you: status tabs with the server's counts, a search and sort bar with a Filters popover, a "Needs you" box with the question in each row, hat sections with a box per project, a first-start checklist, and Needs you cards grouped by what they wait for. The list page sends tab counts and each hat's waiting count (`counts`, `hats_waiting`), on the list stream too.
+- Redesign the session view: a page head with a crumb (Sessions / hat / project), the title with its status and one line of facts; your words in a soft bubble, the agent's plain; tool runs as thin rows; the state bar (parked, closed, failed, host offline) above a one-box composer with text Stop and Send buttons and a `Context N%` meter; Details as a 312px panel. On a phone the session header is a compact bar and the list header holds search and Filters as icons.
+- Tell a deleted session from an unknown id: `GET /api/sessions/{id}` answers 410 `deleted` for a deleted session, `GET /api/sessions/{id}/leftovers` lists what it left (the agent's transcript on the host, a kept worktree), and `DELETE` names the worktree it worked in. The client shows a toast when nothing is left, otherwise "What is left" with the saved draft; a link to no session says so.
 
 ## 0.17.0
 

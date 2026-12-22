@@ -44,6 +44,7 @@ function server(opts: {
   pages: (() => Answer)[]
   older?: Record<string, () => Answer>
   detail?: () => Answer
+  leftovers?: () => Answer
   resume?: () => Answer
   hats?: () => Answer
 }) {
@@ -63,6 +64,7 @@ function server(opts: {
     }
     if (url.pathname === PAGE + '/read') return new Response(null, { status: 204 })
     if (url.pathname === DETAIL) return opts.detail?.() ?? json(detail('claude'))
+    if (url.pathname === `${DETAIL}/leftovers`) return opts.leftovers?.() ?? json({ code: 'not_found', message: 'no' }, 404)
     if (url.pathname === DETAIL + '/resume') return opts.resume?.() ?? json({ session_id: ID, lifecycle: 'active' }, 202)
     if (url.pathname === `${DETAIL}/catalog`) return json({ session_id: ID, config_options: [], commands: [] })
     if (url.pathname === '/api/hosts') return json([{ host_id: 'h1', name: 'build-box' }])
@@ -311,10 +313,31 @@ describe('SessionView', () => {
     await waitFor(() => expect(screen.queryByText('Resynced')).toBeNull(), { timeout: 5000 })
   })
 
-  it('says a deleted session was deleted, and opens no stream', async () => {
-    const s = server({ pages: [() => json({ code: 'not_found', message: 'gone' }, 404)] })
+  it('an id no session has (404) is no session at this address, and opens no stream', async () => {
+    const s = server({ pages: [() => json({ code: 'not_found', message: 'gone' }, 404)], detail: () => json({ code: 'not_found', message: 'no' }, 404) })
     render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No session at this address' })).toBeInTheDocument()
+    expect(screen.getByText(ID)).toBeInTheDocument()
+    expect(s.of(STREAM)).toHaveLength(0)
+  })
+
+  it('a tombstone (410) was deleted: what is left comes from the server, and the draft is kept', async () => {
+    sessionStorage.setItem(`hennery.draft.${ID}`, 'not yet sent')
+    const s = server({
+      pages: [() => json({ code: 'not_found', message: 'gone' }, 404)],
+      detail: () => json({ code: 'deleted', message: 'gone' }, 410),
+      leftovers: () => json({ host_transcript: [], workspace: { id: 'w1', host_id: 'h1', root: '/srv/wt', branch: 'kept-branch', state: 'ready' } }),
+    })
+    render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
+    expect(await screen.findByRole('heading', { name: `${ID} was deleted` })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'What is left' })).toBeInTheDocument()
+    const items = screen.getAllByRole('listitem').map(li => [li.querySelector('strong'), li.querySelector('div > span')].map(el => el?.textContent?.replace(/\s+/g, ' ').trim()).join(' '))
+    expect(items).toEqual([
+      'The branch kept-branch is kept Its worktree is removed when nobody uses it. See worktrees',
+      'You had not sent a message “not yet sent”',
+    ])
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
+    expect(sessionStorage.getItem(`hennery.draft.${ID}`)).toBe('not yet sent')
     expect(s.of(STREAM)).toHaveLength(0)
   })
 
@@ -328,7 +351,7 @@ describe('SessionView', () => {
     expect(await screen.findByRole('link', { name: 'Related parent', hidden: true })).toHaveAttribute('href', '/sessions/parent1')
     await waitFor(() => expect(s.streams).toHaveLength(1))
     act(() => s.streams[0].event('session_removed', { session_id: ID }))
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No session at this address' })).toBeInTheDocument()
     expect(screen.queryByText('t5-1')).toBeNull()
     expect(screen.queryByRole('region', { name: 'Session family' })).toBeNull()
     expect(screen.queryByRole('link', { name: 'Related parent', hidden: true })).toBeNull()
@@ -437,7 +460,7 @@ describe('SessionView', () => {
     const s = server({ pages: [() => json(page(rows(1, 't5')))], detail: () => json(detail('claude', { activity: 'idle', pending: [pending] })) })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await waitFor(() => expect(container.querySelector('header .badge')?.textContent).toBe('Waiting on a question'))
-    expect(container.querySelector('header .badge')?.className).toBe('badge badge-attn')
+    expect(container.querySelector('header .badge')?.className).toBe('badge ui-status ui-status-wait')
     expect(s.of(DETAIL)).toHaveLength(1)
   })
 
@@ -495,22 +518,22 @@ describe('SessionView', () => {
 
   it.each([
     [{ lifecycle: 'starting' }, 'Starting', 'wait'],
-    [{ activity: 'blocked' }, 'Waiting on a question', 'attn'],
-    [{ lifecycle: 'parked' }, 'Parked', 'idle'],
-    [{ lifecycle: 'parked', presumed_parked: true }, 'Host offline', 'idle'],
+    [{ activity: 'blocked' }, 'Waiting on a question', 'wait'],
+    [{ lifecycle: 'parked' }, 'Parked', 'park'],
+    [{ lifecycle: 'parked', presumed_parked: true }, 'Host offline', 'park'],
     [{ lifecycle: 'closed' }, 'Closed', 'idle'],
     [{ lifecycle: 'failed', failure_reason: 'agent_not_logged_in' }, 'Failed', 'fail'],
     // Waiting on a question wins over every lifecycle, as on the row.
-    [{ lifecycle: 'parked', question_waits: true }, 'Waiting on a question', 'attn'],
-    [{ lifecycle: 'closed', activity: 'blocked' }, 'Waiting on a question', 'attn'],
-    [{ lifecycle: 'starting', question_waits: true }, 'Waiting on a question', 'attn'],
+    [{ lifecycle: 'parked', question_waits: true }, 'Waiting on a question', 'wait'],
+    [{ lifecycle: 'closed', activity: 'blocked' }, 'Waiting on a question', 'wait'],
+    [{ lifecycle: 'starting', question_waits: true }, 'Waiting on a question', 'wait'],
   ] as [Partial<SessionDetail> & { question_waits?: boolean }, string, string][])('reads %o as “%s”, as the row does', async (patch, text, tone) => {
     const summary = { ...detail('claude', patch), pending: undefined } as unknown as SessionSummary
     const s = server({ pages: [() => json(page(rows(1, 't5')))] })
     const { container } = render(<SessionView id={ID} summary={summary} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findByText('t5-0')
     expect(container.querySelector('header .badge')?.textContent).toBe(text)
-    expect(container.querySelector('header .badge')?.className).toBe(`badge badge-${tone}`)
+    expect(container.querySelector('header .badge')?.className).toBe(`badge ui-status ui-status-${tone}`)
     // The reason in words, never its code.
     if (patch.failure_reason) {
       expect(container.querySelector('header')?.textContent).toContain('Reason: the agent is not logged in on the host')

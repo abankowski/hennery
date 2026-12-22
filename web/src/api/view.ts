@@ -4,7 +4,7 @@
 // data, never trusted to be path-safe.
 import type { Client } from './client'
 import type { FamilyPage, Item, ItemPage, SessionWork, SummaryPage, TurnContent } from '../generated/view'
-import type { SessionCatalog, SessionDetail } from '../generated/protocol'
+import type { SessionCatalog, SessionDetail, SessionLeftovers } from '../generated/protocol'
 
 const enc = encodeURIComponent
 
@@ -105,6 +105,13 @@ export function sessionDetail(client: Client, id: string, signal?: AbortSignal):
   const pending = client.request<SessionDetail>('GET', `/api/sessions/${enc(id)}`).finally(() => reads.delete(id))
   reads.set(id, pending)
   return pending
+}
+
+/** `GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a
+ *  delete left of a session that is gone: the agent's transcript on its
+ *  host and the worktree it worked in. 404 when `id` never was a session. */
+export function sessionLeftovers(client: Client, id: string, signal?: AbortSignal): Promise<SessionLeftovers> {
+  return client.request<SessionLeftovers>('GET', `/api/sessions/${enc(id)}/leftovers`, undefined, { signal })
 }
 
 /** The item stream of one session. It resumes from `Last-Event-ID`. */

@@ -1,12 +1,14 @@
-// A session's header (frontend spec §6.2): its title, agent, host, branch,
-// where it stands in words, model and mode, and the newest step list. On a
-// phone it carries the way back to the list, and the steps start closed.
-// The session's menu (Park, Close, Delete) sits at the end of its title row.
+// A session's header (frontend spec §6.2; redesign SPEC §4.3): where you
+// are (Sessions / hat / project), the title with its status, and one line
+// of facts: branch, host, agent and model, mode. Details and the session's
+// menu (Park, Close, Delete) sit at the end. On a phone it is a compact bar:
+// the way back to the list, the title over "hat · host · status", and the
+// Details and menu buttons as icons.
 import type { SessionItem, SessionDetail, McpSessionDelivery } from '../generated/protocol'
 import { useRef, useState, type ReactNode, type RefObject } from 'react'
 import type { FamilySummary, PlanEntry, ReviewResult } from '../generated/view'
 import { agentLabel } from '../lib/agent'
-import { statusOf } from '../lib/status'
+import { statusOf, type Tone } from '../lib/status'
 import { basename } from '../lib/time'
 import { Icon } from '../lib/ui'
 import { Link } from '../router'
@@ -25,6 +27,16 @@ export function titleOf(info: HeaderInfo | undefined, id: string): string {
   return info?.title || basename(info?.cwd ?? '') || id
 }
 
+/** The design system's status pill for the list's tone. */
+function statusClass(tone: Tone, label: string): string {
+  if (tone === 'attn' || tone === 'wait') return 'ui-status-wait'
+  if (tone === 'run') return 'ui-status-run'
+  if (tone === 'fail') return 'ui-status-fail'
+  if (tone === 'background') return 'ui-status-background'
+  if (label === 'Parked' || label === 'Host offline') return 'ui-status-park'
+  return 'ui-status-idle'
+}
+
 interface Props {
   renaming?: boolean
   onRename?: () => void
@@ -33,7 +45,7 @@ interface Props {
   info?: HeaderInfo
   hostName?: string
   plan?: { entries: PlanEntry[]; truncated?: boolean }
-  /** Under 768 px: the steps start closed. */
+  /** Under 768 px: the compact bar. */
   narrow: boolean
   /** The session's menu, at the end of the title row. */
   menu?: ReactNode
@@ -74,69 +86,107 @@ export default function SessionHeader({ id, info, hostName, menu, detailsOpen, t
         presumed_parked: !!info.presumed_parked,
       })
     : null
-  return (
-    <>
-    <header className="conv-head session-head">
-      <div className="conv-title-row">
-        <Link to="/sessions" className="back-btn" aria-label="Back to sessions">
-          <Icon.Chevron size={18} className="rot-180" />
+  const project = basename(info?.cwd ?? '')
+
+  const title = renaming
+    ? <RenameSession key={id} id={id} title={named?.title ?? ''} canReset={named?.title_source === 'operator'} saved={session => { setSavedName({ before: info, session }); finish() }} cancel={finish} />
+    : <h1 className="conv-name" aria-label={titleName.text}>{onRename && info ? <button ref={titleButton} type="button" className="session-title-button" aria-label="Rename session" title="Rename session" onClick={onRename}><SessionName session={{ ...named, session_id: id }} /></button> : <SessionName session={{ ...named, session_id: id }} />}</h1>
+  const badge = status && (
+    <span className={'badge ui-status ' + statusClass(status.tone, status.label)}>
+      {status.tone === 'background' ? <span className="background-ring" aria-hidden="true" /> : <Glyph name={status.tone === 'attn' ? 'hand-raised' : status.tone === 'run' ? 'play-circle' : status.tone === 'fail' ? 'exclamation-circle' : status.label === 'Parked' || status.label === 'Host offline' ? 'pause-circle' : 'clock'} size={14} />}
+      {status.label}
+    </span>
+  )
+  const background = info && <BackgroundTasks value={info.background} stale={!!info.presumed_parked || hostConnected === false} />
+  const hat = hatName && (
+    info
+      ? <Link to={`/sessions?hat=${encodeURIComponent(info.hat_id)}`} className="session-hat ui-hat"><span className="ui-hat-swatch" aria-hidden="true" /><bdi>{hatName}</bdi></Link>
+      : <span className="session-hat ui-hat"><span className="ui-hat-swatch" aria-hidden="true" /><bdi>{hatName}</bdi></span>
+  )
+  const host = hostName && (
+    <span className="meta-pill" aria-label="Host">
+      <bdi>{hostName}</bdi>{hostConnected !== undefined && <span className={hostConnected ? 'host-connected' : 'host-disconnected'}>{hostConnected ? 'Online' : 'Offline'}</span>}
+    </span>
+  )
+  const family = info?.family && (info.family.parent || info.family.child_counts.total > 0) && <button type="button" className="meta-toggle" onClick={openFamily}>Family{info.family.child_counts.total > 0 ? ` · ${info.family.child_counts.total}` : ''}</button>
+  const reason = info?.lifecycle === 'failed' && info.failure_reason && (
+    <span className="meta-item">
+      Reason: <bdi>{reasonWords('start_failed', info.failure_reason)}</bdi>
+    </span>
+  )
+
+  if (narrow) {
+    return (
+      <header className="phone-head session-head">
+        <Link to="/sessions" className="btn btn-ghost btn-icon back-btn" aria-label="Back to sessions">
+          <Glyph name="arrow-left" size={20} />
         </Link>
-        {hatName && <span className="session-hat"><span aria-hidden="true" /><bdi>{hatName}</bdi></span>}
-        {renaming ? <RenameSession key={id} id={id} title={named?.title ?? ''} canReset={named?.title_source === 'operator'} saved={session => { setSavedName({ before: info, session }); finish() }} cancel={finish} /> : <h1 className="conv-name" aria-label={titleName.text}>{onRename && info ? <button ref={titleButton} type="button" className="session-title-button" aria-label="Rename session" title="Rename session" onClick={onRename}><SessionName session={{ ...named, session_id: id }} /></button> : <SessionName session={{ ...named, session_id: id }} />}</h1>}
-        {status && (
-          <span className={'badge badge-' + status.tone}>
-            {status.tone === 'background' ? <span className="background-ring" aria-hidden="true" /> : <Glyph name={status.tone === 'attn' ? 'hand-raised' : status.tone === 'run' ? 'play-circle' : status.tone === 'fail' ? 'exclamation-circle' : 'clock'} size={14} />}
-            {status.label}
-          </span>
-        )}
-        {info && <BackgroundTasks value={info.background} stale={!!info.presumed_parked || hostConnected === false} />}
-        {position >= 0 && <nav className="waiting-navigation" aria-label="Waiting sessions">
-          <span>{position + 1} / {waiting.length}{complete ? ' waiting' : ' loaded waiting'}</span>
-          {previous ? <Link to={sessionPath(previous.session_id)} aria-label="Previous waiting session">↑</Link> : <button type="button" aria-label="Previous waiting session" disabled>↑</button>}
-          {next ? <Link to={sessionPath(next.session_id)} aria-label="Next waiting session">↓</Link> : <button type="button" aria-label="Next waiting session" disabled>↓</button>}
-        </nav>}
-        {toggleDetails && <button ref={detailsTrigger} className="btn btn-ghost btn-sm session-details-toggle" type="button" aria-label="Session details" aria-pressed={detailsOpen} onClick={toggleDetails}><Glyph name="view-columns" size={16} /><span>Details</span>{narrow && <WaitingBadge className="session-wait-count" />}</button>}
-        {menu}
-      </div>
-      {info && (
-        <div className="conv-meta">
-          {narrow && hatName && <span className="session-mobile-hat"><bdi>{hatName}</bdi></span>}
-          <span className="meta-pill" aria-label="Agent">
-            {agentLabel(info.agent)}
-          </span>
-          {hostName && (
-            <span className="meta-pill" aria-label="Host">
-              <Icon.Cpu size={12} /> <bdi>{hostName}</bdi>{hostConnected !== undefined && <span className={hostConnected ? 'host-connected' : 'host-disconnected'}>{hostConnected ? 'Online' : 'Offline'}</span>}
-            </span>
-          )}
-          <span className="meta-pill meta-cwd" title={info.cwd} aria-label="Project"><bdi>{info.cwd}</bdi></span>
-          {info.git_branch && (
-            <span className="meta-pill" aria-label="Branch">
-              <Icon.Branch size={12} /> <bdi>{info.git_branch}</bdi>
-              {info.git_dirty && <b className="meta-dirty"> (changed)</b>}
-            </span>
-          )}
-          {info.model && (
-            <span className="meta-pill" aria-label="Model">
-              <bdi>{info.model}</bdi>
-            </span>
-          )}
-          {info.mode && (
-            <span className="meta-pill" aria-label="Mode">
-              <bdi>{info.mode}</bdi>
-            </span>
-          )}
-          {info.acp_protocol && <span className="meta-pill" title={info.acp_fallback || undefined}>ACP v{info.acp_protocol}{info.acp_fallback ? ` · ${info.acp_fallback}` : ''}</span>}
-          {delivery && <span className="meta-pill">{delivery.servers} MCP servers</span>}
-          {info.family && (info.family.parent || info.family.child_counts.total > 0) && <button type="button" className="meta-toggle" onClick={openFamily}>Family{info.family.child_counts.total > 0 ? ` · ${info.family.child_counts.total}` : ''}</button>}
-          {info.lifecycle === 'failed' && info.failure_reason && (
-            <span className="meta-item">
-              Reason: <bdi>{reasonWords('start_failed', info.failure_reason)}</bdi>
-            </span>
+        <div className="phone-head-title">
+          {title}
+          {info && (
+            <div className="conv-meta">
+              {hat}
+              {host}
+              <span className="meta-pill" aria-label="Agent">{agentLabel(info.agent)}</span>
+              {badge}
+              {background}
+              {family}
+              {reason}
+            </div>
           )}
         </div>
-      )}
+        {toggleDetails && <button ref={detailsTrigger} className="btn btn-ghost btn-icon session-details-toggle" type="button" aria-label="Session details" aria-pressed={detailsOpen} onClick={toggleDetails}><Glyph name="view-columns" size={20} /><WaitingBadge className="session-wait-count" /></button>}
+        {menu}
+      </header>
+    )
+  }
+
+  return (
+    <header className="page-head session-head">
+      <div className="page-head-main">
+        <nav className="crumb" aria-label="Where you are">
+          <Link to="/sessions" aria-label="Back to sessions">Sessions</Link>
+          {hat && <><span aria-hidden="true">/</span>{hat}</>}
+          {project && <><span aria-hidden="true">/</span><span className="meta-cwd" title={info?.cwd} aria-label="Project"><bdi>{project}</bdi></span></>}
+        </nav>
+        <div className="conv-title-row">
+          {title}
+          {badge}
+          {background}
+          {position >= 0 && <nav className="waiting-navigation" aria-label="Waiting sessions">
+            <span>{position + 1} / {waiting.length}{complete ? ' waiting' : ' loaded waiting'}</span>
+            {previous ? <Link to={sessionPath(previous.session_id)} aria-label="Previous waiting session">↑</Link> : <button type="button" aria-label="Previous waiting session" disabled>↑</button>}
+            {next ? <Link to={sessionPath(next.session_id)} aria-label="Next waiting session">↓</Link> : <button type="button" aria-label="Next waiting session" disabled>↓</button>}
+          </nav>}
+        </div>
+        {info && (
+          <div className="conv-meta">
+            {info.git_branch && (
+              <span className="meta-pill t-mono" aria-label="Branch">
+                <Icon.Branch size={12} /> <bdi>{info.git_branch}</bdi>
+                {info.git_dirty && <b className="meta-dirty"> (changed)</b>}
+              </span>
+            )}
+            {host}
+            <span className="meta-pill" aria-label="Agent">
+              {agentLabel(info.agent)}{info.model && <>, <bdi aria-label="Model">{info.model}</bdi></>}
+            </span>
+            {info.mode && (
+              <span className="meta-pill" aria-label="Mode">
+                <bdi>{info.mode}</bdi>
+              </span>
+            )}
+            {info.acp_protocol && <span className="meta-pill" title={info.acp_fallback || undefined}>ACP v{info.acp_protocol}{info.acp_fallback ? ` · ${info.acp_fallback}` : ''}</span>}
+            {delivery && <span className="meta-pill">{delivery.servers} MCP servers</span>}
+            {family}
+            {reason}
+          </div>
+        )}
+      </div>
+      <div className="page-head-actions">
+        {toggleDetails && <button ref={detailsTrigger} className="btn btn-secondary session-details-toggle" type="button" aria-label="Session details" aria-pressed={detailsOpen} onClick={toggleDetails}><Glyph name="view-columns" size={16} /><span>Details</span></button>}
+        {menu}
+      </div>
     </header>
-    </>
   )
 }

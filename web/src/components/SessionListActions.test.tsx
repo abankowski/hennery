@@ -8,6 +8,7 @@ import { json, routed, type Call } from '../test-stream'
 import { navigate } from '../router'
 import { loadDraft, saveDraft } from '../lib/drafts'
 import { forgetAllAttachments, heldFor, hold } from '../lib/attachments'
+import { clearToasts, useToasts } from '../lib/toasts'
 import SessionListActions from './SessionListActions'
 import SessionMenu from './SessionMenu'
 import SessionRow from './SessionRow'
@@ -31,7 +32,12 @@ const trigger = () => screen.getByRole('button', { name: 'Session actions' })
 const pick = (name: string) => { fireEvent.click(trigger()); fireEvent.click(screen.getByRole('button', { name })) }
 const names = () => [...document.querySelectorAll('.session-menu-list button')].map(button => button.getAttribute('aria-label') || button.textContent)
 function deferred() { let finish!: (r: Response) => void; const promise = new Promise<Response>(r => { finish = r }); return { promise, finish } }
-beforeEach(() => { navigate('/sessions'); sessionStorage.clear(); forgetAllAttachments() })
+beforeEach(() => { navigate('/sessions'); sessionStorage.clear(); forgetAllAttachments(); clearToasts() })
+/** The toasts, as the shell would show them: text and link. */
+function Toasts() {
+  const toasts = useToasts()
+  return <ul aria-label="Toasts">{toasts.map(toast => <li key={toast.id}>{toast.text}{toast.link && <a href={toast.link.to}>{toast.link.label}</a>}</li>)}</ul>
+}
 
 describe('shared list actions', () => {
   it.each(['active', 'starting', 'parked', 'failed', 'closed'])('matches header actions and guards for %s', async lifecycle => {
@@ -130,26 +136,39 @@ describe('shared list actions', () => {
     expect(s.calls.some(call => call.method === 'DELETE')).toBe(false)
   })
 
-  it('keeps Delete alive after SSE removes the row, retains late host results, cleans local data and restores fallback focus', async () => {
+  it('keeps Delete alive after SSE removes the row, toasts with a way to what is left, drops the images, keeps the draft and restores fallback focus', async () => {
     const deletion = deferred(), removed = vi.fn()
     const s = server(call => call.method === 'DELETE' ? deletion.promise : call.path.endsWith('/queue') ? json([]) : json(initialHold))
     saveDraft('s/1', 'draft')
     hold('s/1', { attachments: [{ n: 1, file: new File(['x'], 'a.png', { type: 'image/png' }) }], nextN: 2 })
-    const r = render(<List removed={removed} />, { wrapper: s.wrapper })
+    const r = render(<><List removed={removed} /><Toasts /></>, { wrapper: s.wrapper })
     pick('Delete session')
     const confirm = screen.getByRole('button', { name: 'Delete' })
     await waitFor(() => expect(confirm).toBeEnabled())
     fireEvent.click(confirm)
-    r.rerender(<List rows={[]} removed={removed} />)
+    r.rerender(<><List rows={[]} removed={removed} /><Toasts /></>)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
     await act(async () => deletion.finish(json({ host_transcript: { state: 'pending', pending: 'no_reply', notes: ['<b>host note</b>'] } })))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(screen.getByRole('status')).toHaveTextContent('the host did not answer in time')
-    expect(screen.getByRole('status')).toHaveTextContent('<b>host note</b>')
-    expect(screen.getByRole('status').querySelector('b')).toBeNull()
+    const toast = within(screen.getByRole('list', { name: 'Toasts' })).getByRole('listitem')
+    expect(toast).toHaveTextContent('Source was deleted.')
+    expect(within(toast).getByRole('link', { name: 'What is left' })).toHaveAttribute('href', '/sessions/s%2F1')
     expect(removed).toHaveBeenCalledWith('s/1')
-    expect(loadDraft('s/1')).toBe(''); expect(heldFor('s/1').attachments).toEqual([])
+    expect(loadDraft('s/1')).toBe('draft'); expect(heldFor('s/1').attachments).toEqual([])
     expect(screen.getByRole('heading', { name: 'Sessions' })).toHaveFocus()
+  })
+
+  it('a delete that left nothing toasts without a link', async () => {
+    const removed = vi.fn()
+    const s = server(call => call.method === 'DELETE' ? json({ host_transcript: { state: 'removed', remaining: [], notes: [] } }) : call.path.endsWith('/queue') ? json([]) : json(initialHold))
+    render(<><List removed={removed} /><Toasts /></>, { wrapper: s.wrapper })
+    pick('Delete session')
+    const confirm = screen.getByRole('button', { name: 'Delete' })
+    await waitFor(() => expect(confirm).toBeEnabled()); fireEvent.click(confirm)
+    await waitFor(() => expect(removed).toHaveBeenCalledWith('s/1'))
+    const toast = within(screen.getByRole('list', { name: 'Toasts' })).getByRole('listitem')
+    expect(toast).toHaveTextContent('Source was deleted.')
+    expect(within(toast).queryByRole('link')).toBeNull()
   })
 
   it.each([404, 204])('handles Delete status %s as already deleted, through step-up when requested', async status => {

@@ -3,10 +3,12 @@ import { createPortal } from 'react-dom'
 import type { DeleteResult, HostItem } from '../generated/protocol'
 import type { SessionSummary } from '../generated/view'
 import { forgetAttachments } from '../lib/attachments'
-import { saveDraft } from '../lib/drafts'
+import { loadDraft } from '../lib/drafts'
+import { showToast } from '../lib/toasts'
 import SessionMenu from './SessionMenu'
 import RenameSession from './RenameSession'
-import { deleteNotes } from './sessionWords'
+import { titleOf } from './SessionHeader'
+import { sessionPath } from './SessionRow'
 import { useModalLayer } from './ui'
 
 type Target = { id: string; anchor: HTMLButtonElement; summary: SessionSummary }
@@ -31,7 +33,6 @@ export default function SessionListActions({ sessions, hosts, onRemoved, childre
 }) {
   const [target, setTarget] = useState<Target | null>(null)
   const [open, setOpen] = useState(false)
-  const [deleted, setDeleted] = useState<{ id: string; result?: DeleteResult } | null>(null)
   const region = useRef<HTMLDivElement>(null)
   const menuId = useId()
   const show = useCallback((summary: SessionSummary, anchor: HTMLButtonElement) => {
@@ -52,18 +53,18 @@ export default function SessionListActions({ sessions, hosts, onRemoved, childre
   const actions = useMemo(() => ({ id: target?.id, open, menuId, show, setOpen }), [target?.id, open, menuId, show])
   return <Context.Provider value={actions}>
     <div className="session-list-actions" ref={region} tabIndex={-1}>
-      {deleted && <div className="list-note session-delete-result" role="status">
-        <p>This session was deleted. <bdi>{deleted.id}</bdi></p>
-        {deleteNotes(deleted.result).map(note => <p key={note}>{note}</p>)}
-        {!!deleted.result?.host_transcript?.notes?.length && <ul>{deleted.result.host_transcript.notes.map((note, i) => <li key={i}><bdi>{String(note)}</bdi></li>)}</ul>}
-        <button type="button" className="btn btn-ghost btn-sm" onClick={() => { setDeleted(null); returnFocus()?.focus() }}>Dismiss deletion result</button>
-      </div>}
       {children}
       {target && <ListActionSession key={target.id} target={target} summary={sessions.get(target.id)} hosts={hosts}
         menuId={menuId} open={open} setOpen={setOpen} returnFocus={returnFocus}
         onDeleted={result => {
-          saveDraft(target.id, ''); forgetAttachments(target.id)
-          setDeleted({ id: target.id, result }); onRemoved(target.id)
+          // Its images can never be sent; the draft is kept for "What is
+          // left" (redesign 2026-12 §5), which the toast links to when the
+          // delete left something behind.
+          forgetAttachments(target.id)
+          const transcript = result?.host_transcript
+          const something = transcript?.state === 'pending' || transcript?.state === 'partial' || (transcript?.notes?.length ?? 0) > 0 || !!result?.workspace || loadDraft(target.id).trim() !== ''
+          showToast(`${titleOf(target.summary, target.id)} was deleted.`, something ? { to: sessionPath(target.id), label: 'What is left' } : undefined)
+          onRemoved(target.id)
         }} />}
     </div>
   </Context.Provider>

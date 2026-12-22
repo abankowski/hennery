@@ -86,9 +86,16 @@ export default function SessionList({ screen = false }: { screen?: boolean }) {
     try { sessionStorage.setItem(EXPANDED_KEY, JSON.stringify([...next])) } catch { /* In-memory expansion still works. */ }
     return next
   }), [])
-  useEffect(() => { if (new URLSearchParams(search).has('search')) requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus()) }, [search])
+  // A phone keeps the search box behind "Find sessions" in its header until
+  // it is asked for (a tap, ?search, the command), or a query is set.
+  const phone = useMediaQuery('(max-width: 767px)')
+  const [finding, setFinding] = useState(false)
+  const focusSearch = () => requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus())
+  useEffect(() => { if (new URLSearchParams(search).has('search')) { setFinding(true); focusSearch() } }, [search])
+  useEffect(() => { if (finding && phone) focusSearch() }, [finding, phone])
   useRegisterAction('search-sessions', { label: 'Search sessions', enabled: pathname === '/sessions', run: () => {
-    requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus())
+    setFinding(true)
+    focusSearch()
   } })
   // The rows waiting on you, for the "Needs you" tab and, in "All", the
   // box on top; the hat's whatever filter is set, as the count is.
@@ -151,11 +158,14 @@ export default function SessionList({ screen = false }: { screen?: boolean }) {
   const row = (s: SessionSummary, bulk: { selectionFor: (s: SessionSummary) => RowSelection | undefined }, extra: Partial<ComponentProps<typeof SessionRow>> = {}) =>
     <SessionRow key={s.session_id} session={s} selected={s.session_id === selectedId} selection={bulk.selectionFor(s)} hostName={hostNames.get(s.host_id)} hat={hatOf(s)} now={now} {...extra} />
   return <SessionListActions sessions={list.all} hosts={scope.hosts} onRemoved={list.remove}><SessionBulkActions enabled={pathname === '/sessions'} scopeKey={selectionScope} sessions={list.all} hosts={scope.hosts} visibleIds={visibleIds}>{bulk => <section className={'slist overview' + (screen ? ' slist-screen' : '')} aria-label="Session list" onKeyDown={moveListFocus}>
-    <header className="overview-head phone-head"><h1 tabIndex={-1}>Sessions</h1></header>
+    <header className="overview-head phone-head"><h1 tabIndex={-1}>Sessions</h1>{phone && <div className="phone-head-actions">
+      <button type="button" className="btn btn-ghost btn-icon" aria-label="Find sessions" aria-pressed={finding} onClick={() => setFinding(open => !open)}><Icon name="magnifying-glass" size={20} /></button>
+      <button type="button" className="btn btn-ghost btn-icon" aria-label="Filters" aria-expanded={filters} onClick={() => setFilters(open => !open)}><Icon name="adjustments-horizontal" size={20} /></button>
+    </div>}</header>
     <div className="list-hats"><HatSwitch hats={hats} hat={hat} onHat={chooseHat} waiting={list.counts.hats} /></div>
     <fieldset className="bulk-filter-controls s-bar" disabled={bulk.busy}>
       <div className="top-row"><div className="s-scroll"><StatusTabs /></div><div className="top-row-actions">{bulk.selectButton}<Link to="/new" className="btn btn-primary"><Icon name="plus" size={16} />New session</Link></div></div>
-      <SessionFilters open={filters} onOpen={setFilters} count={matching.length} phone={!desktop} />
+      {(!phone || finding || scope.query !== '') && <SessionFilters open={filters} onOpen={setFilters} count={matching.length} phone={!desktop} trigger={!phone} />}
       {!desktop && filters && <FilterDialog close={() => setFilters(false)}><FilterPanel sort count={matching.length} /></FilterDialog>}
     </fieldset>
     {bulk.panel}

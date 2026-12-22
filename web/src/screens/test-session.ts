@@ -29,7 +29,7 @@ export function catalogOf(id: string, model = 'a'): SessionCatalog {
   } as SessionCatalog
 }
 
-function detail(id: string, patch: Partial<SessionDetail> = {}): SessionDetail {
+export function detailOf(id: string, patch: Partial<SessionDetail> = {}): SessionDetail {
   return {
     session_id: id,
     host_id: 'h1',
@@ -63,7 +63,9 @@ export interface Opts {
   /** `GET /api/view/sessions/{id}`, before `items`. */
   page?: (id: string) => Response | undefined
   /** What a session's detail holds besides an idle, active session. */
-  detail?: Partial<SessionDetail>
+  detail?: Partial<SessionDetail> | (() => Response)
+  /** `GET /api/sessions/{id}/leftovers`; 404 by default. */
+  leftovers?: () => Response
   /** `POST …/pending/{pending_id}/answer`; 202 by default. */
   answer?: () => Response
   /** `POST …/resume`, `…/park`, `…/close`; 202 by default. */
@@ -119,7 +121,10 @@ export function sessionServer(opts: Opts = {}) {
       const id = decodeURIComponent(m[1])
       return opts.config?.(id) ?? json(catalogOf(id), 202)
     }
-    if ((m = path.match(/^\/api\/sessions\/([^/]+)$/))) return json(detail(decodeURIComponent(m[1]), opts.detail))
+    if (/^\/api\/sessions\/[^/]+\/leftovers$/.test(path)) return opts.leftovers?.() ?? json({ code: 'not_found', message: 'no' }, 404)
+    if ((m = path.match(/^\/api\/sessions\/([^/]+)$/))) {
+      return typeof opts.detail === 'function' ? opts.detail() : json(detailOf(decodeURIComponent(m[1]), opts.detail))
+    }
     return json({ code: 'not_found', message: 'no' }, 404)
   })
   /** The POSTs to paths ending in `suffix`, with their bodies. */
