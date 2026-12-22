@@ -77,6 +77,7 @@ const _: () = assert!(
 pub fn router(state: AppState) -> Router {
     let routes = Router::new()
         .route("/api/workspaces", get(crate::workspaces::inventory))
+        .route("/api/workspaces/{id}/prepare", post(crate::workspaces::prepare))
         .route(
             "/api/workspaces/{id}/discard",
             post(crate::workspaces::discard.layer(middleware::from_fn(hennery_kernel::auth::require_step_up))),
@@ -382,7 +383,20 @@ const NEVER_CONNECTED: &str = "the host has not connected since it was paired; o
 struct WorkspaceStart {
     #[serde(flatten)]
     session: StartSessionRequest,
-    workspace: Option<WorkspaceOptions>,
+    workspace: Option<WorkspaceChoice>,
+}
+/// A new worktree, or a kept one (`{"existing": "<workspace id>"}`) whose
+/// preparation failed: "Start without it".
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum WorkspaceChoice {
+    Existing(ExistingWorkspace),
+    New(WorkspaceOptions),
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExistingWorkspace {
+    existing: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -392,31 +406,67 @@ struct WorkspaceOptions {
     files: Vec<String>,
     command: Option<String>,
 }
+
+/// A worktree that could not be provided: a kept one whose preparation failed
+/// is a 409 `workspace_prep_failed` carrying it, so the start can go on there.
+pub(crate) fn workspace_refusal(err: anyhow::Error) -> Response {
+    match err.downcast::<crate::workspaces::PreparationFailed>() {
+        Ok(failed) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "code": "workspace_prep_failed",
+                "message": failed.0.error,
+                "workspace": failed.0,
+            })),
+        )
+            .into_response(),
+        Err(err) => error(StatusCode::CONFLICT, "workspace_failed", err.to_string()),
+    }
+}
+
+/// The directory a start happens in, once its worktree choice is honoured.
+async fn workspace_cwd(
+    state: &AppState,
+    auth: &Authenticated,
+    host_id: &str,
+    cwd: &str,
+    choice: WorkspaceChoice,
+) -> Result<String, Response> {
+    match choice {
+        WorkspaceChoice::Existing(kept) => crate::workspaces::adopt(state, host_id, cwd, &kept.existing)
+            .await
+            .map_err(|err| error(StatusCode::CONFLICT, "workspace_failed", err.to_string())),
+        WorkspaceChoice::New(workspace) => {
+            if workspace.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
+                return Err(hennery_kernel::auth::step_up_required());
+            }
+            crate::workspaces::provision(
+                state,
+                crate::workspaces::CreateRequest {
+                    id: None,
+                    host_id: host_id.to_owned(),
+                    cwd: cwd.to_owned(),
+                    base: workspace.base,
+                    files: workspace.files,
+                    command: workspace.command,
+                },
+                true,
+            )
+            .await
+            .map_err(workspace_refusal)
+        }
+    }
+}
+
 async fn start_session(
     State(state): State<AppState>,
     Extension(auth): Extension<Authenticated>,
     ApiJson(mut req): ApiJson<WorkspaceStart>,
 ) -> Response {
-    if let Some(workspace) = req.workspace {
-        if workspace.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
-            return hennery_kernel::auth::step_up_required();
-        }
-        match crate::workspaces::provision(
-            &state,
-            crate::workspaces::CreateRequest {
-                id: None,
-                host_id: req.session.host_id.clone(),
-                cwd: req.session.cwd.clone(),
-                base: workspace.base,
-                files: workspace.files,
-                command: workspace.command,
-            },
-            true,
-        )
-        .await
-        {
+    if let Some(choice) = req.workspace {
+        match workspace_cwd(&state, &auth, &req.session.host_id, &req.session.cwd, choice).await {
             Ok(cwd) => req.session.cwd = cwd,
-            Err(err) => return error(StatusCode::CONFLICT, "workspace_failed", err.to_string()),
+            Err(response) => return response,
         }
     }
     start_in_hat(state, req.session, None, None).await
@@ -430,7 +480,7 @@ async fn new_like_this(
     Extension(auth): Extension<Authenticated>,
     body: axum::body::Bytes,
 ) -> Response {
-    let options: Option<WorkspaceOptions> = if body.is_empty() {
+    let options: Option<WorkspaceChoice> = if body.is_empty() {
         None
     } else {
         match serde_json::from_slice(&body) {
@@ -450,26 +500,10 @@ async fn new_like_this(
             "the source session has no reported configuration to copy; start a session with reviewed settings instead",
         );
     }
-    let cwd = if let Some(options) = options {
-        if options.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
-            return hennery_kernel::auth::step_up_required();
-        }
-        match crate::workspaces::provision(
-            &state,
-            crate::workspaces::CreateRequest {
-                id: None,
-                host_id: source.host_id.clone(),
-                cwd: source.cwd.clone(),
-                base: options.base,
-                files: options.files,
-                command: options.command,
-            },
-            true,
-        )
-        .await
-        {
+    let cwd = if let Some(choice) = options {
+        match workspace_cwd(&state, &auth, &source.host_id, &source.cwd, choice).await {
             Ok(cwd) => cwd,
-            Err(err) => return error(StatusCode::CONFLICT, "workspace_failed", err.to_string()),
+            Err(response) => return response,
         }
     } else {
         source.cwd

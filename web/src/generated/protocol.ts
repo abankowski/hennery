@@ -952,6 +952,21 @@ export type ApiError = { code: string, message: string,
 session_id?: string | undefined, };
 
 /**
+ * A worktree whose preparation failed on a session start (409
+ * `workspace_prep_failed`, as the error's `workspace`): it is kept, with
+ * what the command said, until it is started in, prepared again or removed.
+ */
+export type WorkspacePreparationFailure = { workspace_id: string, root: string, branch: string,
+/**
+ * The session's directory inside the worktree.
+ */
+cwd: string, command?: string | undefined, error: string,
+/**
+ * The command's last output (stdout, then stderr), when it ran.
+ */
+output?: string | undefined, exit_code?: number | undefined, };
+
+/**
  * Result of a park or close: the session's lifecycle once the request took
  * effect (`parked` or `closed`).
  */

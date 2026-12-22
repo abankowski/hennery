@@ -193,6 +193,29 @@ pub struct ApiError {
     pub session_id: Option<String>,
 }
 
+/// A worktree whose preparation failed on a session start (409
+/// `workspace_prep_failed`, as the error's `workspace`): it is kept, with
+/// what the command said, until it is started in, prepared again or removed.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WorkspacePreparationFailure {
+    pub workspace_id: String,
+    pub root: String,
+    pub branch: String,
+    /// The session's directory inside the worktree.
+    pub cwd: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub command: Option<String>,
+    pub error: String,
+    /// The command's last output (stdout, then stderr), when it ran.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub output: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | undefined", optional)]
+    pub exit_code: Option<i64>,
+}
+
 /// Result of a park or close: the session's lifecycle once the request took
 /// effect (`parked` or `closed`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

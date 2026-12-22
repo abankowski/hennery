@@ -25,9 +25,11 @@ async fn git(source: &Path, args: &[&str]) -> Result<String> {
 }
 
 /// Resolve a displayed choice without changing the source checkout.
-async fn resolve_preview_base(source: &Path, base: &str) -> Result<String> {
+/// The commit a base stands for, and the branch name it means when it is one
+/// (`HEAD`: the current branch; `remote-default`: the remote's default branch).
+async fn resolve_preview_base(source: &Path, base: &str) -> Result<(String, Option<String>)> {
     if base != "remote-default" {
-        return git(
+        let commit = git(
             source,
             &[
                 "rev-parse",
@@ -36,7 +38,18 @@ async fn resolve_preview_base(source: &Path, base: &str) -> Result<String> {
                 &format!("{base}^{{commit}}"),
             ],
         )
-        .await;
+        .await?;
+        // `--abbrev-ref` takes no end-of-options marker: a base that looks
+        // like an option has no name.
+        let name = if base.starts_with('-') {
+            None
+        } else {
+            git(source, &["rev-parse", "--abbrev-ref", base])
+                .await
+                .ok()
+                .filter(|name| name != "HEAD" && !name.is_empty() && !name.bytes().all(|b| b.is_ascii_hexdigit()))
+        };
+        return Ok((commit, name));
     }
     let remotes = git(source, &["remote"]).await?;
     let names: Vec<_> = remotes.lines().collect();
@@ -64,7 +77,7 @@ async fn resolve_preview_base(source: &Path, base: &str) -> Result<String> {
         .context("Remote did not advertise a HEAD commit")?;
     // Fetch the advertised object, not a local remote-tracking ref that may be stale.
     git(source, &["fetch", "--no-tags", "--", remote, commit]).await?;
-    git(
+    let commit = git(
         source,
         &[
             "rev-parse",
@@ -73,7 +86,8 @@ async fn resolve_preview_base(source: &Path, base: &str) -> Result<String> {
             &format!("{commit}^{{commit}}"),
         ],
     )
-    .await
+    .await?;
+    Ok((commit, Some(branch.trim_start_matches("refs/heads/").to_owned())))
 }
 
 /// `destination` is selected by the host, never adopted if it already exists.
@@ -224,7 +238,10 @@ mod tests {
         .unwrap();
         let expected = git(&remote, &["rev-parse", "HEAD"]).await.unwrap();
         let before = git(&local, &["rev-parse", "HEAD"]).await.unwrap();
-        assert_eq!(resolve_preview_base(&local, "remote-default").await.unwrap(), expected);
+        assert_eq!(
+            resolve_preview_base(&local, "remote-default").await.unwrap(),
+            (expected, Some("trunk".to_owned()))
+        );
         assert_eq!(git(&local, &["rev-parse", "HEAD"]).await.unwrap(), before);
         assert!(resolve_preview_base(&local, "missing-branch").await.is_err());
     }
@@ -332,6 +349,78 @@ mod tests {
         narrow["source"] = serde_json::json!(narrow_root);
         assert!(operate(narrow, &[narrow_root]).await.is_err());
         assert!(!source.join(".git/hennery-workspaces/outside").exists());
+    }
+
+    #[tokio::test]
+    async fn failed_preparation_keeps_its_output_and_can_run_again() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("repo");
+        tokio::fs::create_dir(&source).await.unwrap();
+        git(&source, &["init", "-q", "-b", "main"]).await.unwrap();
+        tokio::fs::write(source.join("file"), "base").await.unwrap();
+        git(&source, &["add", "."]).await.unwrap();
+        git(
+            &source,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        )
+        .await
+        .unwrap();
+        let roots = vec![tokio::fs::canonicalize(temp.path()).await.unwrap()];
+        tokio::fs::write(source.join("file"), "changed").await.unwrap();
+        let preview = operate(
+            serde_json::json!({"kind":"preview","id":"p","source":source,"base":"HEAD"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(preview["branch"], "main");
+        assert_eq!(preview["base_ref"], "main");
+        assert_eq!(preview["dirty"], true);
+        let request = serde_json::json!({"kind":"create","id":"prep","source":source,"base":"HEAD","files":[],"command":"echo hello; echo bad >&2; exit 3"});
+        let failed = operate(request, &roots).await.unwrap();
+        assert_eq!(failed["prepared"], false);
+        assert_eq!(failed["exit_code"], 3);
+        assert_eq!(failed["output"], "hello\nbad\n");
+        assert!(failed["error"].as_str().unwrap().contains("exit code 3"));
+        let root = PathBuf::from(failed["root"].as_str().unwrap());
+        assert!(root.join("file").exists(), "the worktree is kept");
+        let again = operate(
+            serde_json::json!({"kind":"prepare","id":"prep","source":source,"files":[],"command":"printf done"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(again["prepared"], true);
+        assert!(again.get("error").is_none());
+        assert_eq!(again["output"], "done");
+        assert_eq!(again["exit_code"], 0);
+        assert_eq!(
+            operate(
+                serde_json::json!({"kind":"inspect","id":"prep","source":source}),
+                &roots
+            )
+            .await
+            .unwrap(),
+            again
+        );
+        assert!(
+            operate(
+                serde_json::json!({"kind":"prepare","id":"never","source":source,"files":[]}),
+                &roots
+            )
+            .await
+            .is_err()
+        );
     }
 
     #[tokio::test]
@@ -459,6 +548,14 @@ enum Operation {
         files: Vec<PathBuf>,
         command: Option<String>,
     },
+    /// Run the preparation again on a kept worktree whose preparation failed.
+    Prepare {
+        id: String,
+        source: PathBuf,
+        #[serde(default)]
+        files: Vec<PathBuf>,
+        command: Option<String>,
+    },
     Cleanup {
         id: String,
         repository: PathBuf,
@@ -488,6 +585,7 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
     let restricted = !operator_initiated && !owned_operation;
     let (id, source) = match &operation {
         Operation::Create { id, source, .. }
+        | Operation::Prepare { id, source, .. }
         | Operation::Inspect { id, source }
         | Operation::Preview { id, source, .. } => (id, source),
         Operation::Cleanup { id, repository, .. } => (id, repository),
@@ -503,9 +601,10 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
     );
     let common = PathBuf::from(git(&source, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?);
     if let Operation::Preview { ref base, .. } = operation {
-        let commit = resolve_preview_base(&source, base).await?;
+        let (commit, base_ref) = resolve_preview_base(&source, base).await?;
         let branch = git(&source, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-        return Ok(serde_json::json!({"base_commit":commit,"branch":branch}));
+        let dirty = !git(&source, &["status", "--porcelain"]).await?.is_empty();
+        return Ok(serde_json::json!({"base_commit":commit,"branch":branch,"base_ref":base_ref,"dirty":dirty}));
     }
     let common = tokio::fs::canonicalize(common).await?;
     let registry = common.join("hennery-workspaces");
@@ -595,61 +694,56 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
                 result["git_dir"] = serde_json::json!(git_dir);
                 result["ownership_nonce"] = nonce.into();
                 tokio::fs::write(&record, serde_json::to_vec(&result)?).await?;
-                let mut total = 0u64;
-                for file in files {
-                    ensure!(
-                        !file.as_os_str().is_empty()
-                            && file
-                                .components()
-                                .all(|part| matches!(part, std::path::Component::Normal(_))),
-                        "invalid preparation path"
-                    );
-                    let from = repository.clone();
-                    let to = destination.clone();
-                    let remaining = 16 * 1024 * 1024 - total;
-                    total += tokio::task::spawn_blocking(move || copy_preparation_file(&from, &to, &file, remaining))
-                        .await??;
-                }
-                if let Some(command) = command {
-                    ensure!(command.len() <= 8192, "preparation command is too long");
-                    let mut child = Command::new("sh");
-                    child
-                        .arg("-c")
-                        .arg(command)
-                        .current_dir(&destination)
-                        .stdin(std::process::Stdio::null())
-                        .stdout(std::process::Stdio::null())
-                        .stderr(std::process::Stdio::null())
-                        .kill_on_drop(true);
-                    for key in crate::adapter::HOST_SECRET_VARS
-                        .iter()
-                        .chain(crate::adapter::HOST_LOG_VARS)
-                        .chain(crate::adapter::NESTING_VARS)
-                    {
-                        child.env_remove(key);
-                    }
-                    child.process_group(0);
-                    let mut child = child.spawn()?;
-                    struct Group(i32);
-                    impl Drop for Group {
-                        fn drop(&mut self) {
-                            unsafe {
-                                libc::killpg(self.0, libc::SIGKILL);
-                            }
-                        }
-                    }
-                    let _group = Group(child.id().context("preparation process missing")? as i32);
-                    let status = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait())
-                        .await
-                        .context("preparation timed out")??;
-                    ensure!(status.success(), "workspace preparation command failed");
-                }
-                Ok(())
+                prepare(&repository, &destination, files, command, &mut result).await
             }
             .await;
             match preparation {
                 Ok(()) => result["prepared"] = true.into(),
                 Err(err) => result["error"] = err.to_string().into(),
+            }
+            let pending = record.with_extension("pending");
+            tokio::fs::write(&pending, serde_json::to_vec(&result)?).await?;
+            tokio::fs::rename(&pending, &record).await?;
+            Ok(result)
+        }
+        Operation::Prepare { id, files, command, .. } => {
+            ensure!(files.len() <= 64, "too many preparation files");
+            ensure!(
+                !tokio::fs::symlink_metadata(&record).await?.file_type().is_symlink(),
+                "invalid ownership record"
+            );
+            let mut result: serde_json::Value = serde_json::from_slice(&tokio::fs::read(&record).await?)?;
+            let destination = registry.join(&id);
+            ensure!(
+                result["root"].as_str() == destination.to_str() && result["git_dir"].is_string(),
+                "no kept worktree to prepare"
+            );
+            let metadata = tokio::fs::symlink_metadata(&destination).await?;
+            ensure!(
+                metadata.is_dir() && !metadata.file_type().is_symlink(),
+                "workspace root was replaced"
+            );
+            // Addressed like cleanup, by the common dir; the files come from
+            // the toplevel of the folder the worktree was made from.
+            let origin = PathBuf::from(
+                result["request"]["source"]
+                    .as_str()
+                    .context("invalid recorded request")?,
+            );
+            let repository = PathBuf::from(git(&origin, &["rev-parse", "--show-toplevel"]).await?);
+            result["request"]["files"] = serde_json::json!(files);
+            result["request"]["command"] = serde_json::json!(command);
+            if let Some(object) = result.as_object_mut() {
+                object.remove("error");
+                object.remove("output");
+                object.remove("exit_code");
+            }
+            match prepare(&repository, &destination, files, command, &mut result).await {
+                Ok(()) => result["prepared"] = true.into(),
+                Err(err) => {
+                    result["prepared"] = false.into();
+                    result["error"] = err.to_string().into()
+                }
             }
             let pending = record.with_extension("pending");
             tokio::fs::write(&pending, serde_json::to_vec(&result)?).await?;
@@ -725,6 +819,97 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
 
 /// Resolve each component exactly once through directory descriptors. Checking
 /// symlinks and reopening by pathname would allow a source/checkout swap race.
+/// Copy the preparation files into the worktree, then run the command in it.
+/// The command's last output and exit code are recorded on `result`, so a
+/// failure can be shown and the worktree kept for another try.
+async fn prepare(
+    repository: &Path,
+    destination: &Path,
+    files: Vec<PathBuf>,
+    command: Option<String>,
+    result: &mut serde_json::Value,
+) -> Result<()> {
+    let mut total = 0u64;
+
+    for file in files {
+        ensure!(
+            !file.as_os_str().is_empty()
+                && file
+                    .components()
+                    .all(|part| matches!(part, std::path::Component::Normal(_))),
+            "invalid preparation path"
+        );
+        let from = repository.to_owned();
+        let to = destination.to_owned();
+        let remaining = 16 * 1024 * 1024 - total;
+        total += tokio::task::spawn_blocking(move || copy_preparation_file(&from, &to, &file, remaining)).await??;
+    }
+    if let Some(command) = command {
+        ensure!(command.len() <= 8192, "preparation command is too long");
+        let mut child = Command::new("sh");
+        child
+            .arg("-c")
+            .arg(&command)
+            .current_dir(destination)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .kill_on_drop(true);
+        for key in crate::adapter::HOST_SECRET_VARS
+            .iter()
+            .chain(crate::adapter::HOST_LOG_VARS)
+            .chain(crate::adapter::NESTING_VARS)
+        {
+            child.env_remove(key);
+        }
+        child.process_group(0);
+        let child = child.spawn()?;
+        struct Group(i32);
+        impl Drop for Group {
+            fn drop(&mut self) {
+                unsafe {
+                    libc::killpg(self.0, libc::SIGKILL);
+                }
+            }
+        }
+        let _group = Group(child.id().context("preparation process missing")? as i32);
+        let output = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
+            .await
+            .context("preparation timed out")??;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        if !output.stderr.is_empty() {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&String::from_utf8_lossy(&output.stderr));
+        }
+        result["output"] = tail_of(&text, 8192).into();
+        result["exit_code"] = output.status.code().into();
+        ensure!(
+            output.status.success(),
+            "preparation command failed{}",
+            output
+                .status
+                .code()
+                .map(|code| format!(" with exit code {code}"))
+                .unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+/// The last `limit` bytes of `text`, cut at a character boundary.
+fn tail_of(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut start = text.len() - limit;
+    while !text.is_char_boundary(start) {
+        start += 1;
+    }
+    &text[start..]
+}
+
 fn copy_preparation_file(source: &Path, destination: &Path, path: &Path, limit: u64) -> Result<u64> {
     use std::io::{Read, Write};
     use std::os::{

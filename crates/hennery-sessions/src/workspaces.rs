@@ -6,6 +6,7 @@ const BLOCKED_CLEANUP_RETRY_SECS: i64 = 300;
 const CLEANUP_JOBS_SQL: &str = "SELECT id,host_id,repository,root FROM session_workspaces w WHERE owner_id = ?1
     AND state IN ('cleanup_pending','blocked','failed','cleanup_running')
     AND (state <> 'blocked' OR last_attempt <= unixepoch() - ?2)
+    AND (state <> 'failed' OR last_attempt <= unixepoch() - 86400)
     AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id=w.owner_id AND m.workspace_id=w.id)
     ORDER BY last_attempt,id LIMIT 16";
 
@@ -76,6 +77,38 @@ pub(crate) struct CreateRequest {
     #[serde(default)]
     pub files: Vec<String>,
     pub command: Option<String>,
+}
+
+/// A start that left a kept worktree: its preparation failed after the
+/// checkout. Callers tell it from other refusals by downcasting.
+#[derive(Debug)]
+pub(crate) struct PreparationFailed(pub hennery_proto::rest::WorkspacePreparationFailure);
+impl std::fmt::Display for PreparationFailed {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0.error)
+    }
+}
+impl std::error::Error for PreparationFailed {}
+
+fn preparation_failure(
+    id: &str,
+    root: &str,
+    branch: &str,
+    command: Option<String>,
+    result: &serde_json::Value,
+    message: &str,
+) -> anyhow::Error {
+    PreparationFailed(hennery_proto::rest::WorkspacePreparationFailure {
+        workspace_id: id.to_owned(),
+        root: root.to_owned(),
+        branch: branch.to_owned(),
+        cwd: result["cwd"].as_str().unwrap_or(root).to_owned(),
+        command,
+        error: message.to_owned(),
+        output: result["output"].as_str().map(str::to_owned),
+        exit_code: result["exit_code"].as_i64(),
+    })
+    .into()
 }
 
 /// Omit new metadata entirely for delegated requests and older hosts, whose
@@ -163,23 +196,176 @@ pub(crate) async fn provision(
         "DELETE FROM workspace_provisioning WHERE owner_id = ?1 AND id = ?2",
         params![state.store.owner_id(), id],
     )?;
-    if result.get("error").is_some() {
+    if let Some(message) = result["error"].as_str() {
         state.store.conn().execute(
-            "UPDATE session_workspaces SET state='failed' WHERE owner_id = ?1 AND id = ?2",
+            "UPDATE session_workspaces SET state='failed',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
             params![state.store.owner_id(), id],
         )?;
+        // A checked-out worktree is kept for another try; a failed checkout left nothing to keep.
+        if result["git_dir"].is_string() {
+            return Err(preparation_failure(
+                &id,
+                root,
+                field("branch")?,
+                request.command.clone(),
+                &result,
+                message,
+            ));
+        }
+        anyhow::bail!("{message}");
     }
-    ensure!(
-        result.get("error").is_none(),
-        "{}",
-        result["error"].as_str().unwrap_or("workspace preparation failed")
-    );
     // Generated paths do not grant access to a different hat.
     ensure!(
         state.hosts.session_hat(&request.host_id, root)? == hat,
         "workspace hat mismatch"
     );
     Ok(result["cwd"].as_str().unwrap_or(root).to_owned())
+}
+
+/// Start in a kept worktree (its preparation failed or is skipped): the
+/// session's directory is the source directory's place inside it.
+pub(crate) async fn adopt(
+    state: &crate::AppState,
+    host_id: &str,
+    cwd: &str,
+    workspace_id: &str,
+) -> anyhow::Result<String> {
+    use hennery_proto::frames::{CollectorFrame, HostFrame};
+    use rusqlite::OptionalExtension;
+    let row: Option<(String, String, String, i64)> = state
+        .store
+        .conn()
+        .query_row(
+            "SELECT w.root,w.repository,w.state,
+             (SELECT count(*) FROM session_workspace_members m WHERE m.owner_id=w.owner_id AND m.workspace_id=w.id)
+             FROM session_workspaces w WHERE w.owner_id = ?1 AND w.id = ?2 AND w.host_id = ?3",
+            params![state.store.owner_id(), workspace_id, host_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .optional()?;
+    let (root, repository, workspace_state, users) = row.ok_or_else(|| anyhow::anyhow!("no such worktree"))?;
+    ensure!(
+        matches!(workspace_state.as_str(), "failed" | "ready"),
+        "the worktree is not available any more"
+    );
+    ensure!(users == 0, "the worktree is in use");
+    let source = crate::resolve::resolve_on_host(state, host_id, cwd)
+        .await
+        .map_err(|e| anyhow::anyhow!("source resolution failed: {e:?}"))?;
+    let hat = state.hosts.session_hat(host_id, &source.canonical)?;
+    ensure!(
+        matches!(hat, Some(hennery_kernel::hats::SessionHat::Decided(_))),
+        "ambiguous source hat"
+    );
+    ensure!(
+        state.hosts.session_hat(host_id, &root)? == hat,
+        "workspace hat mismatch"
+    );
+    let request = uuid::Uuid::now_v7().to_string();
+    let answer = state
+        .hub
+        .probe(
+            host_id,
+            &request,
+            CollectorFrame::Workspace {
+                request_id: request.clone(),
+                operation: operator_workspace_operation(
+                    serde_json::json!({"kind":"inspect","id":workspace_id,"source":repository}),
+                    state
+                        .hub
+                        .has_capability(host_id, hennery_proto::frames::Capability::OperatorWorkspaces),
+                ),
+            },
+            std::time::Duration::from_secs(15),
+        )
+        .await
+        .map_err(|e| anyhow::anyhow!("workspace delivery: {e:?}"))?;
+    let HostFrame::WorkspaceResult { result, .. } = answer else {
+        anyhow::bail!("invalid workspace response")
+    };
+    ensure!(
+        result["root"].as_str() == Some(root.as_str())
+            && result["request"]["source"].as_str() == Some(source.canonical.as_str()),
+        "the worktree was made from another folder"
+    );
+    let cwd = result["cwd"].as_str().unwrap_or(&root).to_owned();
+    state.store.conn().execute(
+        "UPDATE session_workspaces SET state='ready',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
+        params![state.store.owner_id(), workspace_id],
+    )?;
+    Ok(cwd)
+}
+
+/// `POST /api/workspaces/{id}/prepare`: run the preparation again on a kept
+/// worktree. Success makes it ready to start in; failure keeps it, with the
+/// command's output in the 409.
+pub(crate) async fn prepare(
+    axum::extract::State(state): axum::extract::State<crate::AppState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    axum::Extension(auth): axum::Extension<hennery_kernel::operator::Authenticated>,
+    ApiJson(profile): ApiJson<PreparationProfile>,
+) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    use hennery_proto::frames::{CollectorFrame, HostFrame};
+    if profile.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
+        return hennery_kernel::auth::step_up_required();
+    }
+    let result: Result<serde_json::Value> = async {
+        ensure!(
+            profile.files.len() <= 64 && profile.command.as_ref().is_none_or(|s| s.len() <= 8192),
+            "profile too large"
+        );
+        let (host, repository, root, branch, workspace_state): (String, String, String, String, String) =
+            state.store.conn().query_row(
+                "SELECT host_id,repository,root,branch,state FROM session_workspaces WHERE owner_id = ?1 AND id = ?2",
+                params![state.store.owner_id(), id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            )?;
+        ensure!(
+            matches!(workspace_state.as_str(), "failed" | "ready"),
+            "the worktree is not available any more"
+        );
+        ensure!(state.hub.is_ready(&host), "host offline");
+        let request = uuid::Uuid::now_v7().to_string();
+        let answer = state
+            .hub
+            .probe(
+                &host,
+                &request,
+                CollectorFrame::Workspace {
+                    request_id: request.clone(),
+                    operation: operator_workspace_operation(
+                        serde_json::json!({"kind":"prepare","id":id,"source":repository,"files":profile.files,"command":profile.command}),
+                        state
+                            .hub
+                            .has_capability(&host, hennery_proto::frames::Capability::OperatorWorkspaces),
+                    ),
+                },
+                std::time::Duration::from_secs(120),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("workspace delivery: {e:?}"))?;
+        let HostFrame::WorkspaceResult { result, .. } = answer else {
+            anyhow::bail!("invalid workspace response")
+        };
+        if let Some(message) = result["error"].as_str() {
+            state.store.conn().execute(
+                "UPDATE session_workspaces SET state='failed',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
+                params![state.store.owner_id(), id],
+            )?;
+            return Err(preparation_failure(&id, &root, &branch, profile.command, &result, message));
+        }
+        state.store.conn().execute(
+            "UPDATE session_workspaces SET state='ready',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
+            params![state.store.owner_id(), id],
+        )?;
+        Ok(serde_json::json!({"prepared":true,"cwd":result["cwd"]}))
+    }
+    .await;
+    match result {
+        Ok(value) => axum::Json(value).into_response(),
+        Err(err) => crate::api::workspace_refusal(err),
+    }
 }
 
 impl Store {

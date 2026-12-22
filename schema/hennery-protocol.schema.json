@@ -9057,6 +9057,55 @@
         "state"
       ],
       "type": "object"
+    },
+    "WorkspacePreparationFailure": {
+      "description": "A worktree whose preparation failed on a session start (409\n`workspace_prep_failed`, as the error's `workspace`): it is kept, with\nwhat the command said, until it is started in, prepared again or removed.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The session's directory inside the worktree.",
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "exit_code": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "The command's last output (stdout, then stderr), when it ran.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "root",
+        "branch",
+        "cwd",
+        "error"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
