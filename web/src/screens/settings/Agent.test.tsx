@@ -71,8 +71,11 @@ describe('the agent page', () => {
     // Another model than the host's: the agent decides the probed axes again after the switch.
     expect(within(within(result).getByRole('rowheader', { name: 'laptop' }).closest('tr') as HTMLElement).getAllByRole('cell').map(c => c.textContent)).toEqual(['sonnet', 'bypass', '—', 'Off', '—', 'v1', 'Agent default'])
   })
-  it('keeps the edits on a revision conflict until a deliberate reload', async () => {
-    const server = open('/settings/agents/claude?hat=hat-a', { 'PUT /api/hats/hat-a/session-defaults?agent=claude': json(409, { code: 'defaults_changed', message: 'Reload required' }) })
+  it('keeps the edits on a revision conflict; a reload shows the values saved elsewhere and saves with their revision', async () => {
+    const server = open('/settings/agents/claude?hat=hat-a', {
+      'GET /api/hats/hat-a/session-defaults?agent=claude': [json(200, record()), json(200, record({ revision: 9, config: { model: 'haiku', axes: { fast: true } } }))],
+      'PUT /api/hats/hat-a/session-defaults?agent=claude': [json(409, { code: 'defaults_changed', message: 'Reload required' }), json(200, record({ revision: 10, config: { model: 'opus', axes: { fast: true } } }))],
+    })
     await waitFor(() => expect(row('Model')).toHaveValue('sonnet'))
     await userEvent.selectOptions(row('Model'), 'opus')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
@@ -82,6 +85,12 @@ describe('the agent page', () => {
     const reads = server.sent.filter(s => s.path === '/api/hats/hat-a/session-defaults?agent=claude' && s.method === 'GET').length
     await userEvent.click(screen.getByRole('button', { name: 'Reload and review' }))
     await waitFor(() => expect(server.sent.filter(s => s.path === '/api/hats/hat-a/session-defaults?agent=claude' && s.method === 'GET').length).toBeGreaterThan(reads))
+    // The edit stays; the setting not touched here shows what was saved elsewhere.
+    await waitFor(() => expect(row('Fast mode')).toHaveValue('true'))
+    expect(row('Model')).toHaveValue('opus')
+    expect(screen.queryByRole('alert')).toBeNull()
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(server.sent.filter(s => s.method === 'PUT').at(-1)?.body).toEqual({ revision: 9, config: { model: 'opus', axes: { fast: true } } }))
   })
   it('clears the own values of a hat whose host is offline, and saves the empty record with its revision', async () => {
     const server = open('/settings/agents/claude?hat=hat-a', {

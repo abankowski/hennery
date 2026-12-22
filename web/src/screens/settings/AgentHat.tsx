@@ -20,7 +20,7 @@ const names = (hosts: { name: string }[]) => hosts.map(h => visible(h.name)).joi
 
 export default function AgentHat({ agent, hat, readings, record, onSaved, onHatSaved, onReload }: {
   agent: string; hat: HatItem; readings: HostReading[]; record: HatSessionDefaults
-  onSaved: (record: HatSessionDefaults) => void; onHatSaved: (hat: HatItem) => void; onReload: () => void
+  onSaved: (record: HatSessionDefaults) => void; onHatSaved: (hat: HatItem) => void; onReload: () => Promise<HatSessionDefaults>
 }) {
   const client = useClient(), name = agentLabel(agent), hatName = visible(hat.name)
   // The record edited is the one mounted with: a later one is not rebased under the edits.
@@ -52,6 +52,26 @@ export default function AgentHat({ agent, hat, readings, record, onSaved, onHatS
       else setError(err instanceof StepUpCancelled ? 'Change cancelled. The saved values are unchanged.' : `Could not save. ${messageOf(err)}`)
     } finally { setBusy(false) }
   }
+  // After a conflict: the record as it is now becomes the base, so the next
+  // save carries its revision. What was changed here stays changed; what
+  // was not shows the saved value.
+  const reload = async () => {
+    setBusy(true); setError(null)
+    try {
+      const fresh = await onReload()
+      const was = flatConfig(base.config), now = flatConfig(fresh.config)
+      setEdits(old => {
+        const next = { ...now }
+        for (const key of new Set([...Object.keys(old), ...Object.keys(was)])) {
+          if (JSON.stringify(old[key]) === JSON.stringify(was[key])) continue
+          if (key in old) next[key] = old[key]; else delete next[key]
+        }
+        return next
+      })
+      setBase(fresh); setConflict(false)
+      setNotice('Read again. Your changes are kept over the values saved elsewhere.')
+    } catch (err) { setError(`Could not read the saved values. ${messageOf(err)}`) } finally { setBusy(false) }
+  }
   const nothingOwn = Object.keys(edits).length === 0 && mcpValue === ''
   return <>
     <Group title={`${name} in ${hatName}`} hint="Leave a value as it is to keep following the host." label={`${name} in ${hatName}`}
@@ -69,7 +89,7 @@ export default function AgentHat({ agent, hat, readings, record, onSaved, onHatS
         </select>
       </Row>
       {mcpValue !== '' && mcpValue !== 'legacy' && !supported.includes(mcpValue) && <div className="ag-note"><Callout kind="warn" role="status">No paired host reports support for this. Starting is refused on a host without it.</Callout></div>}
-      {conflict && <div className="ui-row"><p className="sp-outcome form-error" role="alert">These values changed elsewhere. Your edits are kept. <Button small variant="ghost" onClick={onReload}>Reload and review</Button></p></div>}
+      {conflict && <div className="ui-row"><p className="sp-outcome form-error" role="alert">These values changed elsewhere. Your edits are kept. <Button small variant="ghost" disabled={busy} onClick={() => void reload()}>Reload and review</Button></p></div>}
       {(error || notice) && <div className="ui-row"><Outcome error={error} notice={notice} /></div>}
     </Group>
     <SessionGets agent={agent} readings={readings} config={config} mcp={mcpValue === '' ? mcpOf({ ...hat, mcp_source_overrides: { ...hat.mcp_source_overrides, [agent]: { policy: null, revision: 0 } } }, agent).policy : mcpValue} />

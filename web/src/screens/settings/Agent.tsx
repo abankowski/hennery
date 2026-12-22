@@ -44,7 +44,6 @@ export default function AgentPage({ agent }: { agent: string }) {
     await Promise.all((hats.data ?? []).map(async hat => { out[hat.id] = await recordOf(client, hat, agent) }))
     return out
   }, [client, agent, hats.data])
-  const [refresh, setRefresh] = useState(0)
   // Each live host, read in its home folder; an offline host stays unread.
   const [readings, setReadings] = useState<Record<string, HostReading>>({})
   const [reading, setReading] = useState(false)
@@ -106,7 +105,7 @@ export default function AgentPage({ agent }: { agent: string }) {
       <Callout kind="info">Values for all hats cannot be set in Hennery yet. Every hat follows the host it runs on, unless you set a value for that hat.</Callout>
       <HostsTable agent={agent} readings={list} pending={pending} />
     </>}
-    {tab === 'hat' && hat && (hatRecord ? <AgentHat key={`${hat.id}:${agent}:${refresh}`} agent={agent} hat={hat} readings={list} record={hatRecord} onSaved={onSaved} onHatSaved={onHatSaved} onReload={() => { records.reload(); setRefresh(n => n + 1) }} /> : !error && <p role="status">Loading…</p>)}
+    {tab === 'hat' && hat && (hatRecord ? <AgentHat key={`${hat.id}:${agent}`} agent={agent} hat={hat} readings={list} record={hatRecord} onSaved={onSaved} onHatSaved={onHatSaved} onReload={async () => { const fresh = await recordOf(client, hat, agent); onSaved(fresh); return fresh }} /> : !error && <p role="status">Loading…</p>)}
     {tab === 'compare' && (loading ? !error && <p role="status">Loading…</p> : <CompareTable agent={agent} hats={hatList ?? []} records={records.data ?? {}} readings={list} />)}
   </SettingsPage>
 }
