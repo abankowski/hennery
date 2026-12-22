@@ -105,25 +105,27 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     // A new hat starts Claude on "Only MCP configured in Hennery"; the
     // dialog itself offers no source choice (the hat's page does).
     await page.goto(`/settings/hats/${hatId}`)
-    if (width === 390) await page.goto('/more')
-    await page.getByRole('button', { name: 'New hat', exact: true }).first().click()
-    const dialog = page.getByRole('dialog', { name: 'New hat', exact: true })
-    await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Restricted')
-    const creation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/hats')
-    await dialog.getByRole('button', { name: 'Create hat', exact: true }).click()
-    expect((await creation).status()).toBe(201)
+    if (width === 390) {
+      // An equal-revision destination: made on "legacy" by the API (the
+      // dialog offers no choice), then moved once, as the first hat was twice.
+      expect((await page.request.post('/api/hats', { headers, data: { name: 'Restricted', colour: '#295eca', mcp_source_overrides: { claude: 'legacy' } } })).status()).toBe(201)
+    } else {
+      await page.getByRole('button', { name: 'New hat', exact: true }).first().click()
+      const dialog = page.getByRole('dialog', { name: 'New hat', exact: true })
+      await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Restricted')
+      const creation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/hats')
+      await dialog.getByRole('button', { name: 'Create hat', exact: true }).click()
+      expect((await creation).status()).toBe(201)
+    }
     const hats = await (await page.request.get('/api/hats')).json()
     let restricted = hats.find((hat: { name: string }) => hat.name === 'Restricted')
     expect(restricted.mcp_source_policy).toBe('legacy')
-    expect(restricted.mcp_source_overrides.claude.policy).toBe('managed_only')
+    expect(restricted.mcp_source_overrides.claude.policy).toBe(width === 390 ? 'legacy' : 'managed_only')
     expect(restricted.mcp_source_overrides.codex).toBeUndefined()
     if (width === 390) {
-      // Build an equal-revision destination through public API transitions.
-      for (const policy of ['legacy', 'managed_only']) {
-        const changed = await page.request.patch(`/api/hats/${restricted.id}`, { headers, data: { mcp_source_overrides: { claude: policy } } })
-        expect(changed.status()).toBe(200)
-        restricted = await changed.json()
-      }
+      const changed = await page.request.patch(`/api/hats/${restricted.id}`, { headers, data: { mcp_source_overrides: { claude: 'managed_only' } } })
+      expect(changed.status()).toBe(200)
+      restricted = await changed.json()
     }
     const other = join(project, 'restricted'); mkdirSync(other)
     expect((await page.request.put(`/api/hosts/${hostId}/path-rules`, { headers, data: { rules: [{ prefix: other, hat_id: restricted.id }] } })).status()).toBe(200)

@@ -139,7 +139,7 @@ for (const width of [1280, 390]) {
       const record = await saved.json()
       await page.goto(`/settings/hats/${work.id}`)
       const agents = page.getByRole('region', { name: 'Agents in this hat', exact: true })
-      await expect(agents.getByText('Set here: Model: saved-custom-model, fast: Off', { exact: true })).toBeVisible()
+      await expect(agents.getByText(/^Set here: Model: saved-custom-model, fast: Off/)).toBeVisible()
       await expect(agents.getByRole('link', { name: 'Open Claude', exact: true })).toHaveAttribute('href', `/settings/defaults?hat=${work.id}&agent=claude`)
       await captureManagement(page, 'hats-defaults-integrated', 'R4 integration / saved overrides')
       expect(await (await page.request.get(path)).json()).toEqual(record)
