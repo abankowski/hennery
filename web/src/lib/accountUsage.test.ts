@@ -29,16 +29,16 @@ describe('usage per account', () => {
     expect(['5 hours', 'Week', 'Month', '3 days', null].map(limitWord)).toEqual(['5-hour limit', 'weekly limit', 'monthly limit', '3-day limit', null])
   })
   it('names the meters the way the page shows them and picks the fullest as the headline', () => {
-    const rows = meters(account())
+    const rows = meters(account(), NOW)
     expect(rows.map(m => [m.name, m.short, m.percent, m.level])).toEqual([['5 hours', '5h', 62, 2], ['Week, all models', 'Week', 31, 1], ['Week, Opus', 'Week Opus', 40, 1]])
-    expect(headline(account())?.name).toBe('5 hours')
+    expect(headline(account(), NOW)?.name).toBe('5 hours')
     const codex = account({ id: 'codex:me@example.com', agent: 'codex', account: { label: 'ChatGPT Plus' }, pools: [{ pool_id: 'codex', meters: [{ meter_id: 'primary', used_percent: 18, window: 'PT5H' }, { meter_id: 'secondary', used_percent: 44, window: 'P7D' }] }] })
-    expect(meters(codex).map(m => m.name)).toEqual(['5 hours', 'Week'])
-    expect(headline(codex)?.percent).toBe(44)
+    expect(meters(codex, NOW).map(m => m.name)).toEqual(['5 hours', 'Week'])
+    expect(headline(codex, NOW)?.percent).toBe(44)
   })
   it('puts an exceeded meter first, counting one without a percentage as full', () => {
     const over = account({ pools: [{ pool_id: 'plan', meters: [{ meter_id: 'five_hour', used_percent: 30, window: 'PT5H' }, { meter_id: 'seven_day', window: 'P7D', status: 'exceeded', resets_at: at(20) }] }] })
-    const head = headline(over)
+    const head = headline(over, NOW)
     expect(head?.exceeded).toBe(true); expect(head?.percent).toBe(100); expect(head?.name).toBe('Week')
   })
   it('treats a meter past its reset as no reading: never the headline, never exhausted, named as renewed', () => {
