@@ -49,7 +49,9 @@ export function useNewLikeThis(id: string, sourceIsCurrent?: () => boolean) {
     const open = (href: string) => navigate(`${href}${href.includes('?') ? '&' : '?'}focus=prompt`)
     try {
       const created = await client.request<NewLikeThisResponse>('POST', `/api/sessions/${encodeURIComponent(id)}/new-like-this`, workspace ?? undefined)
-      if (!current()) return
+      // The session exists now: a dialog closed meanwhile neither confirms
+      // nor sends, but the message waits in it.
+      if (!current()) { keep(created.session_id); return }
       let actual: import('../generated/protocol').SessionCatalog | null = null
       const confirmed = await confirmStart(client, created.session_id, created.hat_id, created.config, 30_000, true, catalog => { actual = catalog })
       if (confirmed !== 'confirmed') {

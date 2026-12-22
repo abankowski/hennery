@@ -140,6 +140,25 @@ describe('New like this', () => {
     await new Promise(resolve => setTimeout(resolve, 50))
     expect(location.pathname).toBe('/sessions')
   })
+  it('keeps the first message as the draft when the dialog was closed while the start was pending', async () => {
+    let finish!: (response: Response) => void
+    const s = server(() => new Promise(resolve => { finish = resolve }))
+    render(<SessionRow session={source} now={0} selected={false} />, { wrapper: s.wrapper })
+    fireEvent.click(screen.getByRole('button', { name: 'Session actions' }))
+    fireEvent.click(screen.getByRole('button', { name: 'New like this' }))
+    fireEvent.click(await screen.findByRole('radio', { name: 'In the same folder' }))
+    fireEvent.change(screen.getByLabelText('First message, optional'), { target: { value: 'Carry on from here' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Start session' }))
+    await waitFor(() => expect(finish).toBeDefined())
+    fireEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+    await act(async () => { finish(json({ session_id: 'new/a', hat_id: 'hat', config }, 202)) })
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect(location.pathname).toBe('/sessions')
+    expect(loadDraft('new/a')).toBe('Carry on from here')
+    // The session was made; nothing was sent to it.
+    expect(s.calls.filter(c => c.method === 'POST')).toHaveLength(1)
+  })
   // The first message goes out after the start is confirmed. A dialog closed
   // meanwhile (or a view left) may not navigate once it lands; the message
   // stays the new session's draft whenever it was not delivered.
