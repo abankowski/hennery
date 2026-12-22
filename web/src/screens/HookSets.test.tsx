@@ -45,11 +45,11 @@ async function stepUp() {
 const sent = (server: ReturnType<typeof stubServer>, method: string, path: string) =>
   server.sent.filter((s) => s.method === method && s.path === path)
 
-const openTab = async () => userEvent.click(await screen.findByRole('tab', { name: 'Hook sets' }))
+const openTab = async () => userEvent.click(await screen.findByRole('tab', { name: 'Hooks' }))
 
 async function select() {
   await openTab()
-  await userEvent.click(await screen.findByRole('button', { name: 'guard' }))
+  await userEvent.click(await screen.findByRole('button', { name: 'Open guard' }))
   return screen.findByRole('region', { name: 'Hook set details' })
 }
 
@@ -67,18 +67,20 @@ async function fillNew() {
   return form
 }
 
-it('shows the Hook sets tab only with the feature', async () => {
+it('shows the Hooks tab only with the feature', async () => {
   const without = open({}, { ...FULL, features: ['skills'] })
-  await screen.findByRole('heading', { name: 'Skills' })
-  expect(screen.queryByRole('tab', { name: 'Hook sets' })).toBeNull()
+  await screen.findByRole('heading', { name: 'Skills and hooks' })
+  expect(screen.queryByRole('tab', { name: 'Hooks' })).toBeNull()
   expect(sent(without, 'GET', '/api/hook-sets')).toHaveLength(0)
 })
 
-it('loads the hook sets when the tab opens', async () => {
+it('lists the hook sets under their tab, with their events and hosts', async () => {
   const server = open({})
   await openTab()
-  expect(await screen.findByRole('listitem', { name: 'guard' })).toHaveTextContent('Hosts: 0')
+  const row = await screen.findByRole('listitem', { name: 'guard' })
+  expect(row).toHaveTextContent('On no host yet')
   expect(sent(server, 'GET', '/api/hook-sets')).toHaveLength(1)
+  expect(screen.getByRole('button', { name: 'New hook set' })).toBeInTheDocument()
 })
 
 it('creates a hook set behind step-up and shows Codex support marks', async () => {
@@ -141,12 +143,12 @@ it('ticks hosts and saves the set', async () => {
     'PUT /api/hook-sets/h1/hosts': [STEP_UP, json(200, { hook_set_id: 'h1', hosts: [{ host_id: 'host-a', status: 'assigned' }] })],
   })
   const detail = await select()
-  await userEvent.click(await within(detail).findByRole('checkbox', { name: /alpha/ }))
+  await userEvent.click(await within(detail).findByRole('switch', { name: 'alpha' }))
   await stepUp()
-  await waitFor(() => expect(within(detail).getByRole('checkbox', { name: /alpha/ })).toBeChecked())
+  await waitFor(() => expect(within(detail).getByRole('switch', { name: 'alpha' })).toBeChecked())
   const puts = sent(server, 'PUT', '/api/hook-sets/h1/hosts')
   expect(puts.at(-1)?.body).toEqual({ host_ids: ['host-a'] })
-  expect(detail).toHaveTextContent('assigned')
+  expect(detail).toHaveTextContent('Assigned')
 })
 
 it('a_host_without_the_capability_is_marked', async () => {
@@ -155,6 +157,6 @@ it('a_host_without_the_capability_is_marked', async () => {
     { host_id: 'host-b', status: 'offline' },
   ] }) })
   const detail = await select()
-  expect(await within(detail).findByRole('checkbox', { name: /alpha.*host too old/ })).toBeInTheDocument()
-  expect(within(detail).getByRole('checkbox', { name: /beta.*host offline/ })).toBeInTheDocument()
+  expect((await within(detail).findByRole('switch', { name: 'alpha' })).closest('.ui-row')).toHaveTextContent('Too old')
+  expect(within(detail).getByRole('switch', { name: 'beta' }).closest('.ui-row')).toHaveTextContent('Offline. It gets the hooks when it connects.')
 })
