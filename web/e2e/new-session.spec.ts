@@ -12,10 +12,10 @@ const options = [select('model', 'opus', ['opus', 'sonnet']), select('mode', 'de
 const artifact = join(process.cwd(), '../.superpowers/sdd/ui-r4/screenshots')
 async function setup(page: Page, collector: Collector) {
   await page.goto(collector.setupLink)
-  await page.getByLabel(/^Password at least/).fill(PASSWORD)
+  await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
   await page.getByLabel('Password again', { exact: true }).fill(PASSWORD)
   await page.getByRole('button', { name: 'Set up', exact: true }).click()
-  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip for now', exact: true }).click()
   await expect(page).toHaveURL(`${collector.origin}/sessions`)
 }
 

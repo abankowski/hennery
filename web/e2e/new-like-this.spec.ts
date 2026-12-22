@@ -10,10 +10,10 @@ const options = [select('model', 'opus', ['opus', 'sonnet']), select('mode', 'de
 
 async function setup(page: Page, collector: Collector) {
   await page.goto(collector.setupLink)
-  await page.getByLabel(/^Password at least/).fill('correct horse battery staple')
+  await page.getByLabel('Password', { exact: true }).fill('correct horse battery staple')
   await page.getByLabel('Password again', { exact: true }).fill('correct horse battery staple')
   await page.getByRole('button', { name: 'Set up', exact: true }).click()
-  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip for now', exact: true }).click()
   await expect(page).toHaveURL(`${collector.origin}/sessions`)
 }
 async function pair(request: APIRequestContext, collector: Collector, host: TestHost) {

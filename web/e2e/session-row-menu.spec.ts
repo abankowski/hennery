@@ -6,10 +6,10 @@ import { defaultHostDir, fakeAgent, testHost, type TestHost } from './host'
 
 async function setup(page: Page, collector: Collector, host: TestHost) {
   await page.goto(collector.setupLink)
-  await page.getByLabel(/^Password at least/).fill('correct horse battery staple')
+  await page.getByLabel('Password', { exact: true }).fill('correct horse battery staple')
   await page.getByLabel('Password again', { exact: true }).fill('correct horse battery staple')
   await page.getByRole('button', { name: 'Set up', exact: true }).click()
-  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip for now', exact: true }).click()
   const request = page.context().request, headers = { origin: collector.origin }
   const code = await (await request.post('/api/hosts/pairing-codes', { headers })).json()
   expect(await host.join(`hennery host join ${collector.origin} ${code.code}`, ['--name', 'Menu host', '--no-runtime'])).toBe(0)

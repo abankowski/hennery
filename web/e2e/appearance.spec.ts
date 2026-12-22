@@ -67,7 +67,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     }, { theme, palette: deriveAccent('#ffff00') })
     try {
       await page.goto(collector.origin + '/login')
-      await expect(page.getByRole('heading', { name: 'Sign in', exact: true })).toBeVisible()
+      await expect(page.getByRole('heading', { name: 'Sign in to Hennery', exact: true })).toBeVisible()
       await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
       await readyFonts(page)
       const faces = await page.evaluate(() => [...document.fonts].filter(f => f.status === 'loaded').map(f => ({ family: f.family, style: f.style, weight: f.weight, display: f.display })))

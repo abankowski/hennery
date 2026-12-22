@@ -106,11 +106,11 @@ for (const width of [1280, 390]) {
     test('the setup link sets hennery up, and the password signs in', async () => {
       await page.goto(collector.setupLink)
       await expect(page).toHaveURL(`${collector.origin}/setup`)
-      await page.getByLabel(/^Password at least/).fill(PASSWORD)
+      await page.getByLabel('Password', { exact: true }).fill(PASSWORD)
       await page.getByLabel('Password again', { exact: true }).fill(PASSWORD)
       await page.getByRole('button', { name: 'Set up', exact: true }).click()
-      await expect(page.getByRole('heading', { name: 'hennery is set up', exact: true })).toBeVisible()
-      await page.getByRole('button', { name: 'Skip', exact: true }).click()
+      await expect(page.getByRole('heading', { name: 'Hennery is ready', exact: true })).toBeVisible()
+      await page.getByRole('button', { name: 'Skip for now', exact: true }).click()
       await expect(page).toHaveURL(`${collector.origin}/sessions`)
       // Signed out: the Settings page's button on a desktop; a phone drops
       // the browser's session instead.
