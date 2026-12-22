@@ -351,6 +351,134 @@ mod tests {
         assert!(!source.join(".git/hennery-workspaces/outside").exists());
     }
 
+    /// A repository at `path` with one commit of `file` and an untracked
+    /// `.env`.
+    async fn repository_with_env(path: &Path) {
+        tokio::fs::create_dir(path).await.unwrap();
+        git(path, &["init", "-q", "-b", "main"]).await.unwrap();
+        tokio::fs::write(path.join("file"), "base").await.unwrap();
+        git(path, &["add", "."]).await.unwrap();
+        git(
+            path,
+            &[
+                "-c",
+                "user.name=Test",
+                "-c",
+                "user.email=test@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "-qm",
+                "base",
+            ],
+        )
+        .await
+        .unwrap();
+        tokio::fs::write(path.join(".env"), "SECRET=1").await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_run_again_keeps_files_it_copied_before_and_does_not_overwrite_a_changed_one() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("repo");
+        repository_with_env(&source).await;
+        let roots = vec![tokio::fs::canonicalize(temp.path()).await.unwrap()];
+        let failed = operate(
+            serde_json::json!({"kind":"create","id":"env","source":source,"base":"HEAD","files":[".env"],"command":"exit 3"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(failed["prepared"], false);
+        let root = PathBuf::from(failed["root"].as_str().unwrap());
+        assert_eq!(tokio::fs::read_to_string(root.join(".env")).await.unwrap(), "SECRET=1");
+        // The file copied the first time is there unchanged: the run goes on.
+        let again = operate(
+            serde_json::json!({"kind":"prepare","id":"env","source":source,"files":[".env"],"command":"printf done"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            (again["prepared"].clone(), again["output"].clone()),
+            (true.into(), "done".into())
+        );
+        assert_eq!(tokio::fs::read_to_string(root.join(".env")).await.unwrap(), "SECRET=1");
+        // Someone changed it in the worktree: it is kept, and the run says so.
+        tokio::fs::write(root.join(".env"), "SECRET=2").await.unwrap();
+        let kept = operate(
+            serde_json::json!({"kind":"prepare","id":"env","source":source,"files":[".env"],"command":"printf done"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(kept["prepared"], false);
+        assert!(kept["error"].as_str().unwrap().contains(".env"), "{kept}");
+        assert_eq!(tokio::fs::read_to_string(root.join(".env")).await.unwrap(), "SECRET=2");
+        // A checked-in file differs from the folder's copy: it is kept too.
+        tokio::fs::write(source.join("file"), "edited").await.unwrap();
+        let checked_in = operate(
+            serde_json::json!({"kind":"prepare","id":"env","source":source,"files":["file"]}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(checked_in["prepared"], false);
+        assert_eq!(tokio::fs::read_to_string(root.join("file")).await.unwrap(), "base");
+    }
+
+    #[tokio::test]
+    async fn a_run_again_checks_the_worktree_is_the_one_it_owns() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("repo");
+        repository_with_env(&source).await;
+        let roots = vec![tokio::fs::canonicalize(temp.path()).await.unwrap()];
+        let failed = operate(
+            serde_json::json!({"kind":"create","id":"owned","source":source,"base":"HEAD","files":[],"command":"exit 3"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        let marker = PathBuf::from(failed["git_dir"].as_str().unwrap()).join("hennery-owner");
+        tokio::fs::write(&marker, "someone-else").await.unwrap();
+        let error = operate(
+            serde_json::json!({"kind":"prepare","id":"owned","source":source,"files":[],"command":"printf done"}),
+            &roots,
+        )
+        .await
+        .unwrap_err();
+        assert!(error.to_string().contains("ownership"), "{error}");
+        let root = PathBuf::from(failed["root"].as_str().unwrap());
+        assert!(!root.join("done").exists());
+    }
+
+    #[tokio::test]
+    async fn a_preparation_keeps_only_the_tail_of_what_the_command_said() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("repo");
+        repository_with_env(&source).await;
+        let roots = vec![tokio::fs::canonicalize(temp.path()).await.unwrap()];
+        let result = operate(
+            serde_json::json!({"kind":"create","id":"loud","source":source,"base":"HEAD","files":[],
+                "command":"head -c 300000 /dev/zero | tr '\\0' x; echo; echo last-line; echo err-line >&2"}),
+            &roots,
+        )
+        .await
+        .unwrap();
+        assert_eq!(result["prepared"], true, "{result}");
+        let output = result["output"].as_str().unwrap();
+        assert_eq!(output.len(), 8192);
+        assert!(output.ends_with("last-line\nerr-line\n"), "{output:?}");
+    }
+
+    #[tokio::test]
+    async fn the_tail_of_a_stream_is_read_in_bounded_memory() {
+        let bytes: Vec<u8> = (0..1_000_000u32).map(|i| (i % 251) as u8).collect();
+        let kept = tail_bytes(std::io::Cursor::new(bytes.clone()), 8192).await.unwrap();
+        assert_eq!(kept, bytes[bytes.len() - 8192..]);
+        assert!(kept.capacity() <= 8192 + 2 * TAIL_CHUNK, "{}", kept.capacity());
+    }
+
     #[tokio::test]
     async fn failed_preparation_keeps_its_output_and_can_run_again() {
         let temp = tempfile::tempdir().unwrap();
@@ -718,11 +846,9 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
                 result["root"].as_str() == destination.to_str() && result["git_dir"].is_string(),
                 "no kept worktree to prepare"
             );
-            let metadata = tokio::fs::symlink_metadata(&destination).await?;
-            ensure!(
-                metadata.is_dir() && !metadata.file_type().is_symlink(),
-                "workspace root was replaced"
-            );
+            // The worktree must be the one this record owns, as for cleanup:
+            // the command runs inside it.
+            verify_owned(&result, &destination, &common).await?;
             // Addressed like cleanup, by the common dir; the files come from
             // the toplevel of the folder the worktree was made from.
             let origin = PathBuf::from(
@@ -766,32 +892,7 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
                 "workspace ownership mismatch"
             );
             if tokio::fs::try_exists(&root).await? {
-                let metadata = tokio::fs::symlink_metadata(&root).await?;
-                ensure!(
-                    metadata.is_dir() && !metadata.file_type().is_symlink(),
-                    "workspace root was replaced"
-                );
-                let actual_common = tokio::fs::canonicalize(PathBuf::from(
-                    git(&root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?,
-                ))
-                .await?;
-                ensure!(actual_common == common, "workspace repository was replaced");
-                let git_dir =
-                    tokio::fs::canonicalize(PathBuf::from(git(&root, &["rev-parse", "--absolute-git-dir"]).await?))
-                        .await?;
-                ensure!(
-                    owned["git_dir"].as_str() == git_dir.to_str(),
-                    "workspace identity changed"
-                );
-                let marker = git_dir.join("hennery-owner");
-                ensure!(
-                    !tokio::fs::symlink_metadata(&marker).await?.file_type().is_symlink(),
-                    "workspace ownership marker was replaced"
-                );
-                ensure!(
-                    owned["ownership_nonce"].as_str() == Some(tokio::fs::read_to_string(marker).await?.as_str()),
-                    "workspace ownership changed"
-                );
+                verify_owned(&owned, &root, &common).await?;
                 // Ignored files also block cleanup; Git's default remove would
                 // otherwise silently discard ignored environment files.
                 // A directory entry suffices, even when it contains a large build cache.
@@ -822,6 +923,37 @@ pub async fn operate(mut value: serde_json::Value, roots: &[PathBuf]) -> Result<
 /// Copy the preparation files into the worktree, then run the command in it.
 /// The command's last output and exit code are recorded on `result`, so a
 /// failure can be shown and the worktree kept for another try.
+/// `root` is the worktree `owned` records, still on the same repository and
+/// with its ownership marker: not replaced, moved or taken over.
+async fn verify_owned(owned: &serde_json::Value, root: &Path, common: &Path) -> Result<()> {
+    let metadata = tokio::fs::symlink_metadata(root).await?;
+    ensure!(
+        metadata.is_dir() && !metadata.file_type().is_symlink(),
+        "workspace root was replaced"
+    );
+    let actual_common = tokio::fs::canonicalize(PathBuf::from(
+        git(root, &["rev-parse", "--path-format=absolute", "--git-common-dir"]).await?,
+    ))
+    .await?;
+    ensure!(actual_common == common, "workspace repository was replaced");
+    let git_dir =
+        tokio::fs::canonicalize(PathBuf::from(git(root, &["rev-parse", "--absolute-git-dir"]).await?)).await?;
+    ensure!(
+        owned["git_dir"].as_str() == git_dir.to_str(),
+        "workspace identity changed"
+    );
+    let marker = git_dir.join("hennery-owner");
+    ensure!(
+        !tokio::fs::symlink_metadata(&marker).await?.file_type().is_symlink(),
+        "workspace ownership marker was replaced"
+    );
+    ensure!(
+        owned["ownership_nonce"].as_str() == Some(tokio::fs::read_to_string(marker).await?.as_str()),
+        "workspace ownership changed"
+    );
+    Ok(())
+}
+
 async fn prepare(
     repository: &Path,
     destination: &Path,
@@ -863,7 +995,7 @@ async fn prepare(
             child.env_remove(key);
         }
         child.process_group(0);
-        let child = child.spawn()?;
+        let mut child = child.spawn()?;
         struct Group(i32);
         impl Drop for Group {
             fn drop(&mut self) {
@@ -873,29 +1005,63 @@ async fn prepare(
             }
         }
         let _group = Group(child.id().context("preparation process missing")? as i32);
-        let output = tokio::time::timeout(std::time::Duration::from_secs(90), child.wait_with_output())
-            .await
-            .context("preparation timed out")??;
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        if !output.stderr.is_empty() {
+        // Only the tail of each stream is kept, as it is read: a command that
+        // says a lot does not hold it all in memory for up to 90 s.
+        let stdout = child.stdout.take().context("preparation output missing")?;
+        let stderr = child.stderr.take().context("preparation output missing")?;
+        let (out, err, status) = tokio::time::timeout(std::time::Duration::from_secs(90), async {
+            tokio::join!(
+                tail_bytes(stdout, PREPARATION_OUTPUT_LIMIT),
+                tail_bytes(stderr, PREPARATION_OUTPUT_LIMIT),
+                child.wait()
+            )
+        })
+        .await
+        .context("preparation timed out")?;
+        let (out, err, status) = (out?, err?, status?);
+        let mut text = String::from_utf8_lossy(&out).into_owned();
+        if !err.is_empty() {
             if !text.is_empty() && !text.ends_with('\n') {
                 text.push('\n');
             }
-            text.push_str(&String::from_utf8_lossy(&output.stderr));
+            text.push_str(&String::from_utf8_lossy(&err));
         }
-        result["output"] = tail_of(&text, 8192).into();
-        result["exit_code"] = output.status.code().into();
+        result["output"] = tail_of(&text, PREPARATION_OUTPUT_LIMIT).into();
+        result["exit_code"] = status.code().into();
         ensure!(
-            output.status.success(),
+            status.success(),
             "preparation command failed{}",
-            output
-                .status
+            status
                 .code()
                 .map(|code| format!(" with exit code {code}"))
                 .unwrap_or_default()
         );
     }
     Ok(())
+}
+
+/// How much of what a preparation command said is kept.
+const PREPARATION_OUTPUT_LIMIT: usize = 8192;
+/// How much `tail_bytes` reads at a time.
+const TAIL_CHUNK: usize = 4096;
+
+/// The last `limit` bytes `reader` gives, read to its end while holding at
+/// most `limit` and one chunk.
+async fn tail_bytes<R: tokio::io::AsyncRead + Unpin>(mut reader: R, limit: usize) -> std::io::Result<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut kept = Vec::with_capacity(limit + TAIL_CHUNK);
+    let mut chunk = [0u8; TAIL_CHUNK];
+    loop {
+        let read = reader.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(kept);
+        }
+        kept.extend_from_slice(&chunk[..read]);
+        if kept.len() > limit {
+            let over = kept.len() - limit;
+            kept.drain(..over);
+        }
+    }
 }
 
 /// The last `limit` bytes of `text`, cut at a character boundary.
@@ -963,6 +1129,35 @@ fn copy_preparation_file(source: &Path, destination: &Path, path: &Path, limit: 
             0o600,
         )
     };
+    if output < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+        // Already there, from a run before: the same bytes are fine, anything
+        // else is someone's work in the worktree, or a checked-in file that
+        // differs, and stays as it is.
+        // SAFETY: live parent descriptor; O_NOFOLLOW rejects a symlink.
+        let existing = unsafe {
+            libc::openat(
+                to.as_raw_fd(),
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
+        ensure!(
+            existing >= 0,
+            "cannot read the preparation file already in the worktree"
+        );
+        // SAFETY: this call owns the descriptor returned above.
+        let existing = unsafe { std::fs::File::from_raw_fd(existing) };
+        let mut present = Vec::new();
+        if existing.metadata()?.is_file() {
+            existing.take(bytes.len() as u64 + 1).read_to_end(&mut present)?;
+        }
+        ensure!(
+            present == bytes,
+            "preparation file {} is already in the worktree with other content",
+            path.display()
+        );
+        return Ok(bytes.len() as u64);
+    }
     ensure!(output >= 0, "preparation destination exists or is inaccessible");
     // SAFETY: this call owns the descriptor returned above.
     let mut output = unsafe { std::fs::File::from_raw_fd(output) };
