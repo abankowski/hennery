@@ -2043,10 +2043,45 @@ pub struct TranscriptRemoval {
     pub notes: Vec<String>,
 }
 
-/// `DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7).
+/// `DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7): what
+/// the delete left behind, for the "What is left" page (redesign 2026-12
+/// §5, §11.5).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct DeleteResult {
     pub host_transcript: TranscriptRemoval,
+    /// The managed worktree the session worked in, when it had one: kept,
+    /// with its branch, until no session uses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "WorkspaceLeftover | undefined", optional)]
+    pub workspace: Option<WorkspaceLeftover>,
+}
+
+/// A managed worktree a deleted session worked in (redesign 2026-12
+/// §11.5): the row of `session_workspaces` it belonged to, which outlives
+/// the session.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct WorkspaceLeftover {
+    pub id: String,
+    pub host_id: String,
+    /// The worktree's directory on the host.
+    pub root: String,
+    /// The branch checked out there.
+    pub branch: String,
+    /// The workspace's state (`ready`, `cleanup_pending`, `blocked`, …).
+    pub state: String,
+}
+
+/// `GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a
+/// delete left of a session that is a tombstone now. 404 for an id that
+/// was never a session here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SessionLeftovers {
+    /// The agent's own transcript on the host: each record the delete
+    /// wrote, pending or final.
+    pub host_transcript: Vec<HostRemovalItem>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "WorkspaceLeftover | undefined", optional)]
+    pub workspace: Option<WorkspaceLeftover>,
 }
 
 /// Whether a host removal is still retried (plan 9d decision 6, O10).

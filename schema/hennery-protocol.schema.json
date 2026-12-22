@@ -2181,10 +2181,21 @@
       "type": "object"
     },
     "DeleteResult": {
-      "description": "`DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7).",
+      "description": "`DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7): what\nthe delete left behind, for the \"What is left\" page (redesign 2026-12\n§5, §11.5).",
       "properties": {
         "host_transcript": {
           "$ref": "#/$defs/TranscriptRemoval"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceLeftover"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The managed worktree the session worked in, when it had one: kept,\nwith its branch, until no session uses it."
         }
       },
       "required": [
@@ -7652,6 +7663,32 @@
       ],
       "type": "object"
     },
+    "SessionLeftovers": {
+      "description": "`GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a\ndelete left of a session that is a tombstone now. 404 for an id that\nwas never a session here.",
+      "properties": {
+        "host_transcript": {
+          "description": "The agent's own transcript on the host: each record the delete\nwrote, pending or final.",
+          "items": {
+            "$ref": "#/$defs/HostRemovalItem"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceLeftover"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "host_transcript"
+      ],
+      "type": "object"
+    },
     "SessionPage": {
       "description": "`GET /api/sessions` (ACP core §9): one page of the session list, newest\n`last_event_at` first.",
       "properties": {
@@ -8989,6 +9026,37 @@
           "type": "object"
         }
       ]
+    },
+    "WorkspaceLeftover": {
+      "description": "A managed worktree a deleted session worked in (redesign 2026-12\n§11.5): the row of `session_workspaces` it belonged to, which outlives\nthe session.",
+      "properties": {
+        "branch": {
+          "description": "The branch checked out there.",
+          "type": "string"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "root": {
+          "description": "The worktree's directory on the host.",
+          "type": "string"
+        },
+        "state": {
+          "description": "The workspace's state (`ready`, `cleanup_pending`, `blocked`, …).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "host_id",
+        "root",
+        "branch",
+        "state"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

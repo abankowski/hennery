@@ -2218,9 +2218,47 @@ export type RemovalItem = { kind: ForgetKind, count: number, reason: ForgetReaso
 export type TranscriptRemoval = { state: RemovalState, pending?: RemovalPending | undefined, remaining: Array<RemovalItem>, notes: Array<string>, };
 
 /**
- * `DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7).
+ * `DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7): what
+ * the delete left behind, for the "What is left" page (redesign 2026-12
+ * §5, §11.5).
  */
-export type DeleteResult = { host_transcript: TranscriptRemoval, };
+export type DeleteResult = { host_transcript: TranscriptRemoval,
+/**
+ * The managed worktree the session worked in, when it had one: kept,
+ * with its branch, until no session uses it.
+ */
+workspace?: WorkspaceLeftover | undefined, };
+
+/**
+ * `GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a
+ * delete left of a session that is a tombstone now. 404 for an id that
+ * was never a session here.
+ */
+export type SessionLeftovers = {
+/**
+ * The agent's own transcript on the host: each record the delete
+ * wrote, pending or final.
+ */
+host_transcript: Array<HostRemovalItem>, workspace?: WorkspaceLeftover | undefined, };
+
+/**
+ * A managed worktree a deleted session worked in (redesign 2026-12
+ * §11.5): the row of `session_workspaces` it belonged to, which outlives
+ * the session.
+ */
+export type WorkspaceLeftover = { id: string, host_id: string,
+/**
+ * The worktree's directory on the host.
+ */
+root: string,
+/**
+ * The branch checked out there.
+ */
+branch: string,
+/**
+ * The workspace's state (`ready`, `cleanup_pending`, `blocked`, …).
+ */
+state: string, };
 
 /**
  * Whether a host removal is still retried (plan 9d decision 6, O10).

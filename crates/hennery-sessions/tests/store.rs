@@ -3330,12 +3330,12 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
     ] {
         assert!(walked.contains(&table), "{table} not walked: {walked:?}");
     }
-    // `host_forgets` is written by the delete itself (plan 9d decision 2):
-    // empty before it.
+    // `host_forgets` and `deleted_workspaces` are written by the delete
+    // itself (plan 9d decision 2; redesign 2026-12 §11.5): empty before it.
     assert!(
         before
             .iter()
-            .all(|(t, n)| *n > 0 || t == "host_forgets" || t == "file_cache_cleanup"),
+            .all(|(t, n)| *n > 0 || t == "host_forgets" || t == "file_cache_cleanup" || t == "deleted_workspaces"),
         "nothing to delete somewhere: {before:?}"
     );
     let s2_before = {
@@ -3383,6 +3383,9 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
             // s2 still uses the agent session s1 had (`a0`): nothing is
             // left to remove on the host for it (plan 9d B8).
             "host_forgets" => 0,
+            // The tombstone remembers the shared worktree it worked in
+            // (redesign 2026-12 §11.5): "What is left" names its branch.
+            "deleted_workspaces" => 1,
             _ => 0,
         };
         assert_eq!(*n, left, "{table}: {after:?}");

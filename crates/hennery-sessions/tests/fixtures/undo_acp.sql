@@ -1,4 +1,5 @@
 -- Test-only rollback of newer session schema additions before historical fixtures.
+DROP TABLE deleted_workspaces;
 DROP TRIGGER work_deleted_sources_hat_purge;
 DROP TABLE work_deleted_sources;
 DROP TRIGGER work_config_hat_purge;

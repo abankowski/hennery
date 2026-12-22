@@ -25,7 +25,8 @@ use hennery_proto::frames::{Capability, CollectorFrame, HookDelivery, Indexed, S
 use hennery_proto::rest::{
     AGENT_MAX_JSON_BYTES, AnswerRequest, AnswerResponse, ApiError, CancelResponse, ConfigRequest, DeleteResult,
     EventDto, HostRemovalItem, LifecycleResponse, NewLikeThisResponse, OpenTurn, PendingItem, PromptRequest,
-    PromptResponse, SessionDetail, StartSessionRequest, StartSessionResponse, UpdateSessionRequest, json_width,
+    PromptResponse, SessionDetail, SessionLeftovers, StartSessionRequest, StartSessionResponse, UpdateSessionRequest,
+    json_width,
 };
 use serde::Deserialize;
 use std::convert::Infallible;
@@ -96,6 +97,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(update_session)
                 .delete(delete_session.layer(middleware::from_fn(hennery_kernel::auth::require_step_up))),
         )
+        .route("/api/sessions/{id}/leftovers", get(session_leftovers))
         .route("/api/sessions/{id}/workspace", get(crate::workspaces::detail))
         .route("/api/sessions/{id}/archive", post(crate::workspaces::archive))
         .route("/api/sessions/{id}/resume", post(resume))
@@ -891,7 +893,7 @@ async fn list_sessions(State(state): State<AppState>, Query(params): Query<ListP
 async fn session_detail(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let (session, item) = match (state.store.find_session(&id), state.store.find_session_item(&id)) {
         (Ok(Some(s)), Ok(Some(item))) => (s, item),
-        (Ok(None), _) | (_, Ok(None)) => return error(StatusCode::NOT_FOUND, "not_found", "no such session"),
+        (Ok(None), _) | (_, Ok(None)) => return missing_session(&state, &id),
         (Err(err), _) | (_, Err(err)) => return internal(err),
     };
     let open_turn = match session.open_turn_id {
@@ -930,6 +932,42 @@ async fn session_detail(State(state): State<AppState>, Path(id): Path<String>) -
         pending,
         mcp_delivery,
         hook_sets,
+    })
+    .into_response()
+}
+
+/// A session that is not here (redesign 2026-12 §11.5): 410 `deleted` for
+/// a tombstone, which `GET …/leftovers` says more about, else 404
+/// `not_found` for an id that never was a session here.
+pub(crate) fn missing_session(state: &AppState, id: &str) -> Response {
+    match state.store.is_tombstone(id) {
+        Ok(true) => error(StatusCode::GONE, "deleted", "this session was deleted"),
+        Ok(false) => error(StatusCode::NOT_FOUND, "not_found", "no such session"),
+        Err(err) => internal(err),
+    }
+}
+
+/// `GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a
+/// delete left of tombstone `id`: the agent's transcript on its host, as
+/// far as it is removed, and the managed worktree it worked in, while
+/// that is kept. 404 for an id that is no tombstone.
+async fn session_leftovers(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.store.is_tombstone(&id) {
+        Ok(true) => {}
+        Ok(false) => return error(StatusCode::NOT_FOUND, "not_found", "no such session"),
+        Err(err) => return internal(err),
+    }
+    let host_transcript = match state.store.forget_records_of(&id) {
+        Ok(records) => records.into_iter().map(crate::forget::listed).collect(),
+        Err(err) => return internal(err),
+    };
+    let workspace = match state.store.tombstone_workspace(&id) {
+        Ok(workspace) => workspace,
+        Err(err) => return internal(err),
+    };
+    Json(SessionLeftovers {
+        host_transcript,
+        workspace,
     })
     .into_response()
 }
@@ -2190,7 +2228,20 @@ async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -
     // decisions 5 and 7): what the host answers within the wait, or why it
     // is still pending. A purge counts these (`forget::after_purge`).
     let host_transcript = crate::forget::after_delete(&state, &forgets).await;
-    (StatusCode::OK, Json(DeleteResult { host_transcript })).into_response()
+    // The worktree it worked in, if kept (redesign 2026-12 §11.5): read
+    // after the delete, so a failure here never undoes it.
+    let workspace = state.store.tombstone_workspace(&id).unwrap_or_else(|err| {
+        tracing::warn!(session_id = %id, error = %err, "deleted session's workspace not read");
+        None
+    });
+    (
+        StatusCode::OK,
+        Json(DeleteResult {
+            host_transcript,
+            workspace,
+        }),
+    )
+        .into_response()
 }
 
 /// The delete itself, once `close_through_host` has judged `session`: what

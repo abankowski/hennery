@@ -1093,8 +1093,13 @@ mod delivery_tests {
             let conn = state.store.conn();
             // Reconstruct the original PR counter schema and migration version after eager cleanup.
             conn.execute_batch("DROP TABLE external_event_generation_counter; CREATE TABLE external_event_generation_counter(id INTEGER PRIMARY KEY CHECK(id=1),value INTEGER NOT NULL); INSERT INTO external_event_generation_counter VALUES(1,700);").unwrap();
-            let version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
-            conn.pragma_update(None, "user_version", version - 1).unwrap();
+            // Back to just before the fence migration, wherever later
+            // migrations put it in the list.
+            let fence = crate::store::MIGRATIONS
+                .iter()
+                .position(|sql| *sql == include_str!("external_events_owner_fence.sql"))
+                .unwrap();
+            conn.pragma_update(None, "user_version", fence as i64).unwrap();
         }
         drop(identity);
         drop(state);
