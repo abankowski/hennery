@@ -34,6 +34,7 @@
 .sp-preview { display:flex; align-items:center; gap:12px; padding:12px 16px; background:var(--hn-sunken); }
 .sp-preview .sp-preview-mark { flex:none; width:32px; height:32px; border-radius:8px; background:var(--hn-accent); color:var(--hn-on-accent); display:flex; align-items:center; justify-content:center; font:700 18px/1 var(--font-display); }
 .sp-preview p { margin:0; font:400 12px/16px var(--font-body); color:var(--hn-fg-3); }
+.sp-preview span { display:block; }
 .sp-preview strong { display:block; font:500 14px/20px var(--font-display); color:var(--hn-fg-1); }
 .sp-swatches { display:flex; align-items:center; gap:8px; }
 .sp-swatch { width:26px; height:26px; padding:0; border:2px solid transparent; border-radius:8px; background:var(--c); cursor:pointer; box-shadow:0 0 0 1px rgba(0,0,0,.12) inset; }
@@ -73,7 +74,7 @@
   .sp-sec .ui-row-end { margin-left:auto; }
   .sp-sec .ui-row-end .ui-select, .sp-sec .ui-row-end .sp-text { width:100%; min-height:44px; }
   .sp-sec .ui-row-end:has(.ui-select), .sp-sec .ui-row-end:has(.sp-text) { flex-basis:100%; }
-  .sp-sec .ui-row-end .btn, .sp-swatch, .sp-own input[type="color"], .sp-folder .btn, .sp-try .btn, .sp-try .ui-select, .sp-try .text-input { min-height:44px; }
+  .sp .btn, .sp .ui-select, .sp .text-input, .sp-swatch, .sp-own input[type="color"], .wk-dlg .btn { min-height:44px; }
   .sp-swatch, .sp-own input[type="color"] { width:44px; height:44px; }
   .sp-try-row { flex-wrap:wrap; }
   .sp-try-row .ui-select { flex:1 1 140px; }

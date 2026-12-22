@@ -104,7 +104,8 @@ function Agents({ hat, hosts }: { hat: HatItem; hosts: HostItem[] | null }) {
     const source = hat.mcp_source_overrides?.[agent]?.policy ? [sourcePolicyLabel(sourcePolicyFor(hat, agent).policy)] : []
     if (entries === undefined) return 'Reading…'
     if (entries === null) return 'Its saved values could not be read.'
-    const set = [...entries.map(([key, value]) => `${key === 'protocol' ? 'ACP' : key === 'mode' ? 'Permission mode' : key === 'model' ? 'Model' : key}: ${valueLabel(null, key, value)}`), ...source]
+    const rank = (key: string) => ['model', 'mode', 'protocol'].indexOf(key) + 1 || 9
+    const set = [...entries.sort(([a], [b]) => rank(a) - rank(b)).map(([key, value]) => `${key === 'protocol' ? 'ACP' : key === 'mode' ? 'Permission mode' : key === 'model' ? 'Model' : key}: ${valueLabel(null, key, value)}`), ...source]
     return set.length ? `Set here: ${set.join(', ')}` : 'Same as all hats'
   }
   return <Group title="Agents in this hat" hint="Model, permission mode and MCP servers.">
@@ -135,7 +136,7 @@ function Notifications({ hat }: { hat: HatItem }) {
       <SwitchRow title="Show the project name" hint="Off: the title only says that Hennery needs you." checked={!p.generic_title} disabled={off || p.muted} onChange={on => void save({ ...p, generic_title: !on })} />
       <SwitchRow title="Show the question" hint="Agent text can contain secrets and appears on the lock screen." checked={p.details} disabled={off || p.muted} onChange={on => void save({ ...p, details: on })} />
       <SwitchRow title="Let agents send their own notifications" hint="For example when a long task is done." checked={p.agent_notifications} disabled={off || p.muted} onChange={on => void save({ ...p, agent_notifications: on })} />
-      <div className="sp-preview" aria-label="Preview"><span className="sp-preview-mark" aria-hidden="true">H</span><p>Preview<strong>{p.muted ? 'No notification' : p.generic_title ? 'Hennery needs your answer' : 'Example project needs your answer'}</strong>{!p.muted && p.details && 'Example question text'}</p></div>
+      <div className="sp-preview" aria-label="Preview"><span className="sp-preview-mark" aria-hidden="true">H</span><p><span className="sp-preview-kicker">Preview</span><strong>{p.muted ? 'No notification' : p.generic_title ? 'Hennery needs your answer' : 'Example project needs your answer'}</strong>{!p.muted && p.details && <span>Example question text</span>}</p></div>
     </>}
     {error && <div className="ui-row"><Outcome error={error} /></div>}
   </Group>

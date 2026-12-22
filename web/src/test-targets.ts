@@ -6,9 +6,9 @@ import { join } from 'node:path'
 
 /** Puts `manage.css` in the document (Vitest loads no CSS); returns a
  *  remover. */
-export function loadManageCss(): () => void {
+export function loadManageCss(files = ['src/manage.css']): () => void {
   const style = document.createElement('style')
-  style.textContent = readFileSync(join(process.cwd(), 'src/manage.css'), 'utf8')
+  style.textContent = files.map(file => readFileSync(join(process.cwd(), file), 'utf8')).join('\n')
   document.head.append(style)
   return () => style.remove()
 }

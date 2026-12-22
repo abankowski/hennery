@@ -27,6 +27,9 @@ export default function NewHatDialog({ hosts, onCreated, onClose }: { hosts: Hos
   const [name, setName] = useState(''), [colour, setColour] = useState<string>(HAT_COLOURS[0])
   const [folder, setFolder] = useState(''), [hostId, setHostId] = useState(usable[0]?.host_id ?? '')
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
+  // The hat exists, but its folder was not saved: the dialog says so and
+  // opens the hat on request, so the folder can be added on its page.
+  const [made, setMade] = useState<HatItem | null>(null)
   const formId = 'new-hat-form'
   const submit = async (e: FormEvent) => {
     e.preventDefault()
@@ -40,19 +43,18 @@ export default function NewHatDialog({ hosts, onCreated, onClose }: { hosts: Hos
           const rules = await pathRules(client, hostId)
           await replacePathRules(client, hostId, [...rules.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })), { prefix, hat_id: hat.id }])
         } catch (err) {
-          // The hat exists: the folder can be added on its page.
           setError(`The hat was created, but the folder was not saved. ${messageOf(err)}`)
-          onCreated(hat)
+          setMade(hat)
           return
         }
       }
       onCreated(hat)
     } catch (err) { setError(messageOf(err)) } finally { setBusy(false) }
   }
-  return <Dialog title="New hat" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form={formId} disabled={busy || !name.trim()}>Create hat</Button></>}>
+  return <Dialog title="New hat" onClose={onClose} footer={made ? <Button variant="primary" onClick={() => onCreated(made)}>Open hat</Button> : <><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form={formId} disabled={busy || !name.trim()}>Create hat</Button></>}>
     <p className="sp-dialog-lead">A hat keeps one part of your life apart: its sessions, servers, settings and notifications.</p>
     <form id={formId} className="wk-editor" onSubmit={e => void submit(e)}>
-      <Input label="Name" value={name} maxLength={64} required disabled={busy} onChange={e => setName(e.target.value)} data-autofocus />
+      <Input label="Name" value={name} maxLength={64} required disabled={busy || !!made} onChange={e => setName(e.target.value)} data-autofocus />
       <div className="field"><span className="field-label">Colour</span><ColourChoice value={colour} onChange={setColour} /></div>
       {usable.length > 0 && <div className="field"><span className="field-label">Folder</span>
         <div className="sp-try-row">
