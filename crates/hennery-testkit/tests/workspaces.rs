@@ -221,3 +221,86 @@ async fn close_archive_body_and_empty_body_preserve_the_http_contract() {
         "starting"
     );
 }
+
+/// `POST /api/workspaces/{id}/prepare` and `/discard` take only a kept
+/// worktree nobody works in: one whose preparation failed. A ready one, or
+/// one a session works in, is refused; a refusal leaves the state alone.
+#[tokio::test]
+async fn prepare_and_discard_take_only_an_unused_failed_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let state = AppState::new(
+        Store::open(&db).unwrap(),
+        Hosts::open(&db).unwrap(),
+        Operator::open(&db).unwrap(),
+    );
+    let client = hennery_testkit::operator_client(&state.operator);
+    let hat = state.hosts.hats().unwrap()[0].id.clone();
+    let rows = rusqlite::Connection::open(&db).unwrap();
+    for (id, root, workspace_state) in [
+        ("ready-one", "/repo/ready", "ready"),
+        ("used", "/repo/used", "failed"),
+        ("kept", "/repo/kept", "failed"),
+    ] {
+        state
+            .store
+            .register_workspace(WorkspaceRegistration {
+                id,
+                host_id: "host",
+                root,
+                repository: "/repo/.git",
+                profile_source: "/repo",
+                branch: "hennery/task",
+                base_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            })
+            .unwrap();
+        rows.execute(
+            "UPDATE session_workspaces SET state = ?2 WHERE id = ?1",
+            rusqlite::params![id, workspace_state],
+        )
+        .unwrap();
+    }
+    state
+        .store
+        .create_session("worker", "host", "fake", "/repo/used", &hat, None)
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(hennery_sessions::serve(listener, state.clone()));
+    let state_of = |id: &str| -> String {
+        rows.query_row("SELECT state FROM session_workspaces WHERE id = ?1", [id], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let post = async |path: &str, body: Option<Value>| -> (u16, String) {
+        let mut request = client.post(format!("{url}{path}"));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request.send().await.unwrap();
+        (response.status().as_u16(), response.text().await.unwrap())
+    };
+    let empty = || Some(serde_json::json!({"files": []}));
+    let (status, body) = post("/api/workspaces/ready-one/prepare", empty()).await;
+    assert_eq!((status, state_of("ready-one").as_str()), (409, "ready"), "{body}");
+    assert!(body.contains("not waiting"), "{body}");
+    let (status, body) = post("/api/workspaces/used/prepare", empty()).await;
+    assert_eq!((status, state_of("used").as_str()), (409, "failed"), "{body}");
+    assert!(body.contains("in use"), "{body}");
+    // The host is offline: the worktree was taken for the preparation and
+    // is given back when it cannot run.
+    let (status, body) = post("/api/workspaces/kept/prepare", empty()).await;
+    assert_eq!((status, state_of("kept").as_str()), (409, "failed"), "{body}");
+    assert!(body.contains("host offline"), "{body}");
+    let (status, body) = post("/api/workspaces/ready-one/discard", None).await;
+    assert_eq!((status, state_of("ready-one").as_str()), (409, "ready"), "{body}");
+    assert!(body.contains("not waiting"), "{body}");
+    let (status, body) = post("/api/workspaces/used/discard", None).await;
+    assert_eq!((status, state_of("used").as_str()), (409, "failed"), "{body}");
+    assert!(body.contains("in use"), "{body}");
+    let (status, body) = post("/api/workspaces/kept/discard", None).await;
+    assert_eq!((status, state_of("kept").as_str()), (409, "failed"), "{body}");
+    assert!(body.contains("host offline"), "{body}");
+    state.shutdown.cancel();
+}

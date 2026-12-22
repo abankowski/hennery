@@ -3,6 +3,22 @@
 static CLEANUP_OPERATIONS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 const BLOCKED_CLEANUP_RETRY_SECS: i64 = 300;
+/// A preparation the collector did not see end (it restarted meanwhile) is
+/// given up after this long: the host's probe ends within two minutes.
+const PREPARING_STALE_SECS: i64 = 300;
+/// Take a kept worktree for another preparation: only one whose preparation
+/// failed and that no session works in, and only once at a time.
+const PREPARE_CLAIM_SQL: &str = "UPDATE session_workspaces SET state='preparing',last_attempt=unixepoch()
+    WHERE owner_id = ?1 AND id = ?2 AND state='failed'
+    AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id = ?1 AND m.workspace_id = ?2)";
+/// Write what the preparation came to, unless the worktree moved on meanwhile.
+const PREPARE_RESULT_SQL: &str = "UPDATE session_workspaces SET state = ?3,last_attempt=unixepoch()
+    WHERE owner_id = ?1 AND id = ?2 AND state='preparing'";
+/// Take a kept worktree for removal: one that is blocked or whose
+/// preparation failed, that no session works in.
+const DISCARD_CLAIM_SQL: &str = "UPDATE session_workspaces SET state='cleanup_running',last_attempt=unixepoch()
+    WHERE owner_id = ?1 AND id = ?2 AND state IN ('blocked','failed')
+    AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id = ?1 AND m.workspace_id = ?2)";
 const CLEANUP_JOBS_SQL: &str = "SELECT id,host_id,repository,root FROM session_workspaces w WHERE owner_id = ?1
     AND state IN ('cleanup_pending','blocked','failed','cleanup_running')
     AND (state <> 'blocked' OR last_attempt <= unixepoch() - ?2)
@@ -297,8 +313,10 @@ pub(crate) async fn adopt(
 }
 
 /// `POST /api/workspaces/{id}/prepare`: run the preparation again on a kept
-/// worktree. Success makes it ready to start in; failure keeps it, with the
-/// command's output in the 409.
+/// worktree whose preparation failed and that no session works in. Success
+/// makes it ready to start in; failure keeps it, with the command's output
+/// in the 409. The worktree is `preparing` meanwhile, so nothing else takes
+/// it, and the outcome is written only if it still is.
 pub(crate) async fn prepare(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -315,50 +333,71 @@ pub(crate) async fn prepare(
             profile.files.len() <= 64 && profile.command.as_ref().is_none_or(|s| s.len() <= 8192),
             "profile too large"
         );
-        let (host, repository, root, branch, workspace_state): (String, String, String, String, String) =
-            state.store.conn().query_row(
-                "SELECT host_id,repository,root,branch,state FROM session_workspaces WHERE owner_id = ?1 AND id = ?2",
-                params![state.store.owner_id(), id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )?;
-        ensure!(
-            matches!(workspace_state.as_str(), "failed" | "ready"),
-            "the worktree is not available any more"
-        );
+        let (host, repository, root, branch): (String, String, String, String) = state.store.conn().query_row(
+            "SELECT host_id,repository,root,branch FROM session_workspaces WHERE owner_id = ?1 AND id = ?2",
+            params![state.store.owner_id(), id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        if let Some(reason) = unavailable_for_preparation(&state.store, &id, "failed")? {
+            anyhow::bail!("{reason}");
+        }
         ensure!(state.hub.is_ready(&host), "host offline");
-        let request = uuid::Uuid::now_v7().to_string();
-        let answer = state
-            .hub
-            .probe(
-                &host,
-                &request,
-                CollectorFrame::Workspace {
-                    request_id: request.clone(),
-                    operation: operator_workspace_operation(
-                        serde_json::json!({"kind":"prepare","id":id,"source":repository,"files":profile.files,"command":profile.command}),
-                        state
-                            .hub
-                            .has_capability(&host, hennery_proto::frames::Capability::OperatorWorkspaces),
-                    ),
-                },
-                std::time::Duration::from_secs(120),
-            )
-            .await
-            .map_err(|e| anyhow::anyhow!("workspace delivery: {e:?}"))?;
-        let HostFrame::WorkspaceResult { result, .. } = answer else {
-            anyhow::bail!("invalid workspace response")
-        };
+        // The worktree's hat must be settled: the rules may have changed
+        // since it was made.
+        ensure!(
+            matches!(
+                state.hosts.session_hat(&host, &root)?,
+                Some(hennery_kernel::hats::SessionHat::Decided(_))
+            ),
+            "the worktree's hat is in doubt"
+        );
+        if state
+            .store
+            .conn()
+            .execute(PREPARE_CLAIM_SQL, params![state.store.owner_id(), id])?
+            != 1
+        {
+            anyhow::bail!(
+                "{}",
+                unavailable_for_preparation(&state.store, &id, "failed")?.unwrap_or("the worktree was taken meanwhile")
+            );
+        }
+        let outcome: Result<serde_json::Value> = async {
+            let request = uuid::Uuid::now_v7().to_string();
+            let answer = state
+                .hub
+                .probe(
+                    &host,
+                    &request,
+                    CollectorFrame::Workspace {
+                        request_id: request.clone(),
+                        operation: operator_workspace_operation(
+                            serde_json::json!({"kind":"prepare","id":id,"source":repository,"files":profile.files,"command":profile.command}),
+                            state
+                                .hub
+                                .has_capability(&host, hennery_proto::frames::Capability::OperatorWorkspaces),
+                        ),
+                    },
+                    std::time::Duration::from_secs(120),
+                )
+                .await
+                .map_err(|e| anyhow::anyhow!("workspace delivery: {e:?}"))?;
+            let HostFrame::WorkspaceResult { result, .. } = answer else {
+                anyhow::bail!("invalid workspace response")
+            };
+            Ok(result)
+        }
+        .await;
+        let prepared = matches!(&outcome, Ok(result) if result["error"].is_null());
+        let written = state.store.conn().execute(
+            PREPARE_RESULT_SQL,
+            params![state.store.owner_id(), id, if prepared { "ready" } else { "failed" }],
+        )?;
+        let result = outcome?;
+        ensure!(written == 1, "the worktree was taken meanwhile");
         if let Some(message) = result["error"].as_str() {
-            state.store.conn().execute(
-                "UPDATE session_workspaces SET state='failed',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
-                params![state.store.owner_id(), id],
-            )?;
             return Err(preparation_failure(&id, &root, &branch, profile.command, &result, message));
         }
-        state.store.conn().execute(
-            "UPDATE session_workspaces SET state='ready',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
-            params![state.store.owner_id(), id],
-        )?;
         Ok(serde_json::json!({"prepared":true,"cwd":result["cwd"]}))
     }
     .await;
@@ -366,6 +405,25 @@ pub(crate) async fn prepare(
         Ok(value) => axum::Json(value).into_response(),
         Err(err) => crate::api::workspace_refusal(err),
     }
+}
+
+/// Why a kept worktree cannot be prepared or removed now, if it cannot:
+/// a session works in it, or its state is not among `wanted`.
+fn unavailable_for_preparation(store: &Store, id: &str, wanted: &str) -> Result<Option<&'static str>> {
+    let (workspace_state, users): (String, i64) = store.conn().query_row(
+        "SELECT w.state,(SELECT count(*) FROM session_workspace_members m WHERE m.owner_id=w.owner_id AND m.workspace_id=w.id)
+         FROM session_workspaces w WHERE w.owner_id = ?1 AND w.id = ?2",
+        params![store.owner_id(), id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    Ok(match (workspace_state.as_str(), users) {
+        (_, users) if users > 0 => Some("the worktree is in use"),
+        (current, _) if wanted.split(',').any(|w| w == current) => None,
+        ("ready", _) => Some("the worktree is not waiting for preparation"),
+        ("preparing", _) => Some("the worktree is being prepared"),
+        ("cleanup_running", _) => Some("the worktree is being removed"),
+        _ => Some("the worktree is not available any more"),
+    })
 }
 
 impl Store {
@@ -596,6 +654,12 @@ async fn recover_provisioning(state: &crate::AppState) -> Result<()> {
             )?;
         }
     }
+    // A preparation the collector lost sight of (it restarted) is given up:
+    // the worktree is kept, for another try.
+    state.store.conn().execute(
+        "UPDATE session_workspaces SET state='failed' WHERE owner_id = ?1 AND state='preparing' AND last_attempt < unixepoch() - ?2",
+        params![state.store.owner_id(), PREPARING_STALE_SECS],
+    )?;
     // Provisioning can succeed before launch admission later fails. Give
     // admission ten minutes, then reclaim only unused registered workspaces.
     state.store.conn().execute("UPDATE session_workspaces SET state='cleanup_pending' WHERE owner_id = ?1 AND state='ready'
@@ -783,29 +847,62 @@ fn workspace_profile_key(store: &Store, host: &str, cwd: &str) -> Result<String>
         AND profile_source<>'' AND (root = ?3 OR substr(?3,1,length(root)+1)=root||'/') ORDER BY length(root) DESC LIMIT 1",params![store.owner_id(),host,cwd],|r|r.get::<_,String>(0)).optional()?.unwrap_or_else(||cwd.to_owned()))
 }
 
+/// `POST /api/workspaces/{id}/discard`: remove a kept worktree, files and
+/// all, behind a step-up. One that is blocked (its cleanup found changes) or
+/// whose preparation failed, that no session works in.
 pub(crate) async fn discard(
     axum::extract::State(state): axum::extract::State<crate::AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
 ) -> axum::response::Response {
     use axum::response::IntoResponse;
     use hennery_proto::frames::{CollectorFrame, HostFrame};
-    let result:Result<()>=async {
-        let _cleanup_guard=CLEANUP_OPERATIONS.lock().await;
-        let (host,repository,root):(String,String,String)=state.store.conn().query_row("SELECT host_id,repository,root FROM session_workspaces WHERE owner_id = ?1 AND id = ?2 AND state='blocked'",params![state.store.owner_id(),id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        ensure!(state.hub.is_ready(&host),"host offline");
-        ensure!(state.store.conn().execute("UPDATE session_workspaces SET state='cleanup_running',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2 AND state='blocked' AND NOT EXISTS(SELECT 1 FROM session_workspace_members WHERE owner_id = ?1 AND workspace_id = ?2)",params![state.store.owner_id(),id])?==1,"workspace in use");
-        let request=uuid::Uuid::now_v7().to_string();
-        let answer=state.hub.probe(&host,&request,CollectorFrame::Workspace {request_id:request.clone(),operation:serde_json::json!({"kind":"cleanup","id":id,"repository":repository,"root":root,"discard":true})},std::time::Duration::from_secs(30)).await;
+    let result: Result<()> = async {
+        let _cleanup_guard = CLEANUP_OPERATIONS.lock().await;
+        let (host, repository, root, before): (String, String, String, String) = state.store.conn().query_row(
+            "SELECT host_id,repository,root,state FROM session_workspaces WHERE owner_id = ?1 AND id = ?2",
+            params![state.store.owner_id(), id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )?;
+        if let Some(reason) = unavailable_for_preparation(&state.store, &id, "blocked,failed")? {
+            anyhow::bail!("{reason}");
+        }
+        ensure!(state.hub.is_ready(&host), "host offline");
+        ensure!(
+            state
+                .store
+                .conn()
+                .execute(DISCARD_CLAIM_SQL, params![state.store.owner_id(), id])?
+                == 1,
+            "{}",
+            unavailable_for_preparation(&state.store, &id, "blocked,failed")?.unwrap_or("the worktree was taken meanwhile")
+        );
+        let request = uuid::Uuid::now_v7().to_string();
+        let answer = state
+            .hub
+            .probe(
+                &host,
+                &request,
+                CollectorFrame::Workspace {
+                    request_id: request.clone(),
+                    operation: serde_json::json!({"kind":"cleanup","id":id,"repository":repository,"root":root,"discard":true}),
+                },
+                std::time::Duration::from_secs(30),
+            )
+            .await;
         match answer {
-            Ok(HostFrame::WorkspaceResult {result,..})=>{
-                let removed=result["removed"]==true;
-                state.store.conn().execute("UPDATE session_workspaces SET state = ?3 WHERE owner_id = ?1 AND id = ?2",params![state.store.owner_id(),id,if removed {"removed"}else{"blocked"}])?;
-                ensure!(removed,"host refused removal");
+            Ok(HostFrame::WorkspaceResult { result, .. }) => {
+                let removed = result["removed"] == true;
+                state.store.conn().execute(
+                    "UPDATE session_workspaces SET state = ?3 WHERE owner_id = ?1 AND id = ?2",
+                    params![state.store.owner_id(), id, if removed { "removed" } else { before.as_str() }],
+                )?;
+                ensure!(removed, "host refused removal");
             }
-            _=>anyhow::bail!("removal confirmation pending; admission remains fenced"),
+            _ => anyhow::bail!("removal confirmation pending; admission remains fenced"),
         }
         Ok(())
-    }.await;
+    }
+    .await;
     match result {
         Ok(()) => axum::Json(serde_json::json!({"removed":true})).into_response(),
         Err(err) => (axum::http::StatusCode::CONFLICT, err.to_string()).into_response(),
@@ -814,7 +911,9 @@ pub(crate) async fn discard(
 
 #[cfg(test)]
 mod tests {
-    use super::{BLOCKED_CLEANUP_RETRY_SECS, CLEANUP_JOBS_SQL};
+    use super::{
+        BLOCKED_CLEANUP_RETRY_SECS, CLEANUP_JOBS_SQL, DISCARD_CLAIM_SQL, PREPARE_CLAIM_SQL, PREPARE_RESULT_SQL,
+    };
     use rusqlite::{Connection, params};
 
     #[test]
@@ -856,6 +955,67 @@ mod tests {
         )
         .unwrap();
         assert_eq!(jobs(), ["new", "workspace", "uncertain"]);
+    }
+
+    #[test]
+    fn a_preparation_takes_only_an_unused_failed_worktree_and_writes_only_while_it_holds_it() {
+        let db = database();
+        let claim = |id: &str| db.execute(PREPARE_CLAIM_SQL, params!["owner", id]).unwrap();
+        let state_of = |id: &str| -> String {
+            db.query_row("SELECT state FROM session_workspaces WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        // Ready, with sessions in it: nothing to prepare.
+        assert_eq!(claim("workspace"), 0);
+        db.execute_batch(
+            "UPDATE session_workspaces SET state='failed' WHERE id='workspace';
+            INSERT INTO session_workspaces(owner_id,host_id,id,root,repository,branch,base_commit,state)
+            VALUES('owner','host','kept','/repo/kept','/repo','kept','abc','failed');",
+        )
+        .unwrap();
+        // Failed, but a session works in it.
+        assert_eq!(claim("workspace"), 0);
+        assert_eq!(claim("kept"), 1);
+        assert_eq!(state_of("kept"), "preparing");
+        // Taken: not again, not for removal, not by the cleanup job.
+        assert_eq!(claim("kept"), 0);
+        assert_eq!(db.execute(DISCARD_CLAIM_SQL, params!["owner", "kept"]).unwrap(), 0);
+        assert_eq!(
+            db.prepare(CLEANUP_JOBS_SQL)
+                .unwrap()
+                .query_map(params!["owner", BLOCKED_CLEANUP_RETRY_SECS], |r| r.get::<_, String>(0))
+                .unwrap()
+                .count(),
+            0
+        );
+        // The outcome is written while it holds the worktree, and not after
+        // something else took it.
+        assert_eq!(
+            db.execute(PREPARE_RESULT_SQL, params!["owner", "kept", "ready"])
+                .unwrap(),
+            1
+        );
+        assert_eq!(state_of("kept"), "ready");
+        db.execute("UPDATE session_workspaces SET state='failed' WHERE id='kept'", [])
+            .unwrap();
+        assert_eq!(claim("kept"), 1);
+        db.execute(
+            "UPDATE session_workspaces SET state='cleanup_pending' WHERE id='kept'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            db.execute(PREPARE_RESULT_SQL, params!["owner", "kept", "ready"])
+                .unwrap(),
+            0
+        );
+        assert_eq!(state_of("kept"), "cleanup_pending");
+        // Removal takes a blocked or failed worktree nobody works in.
+        db.execute("UPDATE session_workspaces SET state='failed' WHERE id='kept'", [])
+            .unwrap();
+        assert_eq!(db.execute(DISCARD_CLAIM_SQL, params!["owner", "kept"]).unwrap(), 1);
+        assert_eq!(state_of("kept"), "cleanup_running");
+        assert_eq!(db.execute(DISCARD_CLAIM_SQL, params!["owner", "workspace"]).unwrap(), 0);
     }
 
     #[test]
