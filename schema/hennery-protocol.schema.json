@@ -700,6 +700,11 @@
           "const": "unstable_quota",
           "description": "Account limits: `quota_status` session frames from the adapters'\nunstable `quota/status` and `auth/status` (redesign 2026-12 §11.8).",
           "type": "string"
+        },
+        {
+          "const": "workspace_prepare",
+          "description": "A kept worktree whose preparation failed can be prepared again: the\n`prepare` workspace operation (redesign 2026-12 §6).",
+          "type": "string"
         }
       ]
     },

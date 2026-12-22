@@ -217,8 +217,13 @@ pub(crate) async fn provision(
             "UPDATE session_workspaces SET state='failed',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
             params![state.store.owner_id(), id],
         )?;
-        // A checked-out worktree is kept for another try; a failed checkout left nothing to keep.
-        if result["git_dir"].is_string() {
+        // A checked-out worktree is kept for another try; a failed checkout
+        // left nothing to keep, and a host without `prepare` cannot try again.
+        if result["git_dir"].is_string()
+            && state
+                .hub
+                .has_capability(&request.host_id, hennery_proto::frames::Capability::WorkspacePrepare)
+        {
             return Err(preparation_failure(
                 &id,
                 root,
@@ -342,6 +347,12 @@ pub(crate) async fn prepare(
             anyhow::bail!("{reason}");
         }
         ensure!(state.hub.is_ready(&host), "host offline");
+        ensure!(
+            state
+                .hub
+                .has_capability(&host, hennery_proto::frames::Capability::WorkspacePrepare),
+            "the host needs an update before a preparation can run again"
+        );
         // The worktree's hat must be settled: the rules may have changed
         // since it was made.
         ensure!(

@@ -77,6 +77,9 @@ pub enum Capability {
     /// Account limits: `quota_status` session frames from the adapters'
     /// unstable `quota/status` and `auth/status` (redesign 2026-12 §11.8).
     UnstableQuota,
+    /// A kept worktree whose preparation failed can be prepared again: the
+    /// `prepare` workspace operation (redesign 2026-12 §6).
+    WorkspacePrepare,
 }
 
 /// The longest agent data root a host may report (plan 9d, O12's shape
