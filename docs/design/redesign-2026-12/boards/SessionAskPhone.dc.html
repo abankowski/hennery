@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Session asks, phone</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/hennery/tokens.css">
+<link rel="stylesheet" href="ds/hennery/components/bundle.css">
+<link rel="stylesheet" href="hats.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:var(--hn-accent-fg)}a:hover{color:var(--hn-accent-hover)}
+</style>
+</helmet>
+<div class="phone soft ui-touch hat-robot" data-theme="light" style="min-height: 844px"><header class="phone-head" style="padding-left: 4px"><a href="SessionsPhone.dc.html" class="btn btn-ghost btn-icon" aria-label="Back to Sessions"><svg class="ui-icon" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 19.5 3 12m0 0 7.5-7.5M3 12h18"/></svg></a><div style="min-width: 0; flex: 1"><h1 class="t-label" style="margin: 0; font-size: 15px">Tune gripper force limits</h1><div class="t-small" style="display: flex; gap: 10px; color: var(--hn-fg-3)"><span class="ui-hat hat-robot"><span class="ui-hat-swatch"></span>Robot</span><span>robot-dev</span></div></div><button type="button" class="btn btn-ghost btn-icon" aria-label="More"><svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M6.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM12.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0ZM18.75 12a.75.75 0 1 1-1.5 0 .75.75 0 0 1 1.5 0Z"/></svg></button></header><div class="tr"><div class="tr-in"><div class="tr-ai"><p>The simulation passes. The next step writes the firmware on the left gripper.</p></div><section class="askc" aria-label="Codex asks to run a command"><header><svg class="ui-icon" width="18" height="18" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" d="M11 2a1 1 0 1 0-2 0v6.5a.5.5 0 0 1-1 0V3a1 1 0 1 0-2 0v5.5a.5.5 0 0 1-1 0V5a1 1 0 1 0-2 0v7a7 7 0 1 0 14 0V8a1 1 0 1 0-2 0v3.5a.5.5 0 0 1-1 0V3a1 1 0 1 0-2 0v5.5a.5.5 0 0 1-1 0V2Z" clip-rule="evenodd"/></svg><strong>Codex asks to run a command</strong><span>18:32</span></header><div><pre class="cmdb">make flash-gripper TARGET=left</pre><p>In <span class="t-mono">/home/dev/projects/motion</span> on robot-dev</p><div class="askc-a"><button type="button" class="btn btn-primary">Allow once<kbd>1</kbd></button><button type="button" class="btn btn-secondary">Always allow<kbd>2</kbd></button><button type="button" class="btn btn-secondary">Deny<kbd>3</kbd></button></div></div></section></div></div><div class="tr-cmp"><form class="tr-box"><textarea aria-label="Message" placeholder="Or write what to do instead"></textarea><div style="display: flex; align-items: center; gap: 4px"><button type="button" class="btn btn-ghost btn-icon" aria-label="Attach files"><svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="m18.375 12.739-7.693 7.693a4.5 4.5 0 0 1-6.364-6.364l10.94-10.94A3 3 0 1 1 19.5 7.372L8.552 18.32m.009-.01-.01.01m5.699-9.941-7.81 7.81a1.5 1.5 0 0 0 2.112 2.13"/></svg></button><button type="button" class="btn btn-ghost btn-icon" aria-label="Session settings"><svg class="ui-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><path stroke-linecap="round" stroke-linejoin="round" d="M10.5 6h9.75M10.5 6a1.5 1.5 0 1 1-3 0m3 0a1.5 1.5 0 1 0-3 0M3.75 6H7.5m3 12h9.75m-9.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-3.75 0H7.5m9-6h3.75m-3.75 0a1.5 1.5 0 0 1-3 0m3 0a1.5 1.5 0 0 0-3 0m-9.75 0h9.75"/></svg></button><span class="t-small" style="color: var(--hn-fg-3); margin-left: 4px">Context 38%</span><span style="margin-left: auto; display: flex; gap: 8px"><button type="button" class="btn btn-primary " >Send</button></span></div></form></div></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":390,"height":844}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

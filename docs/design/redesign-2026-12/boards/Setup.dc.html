@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>First start, set up</title>
+<script src="./support.js"></script>
+<link rel="stylesheet" href="ds/hennery/tokens.css">
+<link rel="stylesheet" href="ds/hennery/components/bundle.css">
+<link rel="stylesheet" href="hats.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:var(--hn-accent-fg)}a:hover{color:var(--hn-accent-hover)}
+</style>
+</helmet>
+<div class="auth  hat-slate soft" data-theme="light" style="min-height: 900px"><main class="auth-c"><img src="../design-system/hennery-mark.svg" alt="" width="44" height="44"><h1 class="t-title">Set up Hennery</h1><p class="auth-l">You do this once. Everything can be changed later.</p><div class="field"><label class="field-label" for="s1">Password</label><input id="s1" type="password" class="text-input" value="longenough12"><span class="ui-hint">At least 12 characters.</span></div><div class="field"><label class="field-label" for="s2">Password again</label><input id="s2" type="password" class="text-input" value="longenough12"></div><div class="field"><label class="field-label" for="s3">Address</label><input id="s3" type="url" class="text-input" value="https://hennery.example.com"><span class="ui-hint">Where your browser and your hosts reach Hennery.</span></div><div class="field"><label class="field-label" for="s4">First hat</label><input id="s4" type="text" class="text-input" value="Private"><span class="ui-hint">A hat groups sessions, for example work and private. New sessions go here until you add folders to other hats.</span></div><button type="button" class="btn btn-primary auth-b">Set up</button></main><footer><div class="ui-seg" role="group" aria-label="Theme"><button type="button" aria-pressed="true">System</button><button type="button" aria-pressed="false">Light</button><button type="button" aria-pressed="false">Dark</button></div></footer></div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1100,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

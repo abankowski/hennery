@@ -1,0 +1,43 @@
+{
+ "v": 3,
+ "layout": "files",
+ "createdOnFiles": {
+  "v": 1,
+  "at": "2026-12-21T14:45:00Z"
+ },
+ "title": "Hennery",
+ "namespace": "Hennery",
+ "libraries": [],
+ "sections": {},
+ "groups": [
+  "Logos"
+ ],
+ "assetGroups": {
+  "Logos": {
+   "name": "Logos",
+   "tile": "l",
+   "order": [
+    "hennery-mark.svg"
+   ],
+   "files": {
+    "hennery-mark.svg": {
+     "name": "hennery-mark.svg",
+     "blob": "c35cd3354f026c5b61c0e729075d6c80",
+     "size": 223,
+     "type": "image/svg+xml"
+    }
+   }
+  }
+ },
+ "blobs": {},
+ "docs": {
+  "readme": "project/README.md",
+  "sections": []
+ },
+ "lastChange": {
+  "by": "Artur",
+  "at": "2026-12-21T19:40:00Z",
+  "via": "Claude",
+  "note": "Softer look: raised page, shadows, one hat switch. New: hat switch, usage tile, session row, ticket card, choice card, dialog, breadcrumb."
+ }
+}
