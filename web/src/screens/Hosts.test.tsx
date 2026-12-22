@@ -40,6 +40,17 @@ function card(name: string) {
   return screen.getByRole('listitem', { name })
 }
 
+/** The row's "More" button. */
+function more(row: HTMLElement) {
+  return within(row).getByRole('button', { name: /^More for / })
+}
+
+/** Opens the row's menu and picks `item` from it. */
+async function pick(row: HTMLElement, item: 'Rename' | 'Revoke') {
+  await userEvent.click(more(row))
+  await userEvent.click(within(row).getByRole('menuitem', { name: item }))
+}
+
 const sent = (server: ReturnType<typeof stubServer>, method: string, path: string) =>
   server.sent.filter((s) => s.method === method && s.path === path)
 
@@ -54,15 +65,35 @@ describe('the host list', () => {
     })
     const laptop = await screen.findByRole('listitem', { name: 'laptop' })
     expect(within(laptop).getByText('Online')).toBeInTheDocument()
-    expect(within(laptop).getByText('linux-x64')).toBeInTheDocument()
+    expect(within(laptop).getByTitle('linux-x64')).toHaveTextContent(/^Linux, paired /)
     await waitFor(() => expect(within(laptop).getAllByText('Personal').length).toBeGreaterThan(0))
     const build = card('build box')
     expect(within(build).getByText('Offline')).toBeInTheDocument()
     expect(within(build).getByText('0.2.0')).toBeInTheDocument()
+    expect(within(build).getByTitle('linux-x64')).toHaveTextContent(/^Linux, last seen /)
     const old = card('old box')
     expect(within(old).getByText('Revoked')).toBeInTheDocument()
     expect(within(old).queryByRole('button')).toBeNull()
-    expect(within(laptop).getByRole('button', { name: 'Revoke' })).toBeInTheDocument()
+    expect(within(old).getByTitle('linux-x64')).toHaveTextContent(/^Linux, revoked /)
+    await userEvent.click(more(laptop))
+    expect(within(laptop).getByRole('menuitem', { name: 'Revoke' })).toBeInTheDocument()
+    expect(within(laptop).getByRole('menuitem', { name: 'Rename' })).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(within(laptop).queryByRole('menu')).toBeNull()
+    expect(more(laptop)).toHaveFocus()
+  })
+
+  it('tells which host runs an older Hennery, without worktrees and file attachments', async () => {
+    open({
+      'GET /api/hosts': json(200, [
+        host({ host_id: 'host-1', name: 'laptop', capabilities: ['workspaces', 'files', 'resolve_path'] }),
+        host({ host_id: 'host-2', name: 'robot-dev', capabilities: ['resolve_path'] }),
+        host({ host_id: 'host-3', name: 'old box', capabilities: [], revoked_at: '2026-10-02T11:00:00Z' }),
+      ]),
+    })
+    await screen.findByRole('listitem', { name: 'laptop' })
+    expect(document.querySelector('.ui-callout-info')).toHaveTextContent('robot-dev has an older version. Update Hennery there to use worktrees and file attachments.')
+    expect(document.querySelectorAll('.ui-callout-info')).toHaveLength(1)
   })
 
   it('renders a host name as escaped, isolated text', async () => {
@@ -83,7 +114,7 @@ describe('the host list', () => {
   })
 
   it('has every button and picker at least 44 px tall under 768 px', async () => {
-    const unload = loadManageCss()
+    const unload = loadManageCss(['src/components/ui/ui.css', 'src/styles/connections.css'])
     try {
       open({
         'GET /api/hosts': json(200, [host()]),
@@ -91,11 +122,15 @@ describe('the host list', () => {
       })
       const laptop = await screen.findByRole('listitem', { name: 'laptop' })
       await waitFor(() => expect(within(laptop).getByRole('option', { name: 'Work' })).toBeInTheDocument())
-      const page = document.querySelector('.manage')!
+      const page = document.querySelector('.sp')!
       expect(shortTargets(page)).toEqual([])
       await userEvent.click(screen.getByRole('button', { name: 'Add host' }))
       expect(await screen.findByLabelText('Pairing command')).toBeInTheDocument()
-      await userEvent.click(within(laptop).getByRole('button', { name: 'Rename' }))
+      expect(shortTargets(screen.getByRole('dialog', { name: 'Add a host' }))).toEqual([])
+      await userEvent.click(screen.getByRole('button', { name: 'Hide the code' }))
+      await userEvent.click(more(laptop))
+      expect(shortTargets(page)).toEqual([])
+      await userEvent.click(within(laptop).getByRole('menuitem', { name: 'Rename' }))
       expect(shortTargets(page)).toEqual([])
     } finally {
       unload()
@@ -139,10 +174,11 @@ describe('adding a host', () => {
     const command = await screen.findByLabelText('Pairing command')
     expect(command).toHaveTextContent('hennery host join https://hennery.example.com ABCD-EFGH')
     // The command runs as shown: `host join` takes the platform's data
-    // directory when given none, so the panel names no option to add.
-    const panel = screen.getByRole('region', { name: 'Add a host' })
+    // directory when given none, so the dialog names no option to add.
+    const panel = screen.getByRole('dialog', { name: 'Add a host' })
     expect(panel).toContainElement(command)
-    expect(panel).toHaveTextContent('keeps it out of your shell history')
+    expect(panel).toHaveTextContent('stays out of your shell history')
+    expect(within(panel).getByRole('status', { name: '' })).toHaveTextContent('Waiting for the computer to connect')
     expect(panel).not.toHaveTextContent(/--data-dir|HENNERY_HOST_DATA_DIR/)
     expect(sent(server, 'POST', '/api/hosts/pairing-codes')).toHaveLength(2)
     expect(screen.getByRole('timer').textContent).toMatch(/^(10:00|9:5\d)$/)
@@ -191,7 +227,7 @@ describe('adding a host', () => {
     })
     expect(await screen.findByText('The code has expired. Add a host again for a new one.')).toBeInTheDocument()
     expect(add).toBeEnabled()
-    await userEvent.click(add)
+    await userEvent.click(screen.getByRole('button', { name: 'New code' }))
     expect(await screen.findByLabelText('Pairing command')).toHaveTextContent('JKLM-NPQR')
     expect(screen.getByRole('timer').textContent).toMatch(/^(10:00|9:5\d)$/)
     expect(document.body.textContent).not.toContain('ABCD-EFGH')
@@ -286,15 +322,16 @@ describe('adding a host', () => {
     expect(document.body.textContent).not.toContain('ABCD-EFGH')
   })
 
-  it('hides the code when the panel closes', async () => {
+  it('hides the code when the dialog closes', async () => {
     open({
       'GET /api/hosts': json(200, [host()]),
       'POST /api/hosts/pairing-codes': json(201, { code: 'ABCD-EFGH', expires_at: new Date(Date.now() + 600_000).toISOString() }),
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Add host' }))
     expect(await screen.findByLabelText('Pairing command')).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Hide the code' }))
     expect(document.body.textContent).not.toContain('ABCD-EFGH')
+    expect(screen.getByRole('button', { name: 'Add host' })).toHaveFocus()
   })
 
   it('shows a refusal, and no code', async () => {
@@ -332,7 +369,7 @@ describe('changing a host', () => {
       'GET /api/hosts': json(200, [host()]),
       'PATCH /api/hosts/host-1': [STEP_UP, json(200, host({ name: 'desk' }))],
     })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Rename' }))
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Rename')
     const input = screen.getByLabelText('New name')
     await userEvent.clear(input)
     await userEvent.type(input, 'desk')
@@ -347,39 +384,39 @@ describe('changing a host', () => {
     expect(screen.queryByRole('dialog')).toBeNull()
   })
 
-  it('returns focus to Rename after a rename, done or cancelled', async () => {
+  it('returns focus to More after a rename, done or cancelled', async () => {
     open({
       'GET /api/hosts': json(200, [host()]),
       'PATCH /api/hosts/host-1': json(200, host({ name: 'desk' })),
     })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Rename' }))
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Rename')
     await userEvent.type(screen.getByLabelText('New name'), ' 2')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await userEvent.click(within(await screen.findByRole('dialog', { name: 'Rename this host?' })).getByRole('button', { name: 'Cancel' }))
-    expect(within(card('laptop')).getByRole('button', { name: 'Rename' })).toHaveFocus()
-    await userEvent.click(within(card('laptop')).getByRole('button', { name: 'Rename' }))
+    expect(more(card('laptop'))).toHaveFocus()
+    await pick(card('laptop'), 'Rename')
     await userEvent.type(screen.getByLabelText('New name'), ' 2')
     await userEvent.click(screen.getByRole('button', { name: 'Save' }))
     await userEvent.click(within(await screen.findByRole('dialog', { name: 'Rename this host?' })).getByRole('button', { name: 'Rename' }))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(within(card('desk')).getByRole('button', { name: 'Rename' })).toHaveFocus()
+    expect(more(card('desk'))).toHaveFocus()
   })
 
   it('sends no rename when the trimmed name is empty or unchanged', async () => {
     const server = open({ 'GET /api/hosts': json(200, [host()]) })
     const laptop = await screen.findByRole('listitem', { name: 'laptop' })
     for (const typed of ['laptop  ', '   ']) {
-      await userEvent.click(within(laptop).getByRole('button', { name: 'Rename' }))
+      await pick(laptop, 'Rename')
       const input = screen.getByLabelText('New name')
       await userEvent.clear(input)
       await userEvent.type(input, typed)
       await userEvent.click(screen.getByRole('button', { name: 'Save' }))
       expect(screen.queryByRole('dialog')).toBeNull()
-      expect(within(laptop).getByRole('button', { name: 'Rename' })).toHaveFocus()
+      expect(more(laptop)).toHaveFocus()
     }
-    await userEvent.click(within(laptop).getByRole('button', { name: 'Rename' }))
+    await pick(laptop, 'Rename')
     await userEvent.click(screen.getByRole('button', { name: 'Cancel' }))
-    expect(within(laptop).getByRole('button', { name: 'Rename' })).toHaveFocus()
+    expect(more(laptop)).toHaveFocus()
     expect(sent(server, 'PATCH', '/api/hosts/host-1')).toHaveLength(0)
   })
 
@@ -388,10 +425,17 @@ describe('changing a host', () => {
       'GET /api/hosts': json(200, [host()]),
       'DELETE /api/hosts/host-1': json(200, host({ connected: false, revoked_at: '2026-10-02T12:00:00Z' })),
     })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Revoke' }))
-    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Revoke this host?' })).getByRole('button', { name: 'Revoke' }))
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Revoke')
+    await userEvent.click(within(await screen.findByRole('dialog', { name: 'Revoke laptop?' })).getByRole('button', { name: 'Revoke' }))
     await waitFor(() => expect(within(card('laptop')).getByText('Revoked')).toBeInTheDocument())
     expect(within(card('laptop')).getByRole('heading', { name: 'laptop' })).toHaveFocus()
+  })
+
+  it('warns in the confirmation when the host is offline, its agents stopping only when it is back', async () => {
+    open({ 'GET /api/hosts': json(200, [host({ connected: false })]) })
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Revoke')
+    const confirm = await screen.findByRole('dialog', { name: 'Revoke laptop?' })
+    expect(confirm.querySelector('.ui-callout-warn')).toHaveTextContent('laptop is offline. Agents running there stop only when it connects again.')
   })
 
   it('revokes it after a confirmation that says its agents stop when it next connects', async () => {
@@ -399,9 +443,9 @@ describe('changing a host', () => {
       'GET /api/hosts': json(200, [host()]),
       'DELETE /api/hosts/host-1': [STEP_UP, json(200, host({ connected: false, revoked_at: '2026-10-02T12:00:00Z' }))],
     })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Revoke' }))
-    const confirm = await screen.findByRole('dialog', { name: 'Revoke this host?' })
-    expect(confirm).toHaveTextContent('Agents it is running stop only when it next connects')
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Revoke')
+    const confirm = await screen.findByRole('dialog', { name: 'Revoke laptop?' })
+    expect(confirm).toHaveTextContent('Agents running there stop only when it next connects')
     await userEvent.click(within(confirm).getByRole('button', { name: 'Revoke' }))
     await stepUp()
     await waitFor(() => expect(within(card('laptop')).getByText('Revoked')).toBeInTheDocument())
@@ -410,17 +454,17 @@ describe('changing a host', () => {
 
   it('sends nothing when the confirmation is cancelled', async () => {
     const server = open({ 'GET /api/hosts': json(200, [host()]) })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Revoke' }))
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Revoke')
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }))
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(sent(server, 'DELETE', '/api/hosts/host-1')).toHaveLength(0)
-    expect(within(card('laptop')).getByRole('button', { name: 'Revoke' })).toHaveFocus()
+    expect(more(card('laptop'))).toHaveFocus()
   })
 
   it('keeps focus inside the confirmation, Tab cycling through its buttons', async () => {
     open({ 'GET /api/hosts': json(200, [host()]) })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Revoke' }))
-    const confirm = await screen.findByRole('dialog', { name: 'Revoke this host?' })
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Revoke')
+    const confirm = await screen.findByRole('dialog', { name: 'Revoke laptop?' })
     expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus()
     await userEvent.tab()
     expect(within(confirm).getByRole('button', { name: 'Revoke' })).toHaveFocus()
@@ -432,12 +476,12 @@ describe('changing a host', () => {
 
   it('keeps the confirmation open with the reason when the step-up is cancelled', async () => {
     const server = open({ 'GET /api/hosts': json(200, [host()]), 'DELETE /api/hosts/host-1': STEP_UP })
-    await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Revoke' }))
+    await pick(await screen.findByRole('listitem', { name: 'laptop' }), 'Revoke')
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' }))
     const stepUpDialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
     await userEvent.click(within(stepUpDialog).getByRole('button', { name: 'Cancel' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not confirmed.')
-    const confirm = screen.getByRole('dialog', { name: 'Revoke this host?' })
+    const confirm = screen.getByRole('dialog', { name: 'Revoke laptop?' })
     expect(sent(server, 'DELETE', '/api/hosts/host-1')).toHaveLength(1)
     // Focus came back into the confirmation, so Escape still closes it.
     expect(confirm.contains(document.activeElement)).toBe(true)
@@ -452,7 +496,7 @@ describe('changing a host', () => {
     })
     const laptop = await screen.findByRole('listitem', { name: 'laptop' })
     await waitFor(() => expect(within(laptop).getByRole('option', { name: 'Work' })).toBeInTheDocument())
-    await userEvent.selectOptions(within(laptop).getByLabelText('Default hat'), 'hat-b')
+    await userEvent.selectOptions(within(laptop).getByLabelText('Default hat on laptop'), 'hat-b')
     const confirm = await screen.findByRole('dialog', { name: 'Change this host’s default hat?' })
     expect(confirm).toHaveTextContent('resuming one is refused until it is re-assigned')
     await userEvent.click(within(confirm).getByRole('button', { name: 'Change' }))
