@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import UsageTiles, { cardPlace } from './UsageTiles'
 import type { AccountUsage, UsageAccounts } from '../generated/protocol'
 import { hat } from '../test-fixtures'
@@ -51,6 +51,19 @@ describe('the rail\'s usage rings', () => {
     fireEvent.mouseEnter(stale)
     const card = screen.getByRole('dialog', { name: 'Claude Stale' })
     expect(within(card).getByText('Renewed')).toBeVisible(); expect(within(card).queryByRole('meter')).toBeNull()
+  })
+  it('on a touch screen the first tap opens the card and the second goes to the usage page', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('coarse'), media: query, addEventListener() {}, removeEventListener() {} }))
+    try {
+      history.replaceState(null, '', '/sessions')
+      render(<UsageTiles usage={USAGE} hats={HATS} hosts={null} hat="" now={NOW} />)
+      const max = screen.getByRole('link', { name: /^Claude Max/ })
+      fireEvent.click(max)
+      expect(screen.getByRole('dialog', { name: 'Claude Max' })).toBeVisible()
+      expect(location.pathname).toBe('/sessions')
+      fireEvent.click(max)
+      expect(location.pathname).toBe('/settings/usage')
+    } finally { vi.unstubAllGlobals() }
   })
   it('opens the account\'s card on hover or focus and closes it on Escape', async () => {
     render(<UsageTiles usage={USAGE} hats={HATS} hosts={null} hat="" now={NOW} />)

@@ -122,6 +122,35 @@ it('acknowledges only filtered changes using their observed versions across page
     tickets: [{ id: late.id, version: late.version }],
   }))
 })
+it('marks each hat’s changed tickets with that hat, and says what could not be marked', async () => {
+  const other = '/api/hats/hat-other'
+  const elsewhere = { ...ticket, id: 'ticket-2', hat_id: 'hat-other', title: 'Validate report', version: 5, reviewed_version: 2 }
+  const server = open('', {
+    'GET /api/hats': json(200, [hat(), hat({ id: 'hat-other', name: 'Other' })]),
+    ['GET ' + other + '/tickets?limit=100']: json(200, { tickets: [elsewhere], next_cursor: null }),
+    ['POST ' + base + '/tickets/reviewed']: json(204),
+    ['POST ' + other + '/tickets/reviewed']: json(500, { code: 'internal', message: 'The other hat did not answer.' }),
+  })
+  await screen.findByText(elsewhere.title)
+  await userEvent.click(screen.getByRole('button', { name: /^Changed/ }))
+  await userEvent.click(screen.getByRole('button', { name: 'Mark 2 reviewed' }))
+  await waitFor(() => expect(server.sent.filter((r) => r.method === 'POST' && r.path.endsWith('/reviewed'))).toHaveLength(2))
+  expect(server.sent.find((r) => r.method === 'POST' && r.path === base + '/tickets/reviewed')?.body).toEqual({ tickets: [{ id: ticket.id, version: ticket.version }] })
+  expect(server.sent.find((r) => r.method === 'POST' && r.path === other + '/tickets/reviewed')?.body).toEqual({ tickets: [{ id: elsewhere.id, version: elsewhere.version }] })
+  expect(await screen.findByRole('status')).toHaveTextContent('Marked 1 reviewed. Those of Other could not be marked.')
+  expect(screen.getByRole('alert')).toHaveTextContent('The other hat did not answer.')
+})
+it('takes a quick request of several lines, titled by the first; Enter sends it', async () => {
+  const server = open('', { ['POST ' + base + '/tickets']: json(201, ticket) })
+  const field = await screen.findByLabelText('Quick request')
+  await userEvent.type(field, 'Check #42{Shift>}{Enter}{/Shift}then fix the failing check')
+  expect(field).toHaveValue('Check #42\nthen fix the failing check')
+  expect(server.sent.filter((r) => r.method === 'POST')).toHaveLength(0)
+  await userEvent.type(field, '{Enter}')
+  await waitFor(() => expect(server.sent.find((r) => r.method === 'POST' && r.path.endsWith('/tickets'))?.body).toMatchObject({
+    title: 'Check #42', original_request: 'Check #42\nthen fix the failing check',
+  }))
+})
 it('requires a new check when a proposed enabled rule changes', async () => {
   const preview = base + '/work-rules/preview'
   const server = open('view=rules', {
@@ -542,6 +571,21 @@ it('saves what quick requests may do with the rest of the runner unchanged', asy
   await waitFor(() => expect(server.sent.find(r => r.method === 'PUT')?.body).toEqual({ revision: 5, enabled: true, concurrency: 2, host_id: 'host-1', cwd: '/srv/app', agent: 'codex', quick_request_authority: 'Old policy, merged only after approval' }))
 })
 
+it('clears what quick requests may do with an empty text, and shows what the collector kept instead', async () => {
+  const runner = { revision: 5, enabled: true, concurrency: 2, host_id: 'host-1', cwd: '/srv/app', agent: 'codex', quick_request_authority: 'Old policy' }
+  const server = open('view=rules', {
+    ['GET ' + base + '/work/runner?project=default']: json(200, runner),
+    ['PUT ' + base + '/work/runner?project=default']: json(200, { ...runner, revision: 6 }),
+  })
+  const policy = await screen.findByRole('form', { name: 'What quick requests may do' })
+  const text = within(policy).getByRole('textbox')
+  await userEvent.clear(text)
+  await userEvent.click(within(policy).getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(server.sent.find(r => r.method === 'PUT')?.body).toMatchObject({ quick_request_authority: '' }))
+  expect(await within(policy).findByRole('alert')).toHaveTextContent('The collector kept a different text; it is shown now.')
+  expect(text).toHaveValue('Old policy')
+  expect(within(policy).queryByRole('status')).toBeNull()
+})
 it('keeps URL project scope and supports explicit entry of a new project', async () => {
   const server = open('view=rules&project=url-project', {
     ['GET ' + base + '/work/runner?project=url-project']: json(200, null),

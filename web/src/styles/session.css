@@ -836,6 +836,7 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
 .left strong { display:block; font:500 14px/20px var(--font-display); color:var(--hn-fg-1); overflow-wrap:anywhere; }
 .left span { display:block; font:400 13px/18px var(--font-body); color:var(--hn-fg-2); overflow-wrap:anywhere; }
 .left li > .btn { flex:none; }
+.gone-draft { display:block; margin-top:4px; max-height:160px; overflow:auto; white-space:pre-wrap; overflow-wrap:anywhere; user-select:text; -webkit-user-select:text; }
 .left code { font:400 13px/18px var(--font-data); }
 .left a { color:var(--hn-accent-fg); }
 .gone-a { display:flex; flex-wrap:wrap; gap:8px; margin-top:12px; }

@@ -190,7 +190,7 @@ describe('SessionView: deleting the session', () => {
     expect(r.changes()).toEqual(['DELETE /api/sessions/s1'])
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(screen.getByRole('heading', { name: 'What is left' })).toBeInTheDocument()
-    expect(left()).toEqual(['You had not sent a message “half written”'])
+    expect(left()).toEqual(['You had not sent a message half written'])
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
     await waitFor(() => expect(r.onRemoved).toHaveBeenCalledWith('s1'))
     expect(loadDraft('s1')).toBe('half written')
@@ -298,7 +298,7 @@ describe('SessionView: deleting the session', () => {
     await confirmDelete(r)
     await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)
     expect(left()).toEqual(['The branch payout-retries is kept Its worktree is removed when nobody uses it. See worktrees'])
-    expect(screen.getByRole('link', { name: 'See worktrees' })).toHaveAttribute('href', '/settings')
+    expect(screen.getByRole('link', { name: 'See worktrees' })).toHaveAttribute('href', '/settings/worktrees')
   })
 
   it('a server that answers 204 deletes with nothing to say: back to the list', async () => {

@@ -334,7 +334,7 @@ describe('SessionView', () => {
     const items = screen.getAllByRole('listitem').map(li => [li.querySelector('strong'), li.querySelector('div > span')].map(el => el?.textContent?.replace(/\s+/g, ' ').trim()).join(' '))
     expect(items).toEqual([
       'The branch kept-branch is kept Its worktree is removed when nobody uses it. See worktrees',
-      'You had not sent a message “not yet sent”',
+      'You had not sent a message not yet sent',
     ])
     expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
     expect(sessionStorage.getItem(`hennery.draft.${ID}`)).toBe('not yet sent')

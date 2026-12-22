@@ -82,7 +82,7 @@ export function leftoversOf(s: Sources): Leftover[] {
       key: 'workspace',
       icon: 'code-bracket',
       title: <>The branch <code><bdi>{workspace.branch}</bdi></code> is kept</>,
-      detail: <>Its worktree is removed when nobody uses it. <Link to={PATH.settings}>See worktrees</Link></>,
+      detail: <>Its worktree is removed when nobody uses it. <Link to={PATH.worktrees}>See worktrees</Link></>,
     })
   }
   if (s.draft && s.draft.trim() !== '') {
@@ -90,7 +90,9 @@ export function leftoversOf(s: Sources): Leftover[] {
       key: 'draft',
       icon: 'chat-bubble-left',
       title: 'You had not sent a message',
-      detail: <>“<bdi>{s.draft.length > 240 ? `${s.draft.slice(0, 240)}…` : s.draft}</bdi>”</>,
+      // Whole, and selectable: when the clipboard is out of reach it is
+      // what the draft can be taken from.
+      detail: <span className="gone-draft" tabIndex={0}><bdi>{s.draft}</bdi></span>,
       copy: s.draft,
     })
   }
