@@ -468,3 +468,176 @@ async fn a_silent_host_keeps_the_preparation_taken_until_the_cleanup_gives_it_up
     assert_eq!(body["workspace"]["exit_code"], 2, "{body}");
     state.shutdown.cancel();
 }
+
+/// Starting in a kept worktree ("Start without it", `workspace: {existing}`)
+/// takes the worktree while the host is asked about it, so that a
+/// preparation or removal cannot run alongside, writes `ready` only if it
+/// still holds it, and gives it back when the adoption fails.
+#[tokio::test]
+async fn adopting_a_kept_worktree_takes_it_and_writes_only_while_it_holds_it() {
+    use hennery_host::identity::HostKey;
+    use hennery_kernel::hosts::Enrollment;
+    use hennery_proto::frames::{Capabilities, Capability, CollectorFrame, HostFrame};
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let hosts = Hosts::open(&db).unwrap();
+    hosts
+        .register(
+            "host",
+            &Enrollment {
+                public_key: HostKey::from_seed([11; 32]).public_key_hex(),
+                name: "Host".into(),
+                platform: "test".into(),
+                host_version: "test".into(),
+            },
+            0,
+        )
+        .unwrap();
+    let state = AppState::new(Store::open(&db).unwrap(), hosts, Operator::open(&db).unwrap());
+    let client = hennery_testkit::operator_client(&state.operator);
+    let rows = rusqlite::Connection::open(&db).unwrap();
+    state
+        .store
+        .register_workspace(WorkspaceRegistration {
+            id: "kept",
+            host_id: "host",
+            root: "/repo/kept",
+            repository: "/repo/.git",
+            profile_source: "/repo",
+            branch: "hennery/task",
+            base_commit: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        })
+        .unwrap();
+    rows.execute("UPDATE session_workspaces SET state = 'failed' WHERE id = 'kept'", [])
+        .unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    tokio::spawn(hennery_sessions::serve(listener, state.clone()));
+    let state_of = || -> String {
+        rows.query_row("SELECT state FROM session_workspaces WHERE id = 'kept'", [], |r| {
+            r.get(0)
+        })
+        .unwrap()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<CollectorFrame>();
+    let registration = state
+        .hub
+        .register(
+            "host",
+            tx,
+            Capabilities(vec![
+                Capability::Workspaces,
+                Capability::WorkspacePrepare,
+                Capability::ResolvePath,
+            ]),
+            Default::default(),
+        )
+        .expect("no live connection for host");
+    let conn = registration.conn_id;
+    state.hub.mark_ready("host", conn);
+    let start = || {
+        let client = client.clone();
+        let url = url.clone();
+        tokio::spawn(async move {
+            let response = client
+                .post(format!("{url}/api/sessions"))
+                .json(
+                    &serde_json::json!({"host_id":"host","agent":"fake","cwd":"/repo","workspace":{"existing":"kept"}}),
+                )
+                .send()
+                .await
+                .unwrap();
+            (response.status().as_u16(), response.text().await.unwrap())
+        })
+    };
+    /// The next frame the host hears, within ten seconds.
+    async fn heard(rx: &mut tokio::sync::mpsc::UnboundedReceiver<CollectorFrame>) -> CollectorFrame {
+        tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv())
+            .await
+            .expect("the host hears the collector")
+            .unwrap()
+    }
+    /// The host's answer to a path to resolve: it exists, as given.
+    fn resolved(frame: CollectorFrame) -> HostFrame {
+        match frame {
+            CollectorFrame::ResolvePath { request_id, path } => HostFrame::ResolvedPath {
+                request_id,
+                canonical: path,
+                exists: true,
+                is_dir: true,
+            },
+            other => panic!("expected a path to resolve, got {other:?}"),
+        }
+    }
+    /// The request id of the worktree inspection the host was asked for.
+    fn inspected(frame: CollectorFrame) -> String {
+        match frame {
+            CollectorFrame::Workspace { request_id, operation } => {
+                assert_eq!(operation["kind"], "inspect", "{operation}");
+                request_id
+            }
+            other => panic!("expected a workspace inspection, got {other:?}"),
+        }
+    }
+
+    // While the host is asked, the worktree is taken: a preparation and a
+    // removal are refused, and nothing else may write it.
+    let pending = start();
+    state.hub.probe_reply("host", conn, resolved(heard(&mut rx).await));
+    let request = inspected(heard(&mut rx).await);
+    assert_eq!(state_of(), "preparing", "the adoption holds the worktree");
+    let response = client
+        .post(format!("{url}/api/workspaces/kept/prepare"))
+        .json(&serde_json::json!({"files": []}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    let response = client
+        .post(format!("{url}/api/workspaces/kept/discard"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    assert_eq!(state_of(), "preparing");
+    // The host says the worktree came from another folder: given back as it was.
+    state.hub.probe_reply(
+        "host",
+        conn,
+        HostFrame::WorkspaceResult {
+            request_id: request,
+            result: serde_json::json!({"root":"/repo/kept","request":{"source":"/elsewhere"},"cwd":"/repo/kept"}),
+        },
+    );
+    let (status, body) = pending.await.unwrap();
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("another folder"), "{body}");
+    assert_eq!(state_of(), "failed", "a failed adoption gives the worktree back");
+
+    // A good answer makes it ready, and the start goes to the host in it.
+    let pending = start();
+    state.hub.probe_reply("host", conn, resolved(heard(&mut rx).await));
+    let request = inspected(heard(&mut rx).await);
+    state.hub.probe_reply(
+        "host",
+        conn,
+        HostFrame::WorkspaceResult {
+            request_id: request,
+            result: serde_json::json!({"root":"/repo/kept","request":{"source":"/repo"},"cwd":"/repo/kept"}),
+        },
+    );
+    let started = loop {
+        match heard(&mut rx).await {
+            CollectorFrame::StartSession { cwd, .. } => break cwd,
+            frame @ CollectorFrame::ResolvePath { .. } => state.hub.probe_reply("host", conn, resolved(frame)),
+            _ => {}
+        }
+    };
+    assert_eq!(started, "/repo/kept");
+    assert_eq!(state_of(), "ready");
+    // The host goes away before it answers the start: the request ends.
+    state.hub.unregister("host", conn);
+    let (status, body) = pending.await.unwrap();
+    assert_ne!(status, 200, "{body}");
+    state.shutdown.cancel();
+}

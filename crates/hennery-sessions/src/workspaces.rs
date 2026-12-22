@@ -17,7 +17,15 @@ const PREPARING_STALE_SQL: &str = "UPDATE session_workspaces SET state='failed'
 const PREPARE_CLAIM_SQL: &str = "UPDATE session_workspaces SET state='preparing',last_attempt=unixepoch()
     WHERE owner_id = ?1 AND id = ?2 AND state='failed'
     AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id = ?1 AND m.workspace_id = ?2)";
-/// Write what the preparation came to, unless the worktree moved on meanwhile.
+/// Take a kept worktree for a start in it (`adopt`): one whose state is
+/// still what the caller saw (`failed` or `ready`) and that no session works
+/// in, and only once at a time. It is `preparing` meanwhile, like one being
+/// prepared, so that nothing else runs in it.
+const ADOPT_CLAIM_SQL: &str = "UPDATE session_workspaces SET state='preparing',last_attempt=unixepoch()
+    WHERE owner_id = ?1 AND id = ?2 AND host_id = ?3 AND state = ?4 AND state IN ('failed','ready')
+    AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id = ?1 AND m.workspace_id = ?2)";
+/// Write what the preparation (or adoption) came to, unless the worktree
+/// moved on meanwhile.
 const PREPARE_RESULT_SQL: &str = "UPDATE session_workspaces SET state = ?3,last_attempt=unixepoch()
     WHERE owner_id = ?1 AND id = ?2 AND state='preparing'";
 /// Take a kept worktree for removal: one that is blocked or whose
@@ -25,6 +33,12 @@ const PREPARE_RESULT_SQL: &str = "UPDATE session_workspaces SET state = ?3,last_
 const DISCARD_CLAIM_SQL: &str = "UPDATE session_workspaces SET state='cleanup_running',last_attempt=unixepoch()
     WHERE owner_id = ?1 AND id = ?2 AND state IN ('blocked','failed')
     AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id = ?1 AND m.workspace_id = ?2)";
+/// Provisioning can succeed before launch admission later fails. Give
+/// admission ten minutes, then reclaim only unused registered workspaces. A
+/// kept worktree made ready again (adopted or prepared: `last_attempt` is
+/// then) gets its ten minutes too.
+const UNUSED_READY_SQL: &str = "UPDATE session_workspaces SET state='cleanup_pending' WHERE owner_id = ?1 AND state='ready'
+    AND created_at<unixepoch()-600 AND last_attempt<unixepoch()-600 AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id=session_workspaces.owner_id AND m.workspace_id=session_workspaces.id)";
 const CLEANUP_JOBS_SQL: &str = "SELECT id,host_id,repository,root FROM session_workspaces w WHERE owner_id = ?1
     AND state IN ('cleanup_pending','blocked','failed','cleanup_running')
     AND (state <> 'blocked' OR last_attempt <= unixepoch() - ?2)
@@ -219,8 +233,10 @@ pub(crate) async fn provision(
         params![state.store.owner_id(), id],
     )?;
     if let Some(message) = result["error"].as_str() {
+        // Registered `ready` a moment ago under a fresh id: nothing else can
+        // have taken it, and the write says so rather than assume it.
         state.store.conn().execute(
-            "UPDATE session_workspaces SET state='failed',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
+            "UPDATE session_workspaces SET state='failed',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2 AND state='ready'",
             params![state.store.owner_id(), id],
         )?;
         // A checked-out worktree is kept for another try; a failed checkout
@@ -288,38 +304,60 @@ pub(crate) async fn adopt(
         state.hosts.session_hat(host_id, &root)? == hat,
         "workspace hat mismatch"
     );
-    let request = uuid::Uuid::now_v7().to_string();
-    let answer = state
-        .hub
-        .probe(
-            host_id,
-            &request,
-            CollectorFrame::Workspace {
-                request_id: request.clone(),
-                operation: operator_workspace_operation(
-                    serde_json::json!({"kind":"inspect","id":workspace_id,"source":repository}),
-                    state
-                        .hub
-                        .has_capability(host_id, hennery_proto::frames::Capability::OperatorWorkspaces),
-                ),
-            },
-            std::time::Duration::from_secs(15),
-        )
-        .await
-        .map_err(|e| anyhow::anyhow!("workspace delivery: {e:?}"))?;
-    let HostFrame::WorkspaceResult { result, .. } = answer else {
-        anyhow::bail!("invalid workspace response")
-    };
+    // From here the worktree is taken (`preparing`): the one statement
+    // checks that it is still as read above and that no session works in
+    // it, so a preparation or removal cannot run alongside the host's
+    // inspection. It is given back as it was if the adoption fails, and
+    // made ready only if it is still held.
     ensure!(
-        result["root"].as_str() == Some(root.as_str())
-            && result["request"]["source"].as_str() == Some(source.canonical.as_str()),
-        "the worktree was made from another folder"
+        state.store.conn().execute(
+            ADOPT_CLAIM_SQL,
+            params![state.store.owner_id(), workspace_id, host_id, workspace_state],
+        )? == 1,
+        "the worktree was taken meanwhile"
     );
-    let cwd = result["cwd"].as_str().unwrap_or(&root).to_owned();
-    state.store.conn().execute(
-        "UPDATE session_workspaces SET state='ready',last_attempt=unixepoch() WHERE owner_id = ?1 AND id = ?2",
-        params![state.store.owner_id(), workspace_id],
-    )?;
+    let inspected: anyhow::Result<String> = async {
+        let request = uuid::Uuid::now_v7().to_string();
+        let answer = state
+            .hub
+            .probe(
+                host_id,
+                &request,
+                CollectorFrame::Workspace {
+                    request_id: request.clone(),
+                    operation: operator_workspace_operation(
+                        serde_json::json!({"kind":"inspect","id":workspace_id,"source":repository}),
+                        state
+                            .hub
+                            .has_capability(host_id, hennery_proto::frames::Capability::OperatorWorkspaces),
+                    ),
+                },
+                std::time::Duration::from_secs(15),
+            )
+            .await
+            .map_err(|e| anyhow::anyhow!("workspace delivery: {e:?}"))?;
+        let HostFrame::WorkspaceResult { result, .. } = answer else {
+            anyhow::bail!("invalid workspace response")
+        };
+        ensure!(
+            result["root"].as_str() == Some(root.as_str())
+                && result["request"]["source"].as_str() == Some(source.canonical.as_str()),
+            "the worktree was made from another folder"
+        );
+        Ok(result["cwd"].as_str().unwrap_or(&root).to_owned())
+    }
+    .await;
+    let next = if inspected.is_ok() {
+        "ready"
+    } else {
+        workspace_state.as_str()
+    };
+    let written = state
+        .store
+        .conn()
+        .execute(PREPARE_RESULT_SQL, params![state.store.owner_id(), workspace_id, next])?;
+    let cwd = inspected?;
+    ensure!(written == 1, "the worktree was taken meanwhile");
     Ok(cwd)
 }
 
@@ -726,10 +764,7 @@ async fn recover_provisioning(state: &crate::AppState) -> Result<()> {
             )?;
         }
     }
-    // Provisioning can succeed before launch admission later fails. Give
-    // admission ten minutes, then reclaim only unused registered workspaces.
-    state.store.conn().execute("UPDATE session_workspaces SET state='cleanup_pending' WHERE owner_id = ?1 AND state='ready'
-        AND created_at<unixepoch()-600 AND NOT EXISTS(SELECT 1 FROM session_workspace_members m WHERE m.owner_id=session_workspaces.owner_id AND m.workspace_id=session_workspaces.id)", [state.store.owner_id()])?;
+    state.store.conn().execute(UNUSED_READY_SQL, [state.store.owner_id()])?;
     Ok(())
 }
 
@@ -960,11 +995,13 @@ pub(crate) async fn discard(
         match answer {
             Ok(HostFrame::WorkspaceResult { result, .. }) => {
                 let removed = result["removed"] == true;
-                state.store.conn().execute(
-                    "UPDATE session_workspaces SET state = ?3 WHERE owner_id = ?1 AND id = ?2",
+                // Removed, or given back as it was: only while still held.
+                let written = state.store.conn().execute(
+                    "UPDATE session_workspaces SET state = ?3 WHERE owner_id = ?1 AND id = ?2 AND state='cleanup_running'",
                     params![state.store.owner_id(), id, if removed { "removed" } else { before.as_str() }],
                 )?;
                 ensure!(removed, "host refused removal");
+                ensure!(written == 1, "the worktree was taken meanwhile");
             }
             _ => anyhow::bail!("removal confirmation pending; admission remains fenced"),
         }
@@ -981,9 +1018,32 @@ pub(crate) async fn discard(
 mod tests {
     use super::{
         BLOCKED_CLEANUP_RETRY_SECS, CLEANUP_JOBS_SQL, DISCARD_CLAIM_SQL, PREPARE_CLAIM_SQL, PREPARE_RESULT_SQL,
-        PREPARING_STALE_SECS, PREPARING_STALE_SQL,
+        PREPARING_STALE_SECS, PREPARING_STALE_SQL, UNUSED_READY_SQL,
     };
     use rusqlite::{Connection, params};
+
+    #[test]
+    fn a_worktree_made_ready_again_gets_its_ten_minutes_before_it_is_reclaimed() {
+        let db = database();
+        db.execute_batch(
+            "DELETE FROM session_workspace_members;
+            UPDATE session_workspaces SET state='ready',created_at=unixepoch()-700,last_attempt=0 WHERE id='workspace';
+            INSERT INTO session_workspaces(owner_id,host_id,id,root,repository,branch,base_commit,state,created_at,last_attempt)
+            VALUES('owner','host','adopted','/repo/adopted','/repo','adopted','abc','ready',unixepoch()-700,unixepoch()),
+                  ('owner','host','fresh','/repo/fresh','/repo','fresh','abc','ready',unixepoch(),0);",
+        )
+        .unwrap();
+        assert_eq!(db.execute(UNUSED_READY_SQL, params!["owner"]).unwrap(), 1);
+        let state_of = |id: &str| -> String {
+            db.query_row("SELECT state FROM session_workspaces WHERE id = ?1", [id], |r| r.get(0))
+                .unwrap()
+        };
+        // Old and untouched: reclaimed. Old but just adopted or prepared
+        // (its `last_attempt` is now), or fresh: kept for its start.
+        assert_eq!(state_of("workspace"), "cleanup_pending");
+        assert_eq!(state_of("adopted"), "ready");
+        assert_eq!(state_of("fresh"), "ready");
+    }
 
     #[test]
     fn a_silent_host_leaves_the_worktree_taken_and_an_answer_or_a_refusal_settles_it() {
