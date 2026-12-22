@@ -57,9 +57,10 @@ const splitLines = (s: string) =>
 /** New ticket, new sub-ticket or edit, as a dialog over the page. */
 export function TicketDialog(props: Parameters<typeof TicketEditor>[0]) {
   const title = props.ticket ? 'Edit ticket' : props.parent ? 'New sub-ticket' : 'New ticket'
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog title={title} onClose={props.cancel}>
-      <TicketEditor {...props} />
+    <Dialog title={title} busy={busy} onClose={props.cancel}>
+      <TicketEditor {...props} onBusy={setBusy} />
     </Dialog>
   )
 }
@@ -72,6 +73,7 @@ export function TicketEditor({
   tickets,
   saved,
   cancel,
+  onBusy,
 }: {
   hat: string
   ticket?: Ticket
@@ -80,8 +82,11 @@ export function TicketEditor({
   tickets: Ticket[]
   saved: (t: Ticket) => void
   cancel: () => void
+  /** Told when a save starts and ends, so a dialog around it stays until it ends. */
+  onBusy?: (busy: boolean) => void
 }) {
   const action = useWorkMutation()
+  useEffect(() => { onBusy?.(action.busy) }, [action.busy, onBusy])
   const [title, setTitle] = useState(ticket?.title ?? '')
   const [description, setDescription] = useState(ticket?.description ?? '')
   const [authority, setAuthority] = useState(ticket?.authority ?? '')

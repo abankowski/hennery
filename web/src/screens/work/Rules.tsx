@@ -3,7 +3,7 @@
 // from (rules with a switch each) and its labels and milestones. A rule is
 // edited in the New source dialog (board RuleNew) with the first check as a
 // preview. Add source (take over existing work) is a dialog too.
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
 import { ago, workApi, workLink, type Runner, type Ticket, type WorkRule } from '../../api/work'
 import { navigate } from '../../router'
@@ -18,9 +18,10 @@ import WorkMarkdown from './WorkMarkdown'
 import { sourceIcons } from './WorkList'
 
 export function SourceDialog(props: Parameters<typeof TakeOver>[0]) {
+  const [busy, setBusy] = useState(false)
   return (
-    <Dialog title="Add source" onClose={props.cancel}>
-      <TakeOver {...props} />
+    <Dialog title="Add source" busy={busy} onClose={props.cancel}>
+      <TakeOver {...props} onBusy={setBusy} />
     </Dialog>
   )
 }
@@ -33,6 +34,7 @@ export function TakeOver({
   target,
   open,
   cancel,
+  onBusy,
 }: {
   hat: string
   project: string
@@ -41,8 +43,11 @@ export function TakeOver({
   target: string
   open: (t: Ticket) => void
   cancel: () => void
+  /** Told when a save starts and ends, so a dialog around it stays until it ends. */
+  onBusy?: (busy: boolean) => void
 }) {
   const action = useWorkMutation()
+  useEffect(() => { onBusy?.(action.busy) }, [action.busy, onBusy])
   const [url, setUrl] = useState('')
   const [scope, setScope] = useState(project)
   const [title, setTitle] = useState('')
@@ -300,14 +305,18 @@ function QuickRequestPolicy({ path, value, reload }: { path: string; value: Runn
   const action = useWorkMutation()
   const saved = value?.quick_request_authority ?? ''
   const [text, setText] = useState(saved)
-  const [notice, setNotice] = useState('')
+  const [notice, setNotice] = useState(''), [kept, setKept] = useState('')
   async function save(e: FormEvent) {
     e.preventDefault()
     if (!value) return
-    setNotice('')
-    const result = await action.send('PUT', path, { revision: value.revision, host_id: value.host_id, cwd: value.cwd, agent: value.agent, enabled: value.enabled, concurrency: value.concurrency, quick_request_authority: text.trim() || null }, false)
+    setNotice(''); setKept('')
+    // An empty text clears the policy: `null` would keep what is saved.
+    const wanted = text.trim()
+    const result = await action.send<Runner>('PUT', path, { revision: value.revision, host_id: value.host_id, cwd: value.cwd, agent: value.agent, enabled: value.enabled, concurrency: value.concurrency, quick_request_authority: wanted }, false)
     if (result !== undefined) {
-      setNotice('Saved.')
+      const stored = result?.quick_request_authority ?? ''
+      if (stored === wanted) setNotice('Saved.')
+      else { setText(stored); setKept(stored ? 'The collector kept a different text; it is shown now.' : 'The collector kept no text; the field shows what it has.') }
       reload()
     }
   }
@@ -317,6 +326,7 @@ function QuickRequestPolicy({ path, value, reload }: { path: string; value: Runn
         <textarea className="ui-textarea" aria-label="What quick requests may do" disabled={!value} value={text} placeholder="Carry the request to a verified result. For a pull request, address feedback, repair CI and merge only after the required approvals." onChange={(e) => setText(e.target.value)} />
         {!value && <span className="ui-hint">Set up how agents work on tickets first.</span>}
         {action.error && <p role="alert" className="form-error">{action.error}</p>}
+        {kept && <p role="alert" className="form-error">{kept}</p>}
       </div>
       <div className="ui-row-foot">
         {notice && text === saved && <span role="status" className="wk-muted">{notice}</span>}

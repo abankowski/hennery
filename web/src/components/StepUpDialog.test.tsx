@@ -115,6 +115,28 @@ describe('the step-up dialog', () => {
     await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('StepUpCancelled'))
   })
 
+  it('ignores Escape and the close button while the confirmation runs', async () => {
+    let release!: () => void
+    const server = stubServer({
+      'GET /api/capabilities': json(200, FULL),
+      'POST /api/hosts/pairing-codes': [json(403, STEP_UP), json(201, { code: 'x' })],
+      'POST /api/auth/step-up/password': () => new Promise<Response>(resolve => { release = () => resolve(new Response(null, { status: 204 })) }),
+    })
+    await open(server)
+    await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(release).toBeDefined())
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('')
+    release()
+    await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('done'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('offers the passkey first when there is one, and confirms with it', async () => {
     vi.stubGlobal('PublicKeyCredential', function PublicKeyCredential() {})
     const get = vi.fn(async () => ({ toJSON: () => ({ id: 'cred' }) }))

@@ -128,7 +128,7 @@ export default function Mcp({ stdio = false, oauth = false, id }: { stdio?: bool
     >
       {errors}
       {adding && hats.data && (
-        <Dialog title="Add a server" onClose={() => { if (!creating.current) setAdding(false) }} returnTo={addButton.current}>
+        <Dialog title="Add a server" busy={addBusy} onClose={() => { if (!creating.current) setAdding(false) }} returnTo={addButton.current}>
           <ConnectionForm
             oauth={oauth} redirectUri={redirect.data?.redirect_uri}
             initial={NEW_FORM}

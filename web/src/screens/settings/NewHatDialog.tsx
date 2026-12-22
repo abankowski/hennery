@@ -51,7 +51,7 @@ export default function NewHatDialog({ hosts, onCreated, onClose }: { hosts: Hos
       onCreated(hat)
     } catch (err) { setError(messageOf(err)) } finally { setBusy(false) }
   }
-  return <Dialog title="New hat" onClose={onClose} footer={made ? <Button variant="primary" onClick={() => onCreated(made)}>Open hat</Button> : <><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form={formId} disabled={busy || !name.trim()}>Create hat</Button></>}>
+  return <Dialog title="New hat" busy={busy} onClose={onClose} footer={made ? <Button variant="primary" onClick={() => onCreated(made)}>Open hat</Button> : <><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form={formId} disabled={busy || !name.trim()}>Create hat</Button></>}>
     <p className="sp-dialog-lead">A hat keeps one part of your life apart: its sessions, servers, settings and notifications.</p>
     <form id={formId} className="wk-editor" onSubmit={e => void submit(e)}>
       <Input label="Name" value={name} maxLength={64} required disabled={busy || !!made} onChange={e => setName(e.target.value)} data-autofocus />

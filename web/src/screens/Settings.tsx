@@ -57,7 +57,7 @@ function AddPasskey({ onAdded, onClose }: { onAdded: (key: PasskeyItem) => void;
     setBusy(true); setError(null)
     try { onAdded(await registerPasskey(client, label.trim())) } catch (err) { setError(messageOf(err)) } finally { setBusy(false) }
   }
-  return <Dialog title="Add a passkey" onClose={onClose} footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form="add-passkey" disabled={busy}>Add passkey</Button></>}>
+  return <Dialog title="Add a passkey" busy={busy} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" type="submit" form="add-passkey" disabled={busy}>Add passkey</Button></>}>
     <p className="sp-dialog-lead">Your browser or password manager makes the passkey. Name it after the device that holds it.</p>
     <form id="add-passkey" className="wk-editor" onSubmit={e => void submit(e)}>
       <Input label="Passkey label" value={label} maxLength={64} disabled={busy} onChange={e => setLabel(e.target.value)} data-autofocus />

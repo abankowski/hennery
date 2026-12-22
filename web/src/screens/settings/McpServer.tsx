@@ -156,7 +156,7 @@ export default function McpServer({ connection: c, loaded, hats, hosts, oauth, r
         </Group>
       )}
       {editing && (
-        <Dialog title="Edit server" onClose={() => { if (!updating.current) setEditing(null) }} returnTo={editButton.current}>
+        <Dialog title="Edit server" busy={editBusy} onClose={() => { if (!updating.current) setEditing(null) }} returnTo={editButton.current}>
           <ConnectionForm
             oauth={oauth} redirectUri={c.oauth?.redirect_uri}
             initial={formOf(editing)}

@@ -83,7 +83,7 @@ export default function StepUpDialog({ onDone, onCancel, returnTo }: Props) {
   }
 
   return (
-    <Dialog title="Confirm it is you" onClose={onCancel} returnTo={returnTo} footer={<>
+    <Dialog title="Confirm it is you" busy={busy} onClose={onCancel} returnTo={returnTo} footer={<>
       <Button variant="ghost" onClick={onCancel} disabled={busy}>Cancel</Button>
       <Button type="submit" form="step-up-form" disabled={busy || password === ''}>Confirm</Button>
     </>}>

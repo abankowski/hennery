@@ -5,7 +5,8 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { Icon, useModalLayer } from './ui'
 
-export default function Dialog({ title, wide = false, onClose, children, footer, returnTo }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode; returnTo?: HTMLElement | null }) {
+/** `busy`: a save is running; Escape and the close button do nothing until it ends. */
+export default function Dialog({ title, wide = false, busy = false, onClose, children, footer, returnTo }: { title: string; wide?: boolean; busy?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode; returnTo?: HTMLElement | null }) {
   const dialog = useRef<HTMLDivElement>(null)
   const { trap, holdFocus } = useModalLayer(dialog)
   const titleId = useId()
@@ -20,10 +21,10 @@ export default function Dialog({ title, wide = false, onClose, children, footer,
   }, [])
   return (
     <div className="overlay ns-scrim wk-scrim" onMouseDown={holdFocus}>
-      <div ref={dialog} className={'dlg wk-dlg' + (wide ? ' wk-dlg-wide' : '')} role="dialog" aria-labelledby={titleId} aria-modal="true" tabIndex={-1} onKeyDown={event => { if (!event.defaultPrevented) trap(event, onClose) }}>
+      <div ref={dialog} className={'dlg wk-dlg' + (wide ? ' wk-dlg-wide' : '')} role="dialog" aria-labelledby={titleId} aria-modal="true" tabIndex={-1} onKeyDown={event => { if (!event.defaultPrevented) trap(event, onClose, !busy) }}>
         <header className="dlg-h">
           <h2 id={titleId} className="t-title">{title}</h2>
-          <button type="button" className="btn btn-ghost btn-icon modal-x" aria-label="Close" onClick={onClose}><Icon name="x-mark" size={18} /></button>
+          <button type="button" className="btn btn-ghost btn-icon modal-x" aria-label="Close" disabled={busy} onClick={onClose}><Icon name="x-mark" size={18} /></button>
         </header>
         <div className="dlg-b wk-dlg-b">{children}</div>
         {footer && <footer className="wk-dlg-f">{footer}</footer>}
