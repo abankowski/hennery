@@ -3718,7 +3718,7 @@ impl Store {
         // (redesign 2026-12 §11.5) before the scrub forgets it.
         tx.execute(
             "INSERT OR REPLACE INTO deleted_workspaces(owner_id, session_id, workspace_id)
-             SELECT owner_id, id, managed_workspace_id FROM sessions
+             SELECT ?2, id, managed_workspace_id FROM sessions
              WHERE id = ?1 AND owner_id = ?2 AND managed_workspace_id IS NOT NULL",
             [session_id, &self.owner],
         )?;
