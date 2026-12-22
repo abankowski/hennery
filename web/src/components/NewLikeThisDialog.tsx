@@ -87,7 +87,7 @@ export default function NewLikeThisDialog({ id, lifecycle, onClose, sourceIsCurr
   }
 
   const agentWord = detail ? agentLabel(detail.agent) : 'The agent'
-  const sentence = kept ? 'The worktree is kept until you start or remove it.'
+  const sentence = kept ? 'The worktree is kept for a day, or until you start or remove it.'
     : workspace ? <>{agentWord} starts in a <b>new worktree</b>, {baseWords(previewState.choice, previewState.preview, previewState.revision, { running: lifecycle === 'active', startCommit: managed?.base_commit }, previewState.branch)}.</>
     : <>{agentWord} starts in the <b>same folder</b>{previewState.branch && <>, on <span className="t-mono"><bdi>{previewState.branch}</bdi></span></>}.</>
 

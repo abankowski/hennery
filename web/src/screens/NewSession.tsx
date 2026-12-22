@@ -524,7 +524,7 @@ export default function NewSession() {
   const agentWord = agentName ? (agent === OTHER ? agentName : agentLabel(agentName)) : 'The agent'
   const project = projectName(current?.canonical)
   const mono = (text: string) => <span className="t-mono"><bdi>{text}</bdi></span>
-  const sentence = kept ? 'The worktree is kept until you start or remove it.'
+  const sentence = kept ? 'The worktree is kept for a day, or until you start or remove it.'
     : hostsError !== null ? null
     : hosts !== null && hosts.length === 0 ? 'Pair a host to start.'
     : !host ? 'Pick a host to start.'
