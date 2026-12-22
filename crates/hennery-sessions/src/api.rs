@@ -432,14 +432,14 @@ async fn workspace_cwd(
     host_id: &str,
     cwd: &str,
     choice: WorkspaceChoice,
-) -> Result<String, Response> {
+) -> Result<String, Box<Response>> {
     match choice {
         WorkspaceChoice::Existing(kept) => crate::workspaces::adopt(state, host_id, cwd, &kept.existing)
             .await
-            .map_err(|err| error(StatusCode::CONFLICT, "workspace_failed", err.to_string())),
+            .map_err(|err| Box::new(error(StatusCode::CONFLICT, "workspace_failed", err.to_string()))),
         WorkspaceChoice::New(workspace) => {
             if workspace.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
-                return Err(hennery_kernel::auth::step_up_required());
+                return Err(Box::new(hennery_kernel::auth::step_up_required()));
             }
             crate::workspaces::provision(
                 state,
@@ -454,7 +454,7 @@ async fn workspace_cwd(
                 true,
             )
             .await
-            .map_err(workspace_refusal)
+            .map_err(|err| Box::new(workspace_refusal(err)))
         }
     }
 }
@@ -467,7 +467,7 @@ async fn start_session(
     if let Some(choice) = req.workspace {
         match workspace_cwd(&state, &auth, &req.session.host_id, &req.session.cwd, choice).await {
             Ok(cwd) => req.session.cwd = cwd,
-            Err(response) => return response,
+            Err(response) => return *response,
         }
     }
     start_in_hat(state, req.session, None, None).await
@@ -504,7 +504,7 @@ async fn new_like_this(
     let cwd = if let Some(choice) = options {
         match workspace_cwd(&state, &auth, &source.host_id, &source.cwd, choice).await {
             Ok(cwd) => cwd,
-            Err(response) => return response,
+            Err(response) => return *response,
         }
     } else {
         source.cwd
