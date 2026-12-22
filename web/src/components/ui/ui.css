@@ -2,11 +2,14 @@
 .btn {
   display:inline-flex; align-items:center; justify-content:center; border:1px solid transparent; text-decoration:none;
   min-height:32px; padding:0 12px; gap:6px; border-radius:var(--radius-sm);
-  font:700 13px/1.2 var(--font-display); transition:background var(--duration-fast) var(--ease-standard);
+  font:500 13px/1.2 var(--font-display); transition:background var(--duration-fast) var(--ease-standard);
 }
-.btn-primary { background:var(--hn-accent); color:var(--hn-on-accent); box-shadow:none; }
-.btn-primary:hover:not(:disabled) { background:var(--hn-accent-hover); transform:none; box-shadow:none; }
-.btn-secondary { background:var(--hn-surface); color:var(--hn-fg-1); border-color:var(--hn-boundary); }
+/* The primary button glows softly; the secondary one lifts a little. Nothing else does. */
+.btn-primary { background:var(--hn-accent); color:var(--hn-on-accent); box-shadow:inset 0 1px 0 rgb(255 255 255 / .22),0 1px 2px rgb(24 30 50 / .2),0 6px 14px -6px var(--hn-accent); }
+.btn-primary:hover:not(:disabled) { background:var(--hn-accent-hover); transform:none; }
+.btn-secondary { background:var(--hn-surface); color:var(--hn-fg-1); border-color:var(--hn-boundary); box-shadow:0 2px 4px -1px rgb(24 30 50 / .12); }
+.btn-link { min-height:0; padding:0; color:var(--hn-accent-fg); }
+.btn-link:hover:not(:disabled) { text-decoration:underline; }
 .btn-secondary:hover:not(:disabled), .btn-ghost:hover:not(:disabled) { background:var(--hn-hover); color:var(--hn-fg-1); }
 .btn-ghost { background:transparent; border-color:transparent; color:var(--hn-fg-2); }
 .btn-danger { color:var(--st-fail-fg); border-color:var(--st-fail-fg); }
@@ -43,6 +46,9 @@
 .ui-chip-override { color:var(--hn-accent-fg); background:var(--hn-accent-wash); border-color:var(--hn-accent); }
 .ui-count { min-width:20px; display:inline-flex; justify-content:center; padding:2px 6px; border-radius:var(--radius-full); background:var(--hn-sunken); color:var(--hn-fg-2); font:500 11px/1.3 var(--font-display); }
 .ui-hat { display:inline-flex; gap:6px; align-items:center; color:var(--hn-accent-fg); font:500 12px/1.4 var(--font-display); }
+/* One hat as a letter: its accent as the ground, used where a name would not fit. */
+.ui-hat-letter { display:inline-flex; align-items:center; justify-content:center; flex:none; width:18px; height:18px; border-radius:5px; background:var(--hn-accent); color:var(--hn-on-accent); font:600 12px/18px var(--font-display); }
+.ui-hat-letter.small { width:14px; height:14px; border-radius:4px; font-size:11px; line-height:14px; }
 .ui-hat-swatch { width:12px; height:12px; border-radius:3px; background:var(--hn-accent); flex:none; }
 .ui-radio-group { border:0; padding:0; margin:0; min-width:0; }
 .ui-radio-group legend { font:500 12px/1.4 var(--font-display); margin-bottom:6px; }
@@ -56,7 +62,37 @@
 .auth-card h1 { font:500 24px/1.2 var(--font-display); }
 .auth-card .brand-name { font-weight:500; }
 .auth .field { margin-bottom:16px; }
-.modal.dialog { max-width:480px; border:1px solid var(--hn-line); border-radius:var(--radius-lg); }
+/* Settings groups (design system: SettingRow, OptionRow): a group is a raised sheet, rows inside share hairlines. */
+.ui-group { border-radius:14px; background:var(--hn-surface); box-shadow:var(--shadow-card); overflow:hidden; }
+.ui-group-head { display:flex; flex-direction:column; gap:2px; margin:0 0 10px; }
+.ui-group-head h2, .ui-group-head h3 { margin:0; font:600 15px/20px var(--font-display); color:var(--hn-fg-1); }
+.ui-group-head p { margin:0; font:400 13px/19px var(--font-body); color:var(--hn-fg-3); max-width:68ch; }
+.ui-row { display:flex; align-items:center; gap:16px; min-height:52px; padding:12px 16px; }
+.ui-row + .ui-row { border-top:1px solid var(--hn-line); }
+.ui-row-text { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+.ui-row-title { font:500 13px/18px var(--font-display); color:var(--hn-fg-1); overflow-wrap:anywhere; }
+.ui-row-desc { font:400 12px/16px var(--font-body); color:var(--hn-fg-3); overflow-wrap:anywhere; }
+.ui-row-end { display:flex; align-items:center; gap:8px; flex:none; }
+.ui-row-sub { padding-left:46px; }
+.ui-row-off .ui-row-title { color:var(--hn-fg-3); }
+.ui-row-foot { display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:10px 16px; border-top:1px solid var(--hn-line); background:var(--hn-sunken); }
+.ui-callout { display:flex; gap:10px; padding:12px 14px; border:1px solid var(--hn-line); border-radius:var(--radius-md); background:var(--hn-surface); color:var(--hn-fg-1); font:400 13px/19px var(--font-body); }
+.ui-callout .ui-icon { flex:none; margin-top:1px; }
+.ui-callout p { margin:0; }
+.ui-callout-wait { background:var(--st-wait-bg); border-color:var(--st-wait-line); } .ui-callout-wait .ui-icon { color:var(--st-wait-fg); }
+.ui-callout-warn { background:var(--st-warn-bg); border-color:var(--st-warn-solid); } .ui-callout-warn .ui-icon { color:var(--st-warn-fg); }
+.ui-callout-fail { background:var(--st-fail-bg); border-color:var(--st-fail-fg); } .ui-callout-fail .ui-icon { color:var(--st-fail-fg); }
+.ui-callout-info { background:var(--hn-accent-wash); border-color:transparent; } .ui-callout-info .ui-icon { color:var(--hn-accent-fg); }
+/* Where you are, one level below a list: "Sessions / Acme / platform". */
+.crumb { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font:400 13px/18px var(--font-display); color:var(--hn-fg-3); }
+.crumb a { display:inline-flex; align-items:center; gap:6px; color:var(--hn-fg-2); text-decoration:none; }
+.crumb a:hover { color:var(--hn-fg-1); text-decoration:underline; }
+.plain-switch { appearance:none; width:36px; height:20px; margin:0; border:0; border-radius:var(--radius-full); background:var(--hn-boundary); position:relative; cursor:pointer; flex:none; }
+.plain-switch::after { content:''; position:absolute; width:16px; height:16px; border-radius:50%; background:#fff; left:2px; top:2px; transition:left var(--duration-fast) var(--ease-standard); }
+.plain-switch:checked { background:var(--hn-accent); }
+.plain-switch:checked::after { left:18px; background:var(--hn-on-accent); }
+.plain-switch:disabled { opacity:.5; cursor:not-allowed; }
+.modal.dialog { max-width:480px; border:0; border-radius:var(--radius-xl); box-shadow:var(--shadow-dialog); }
 .dialog .modal-title { font:500 18px/1.2 var(--font-display); }
 .dialog .modal-head { padding:20px 24px 0; }
 .dialog .modal-body { padding:20px 24px; }
@@ -67,6 +103,8 @@
   .btn, .btn-sm, .btn-icon, .ui-radio { min-height:44px; }
   .btn-icon { width:44px; }
   .text-input.text-input, .ui-select, .ui-textarea { font-size:16px; min-height:44px; }
+  .ui-row { min-height:56px; } .ui-row-title { font-size:15px; line-height:20px; } .ui-row-desc { font-size:13px; line-height:18px; }
+  .plain-switch { width:44px; height:26px; } .plain-switch::after { width:22px; height:22px; } .plain-switch:checked::after { left:20px; }
   .modal.dialog { border-radius:20px 20px 0 0; padding-bottom:env(safe-area-inset-bottom); max-height:94dvh; }
   .dialog .modal-title { font-size:20px; }
 }
