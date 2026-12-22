@@ -12,6 +12,7 @@ import Hosts from '../screens/Hosts'
 import Mcp from '../screens/Mcp'
 import Placeholder from '../screens/Placeholder'
 import CollectorDown from '../screens/CollectorDown'
+import NotFound from '../screens/NotFound'
 import Skills from '../screens/Skills'
 import Sessions from '../screens/Sessions'
 import NeedsYou from '../screens/NeedsYou'
@@ -71,7 +72,7 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus())
   } }, -1)
   const settingsPage = shown && (isSettingsView(current) || route.name === 'agents')
-  const page = route.name === 'not_found' ? <Placeholder title="Not found" text="No page lives at this address." />
+  const page = route.name === 'not_found' ? <NotFound sessions={views.includes('sessions')} />
       : !shown ? <Placeholder title={current ? LABEL[current] : 'hennery'} text="This view is not part of this deployment." />
       : route.name === 'work' ? caps.features.includes('native_work') ? <Work /> : <Placeholder title="Work" text="This view is not part of this deployment." />
       : route.name === 'sessions' ? <Sessions />

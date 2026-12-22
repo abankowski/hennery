@@ -109,7 +109,9 @@ describe('the shell', () => {
     at('/no/such/page')
     const server = stubServer({ 'GET /api/capabilities': json(200, FULL) })
     render(<App fetchImpl={server.fetch} />)
-    expect(await screen.findByRole('heading', { name: 'Not found' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No page here' })).toBeInTheDocument()
+    expect(screen.getByText('/no/such/page')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'All sessions' })).toHaveAttribute('href', '/sessions')
   })
 
   it('sends a signed-out browser to sign in, to come back afterwards', async () => {
