@@ -5,15 +5,18 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react'
 import { Icon, useModalLayer } from './ui'
 
-export default function Dialog({ title, wide = false, onClose, children, footer }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode }) {
+export default function Dialog({ title, wide = false, onClose, children, footer, returnTo }: { title: string; wide?: boolean; onClose: () => void; children: ReactNode; footer?: ReactNode; returnTo?: HTMLElement | null }) {
   const dialog = useRef<HTMLDivElement>(null)
   const { trap, holdFocus } = useModalLayer(dialog)
   const titleId = useId()
   useEffect(() => {
-    const before = document.activeElement as HTMLElement | null
-    const first = dialog.current?.querySelector<HTMLElement>('[data-autofocus], input:not([type=hidden]), textarea, select, button:not(.modal-x)')
+    const before = returnTo ?? document.activeElement as HTMLElement | null
+    const marked = dialog.current?.querySelector<HTMLElement>('[data-autofocus]')
+    const first = marked ?? dialog.current?.querySelector<HTMLElement>('input:not([type=hidden]), textarea, select, button:not(.modal-x)')
     ;(first ?? dialog.current)?.focus()
     return () => { if (before?.isConnected && before !== document.body) before.focus() }
+    // Mount only: where focus came from is fixed then.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
   return (
     <div className="overlay ns-scrim wk-scrim" onMouseDown={holdFocus}>

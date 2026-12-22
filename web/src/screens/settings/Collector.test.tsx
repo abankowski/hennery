@@ -24,7 +24,7 @@ describe('the Collector page', () => {
   it('shows the address, the version and the stored images', async () => {
     page()
     expect(await screen.findByText('https://app.example', { exact: true })).toBeVisible()
-    expect(screen.getByText('0.17.0')).toBeVisible()
+    expect(screen.getByText('hennery 0.17.0')).toBeVisible()
     expect(await screen.findByText('2 files, 1 kB')).toBeVisible()
     expect(await screen.findByText('Nothing to clean up')).toBeVisible()
   })

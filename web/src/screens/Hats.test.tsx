@@ -79,7 +79,7 @@ describe('the hats in Settings', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create hat' }))
     await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-c'))
     expect(sent(server, 'POST', '/api/hats')[0].body).toEqual({ name: 'Club', colour: '#0f7b1f', mcp_source_overrides: { claude: 'managed_only' } })
-    expect(screen.queryByRole('dialog', { name: 'This needs a fresh confirmation' })).toBeNull()
+    expect(screen.queryByRole('dialog', { name: 'Confirm it is you' })).toBeNull()
   })
   it('also saves a folder for the new hat, and says when that part failed', async () => {
     const created = hat({ id: 'hat-c', name: 'Club', colour: '#295eca' })

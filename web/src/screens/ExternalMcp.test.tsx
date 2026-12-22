@@ -127,7 +127,7 @@ it('management revocation needs step-up and updates only the selected grant', as
   render(<App fetchImpl={s.fetch} />)
   await userEvent.click(await screen.findByRole('button', { name: 'Revoke access to Remote app' }))
   await screen.findByRole('dialog')
-  await userEvent.type(screen.getByLabelText('Your password'), 'correct password')
+  await userEvent.type(screen.getByLabelText('Password'), 'correct password')
   await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
   expect(await screen.findByText('Revoked', { exact: true })).toBeVisible()
   expect(s.sent.filter(r => r.method === 'DELETE')).toHaveLength(2)

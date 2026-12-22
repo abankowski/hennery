@@ -31,8 +31,8 @@ function open(routes: Record<string, Answer | Answer[]>) {
 }
 
 async function stepUp() {
-  const dialog = await screen.findByRole('dialog', { name: 'This needs a fresh confirmation' })
-  await userEvent.type(within(dialog).getByLabelText('Your password'), 'correct horse battery')
+  const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await userEvent.type(within(dialog).getByLabelText('Password'), 'correct horse battery')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 }
 
@@ -434,7 +434,7 @@ describe('changing a host', () => {
     const server = open({ 'GET /api/hosts': json(200, [host()]), 'DELETE /api/hosts/host-1': STEP_UP })
     await userEvent.click(await within(await screen.findByRole('listitem', { name: 'laptop' })).findByRole('button', { name: 'Revoke' }))
     await userEvent.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke' }))
-    const stepUpDialog = await screen.findByRole('dialog', { name: 'This needs a fresh confirmation' })
+    const stepUpDialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
     await userEvent.click(within(stepUpDialog).getByRole('button', { name: 'Cancel' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not confirmed.')
     const confirm = screen.getByRole('dialog', { name: 'Revoke this host?' })

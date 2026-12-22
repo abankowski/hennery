@@ -29,8 +29,8 @@ export function open(path: string, routes: Record<string, Answer | Answer[]> = {
 }
 
 export async function stepUp() {
-  const dialog = await screen.findByRole('dialog', { name: 'This needs a fresh confirmation' })
-  await userEvent.type(within(dialog).getByLabelText('Your password'), 'correct horse battery')
+  const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await userEvent.type(within(dialog).getByLabelText('Password'), 'correct horse battery')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 }
 

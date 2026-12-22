@@ -673,7 +673,7 @@ describe('hats and hosts, changed on their screens', () => {
     act(() => navigate(to))
     // The Hats and Hosts screens read for themselves; the rail shows the list's own once back on it.
     if (to === '/sessions') expect(await within(rail).findByRole('button', { name: 'Clients' })).toBeInTheDocument()
-    else await screen.findByRole('heading', { name: to === '/hats' ? 'Hats' : 'Hosts' })
+    else await screen.findByRole('heading', { level: 1, name: to === '/hats' ? 'Work' : 'Hosts' })
     act(() => navigate('/sessions'))
     expect(await within(await list()).findByText('build box')).toBeInTheDocument()
     expect(await within(rail).findByRole('button', { name: 'Clients' })).toBeInTheDocument()

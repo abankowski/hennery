@@ -4,7 +4,7 @@ import App from '../App'
 import { COLLECTOR_REFRESH_MS } from './Shell'
 import { json, liveStream, routed, type LiveStream } from '../test-stream'
 
-beforeEach(() => { history.replaceState(null, '', '/settings'); vi.useFakeTimers() })
+beforeEach(() => { history.replaceState(null, '', '/settings/collector'); vi.useFakeTimers() })
 afterEach(() => { cleanup(); vi.useRealTimers(); history.replaceState(null, '', '/') })
 async function tick(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
 async function fixture() {
@@ -15,16 +15,18 @@ async function fixture() {
     if (path === '/api/capabilities') return json({ mode: 'full', features: [], collector_version: version, source_commit: null })
     if (path === '/api/view/sessions') return json({ sessions: [], epoch: 'versions', revision: 1, waiting: 0 })
     if (path === '/api/stream/sessions') { const stream = liveStream(); streams.push(stream); return stream.response }
-    if (path === '/api/hats' || path === '/api/hosts') return json([])
+    if (path === '/api/hats' || path === '/api/hosts' || path === '/api/settings/host-removals') return json([])
+    if (path === '/api/settings') return json({ public_url: 'https://app.example', contact: null })
+    if (path === '/api/settings/attachments') return json({ count: 0, bytes: 0 })
     return json({ code: 'not_found', message: 'Not in fixture' }, 404)
   })
-  // Settings is a lazy page: loaded before the timers are faked away.
-  await import('../screens/Settings')
+  // Collector is a lazy page: loaded before the timers are faked away.
+  await import('../screens/settings/Collector')
   render(<App fetchImpl={server.fetch} />)
   await tick()
   await tick()
   expect(streams).toHaveLength(1)
-  const footer = within(screen.getByRole('region', { name: 'About' }))
+  const footer = within(screen.getByRole('region', { name: 'Server' }))
   expect(footer.getByText(`hennery ${version}`, { exact: true })).toBeVisible()
   return { streams, footer, upgrade: () => { version = '99.0.0' }, reads: () => server.calls.filter(call => call.path === '/api/capabilities').length }
 }

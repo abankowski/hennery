@@ -2,12 +2,12 @@
 // runs this Hennery: its address and version, what it stores, the contact
 // the push services may write to, and the agent transcripts hosts still
 // have to remove after a session was deleted.
-import { useContext, useState } from 'react'
+import { useState } from 'react'
 import { saveContact } from '../../api/device'
 import { messageOf } from '../../api/errors'
 import { settings } from '../../api/manage'
 import { useClient } from '../../app-client'
-import { CollectorVersionContext } from '../../components/VersionInfo'
+import VersionInfo from '../../components/VersionInfo'
 import { Button } from '../../components/ui'
 import type { AttachmentUsage, HostRemovalItem, RemovalState } from '../../generated/protocol'
 import { useResource } from '../../hooks/useResource'
@@ -20,7 +20,7 @@ const REMOVAL: Record<RemovalState, string> = {
 const megabytes = (bytes: number) => bytes < 1048576 ? `${Math.max(1, Math.round(bytes / 1024))} kB` : `${Math.round(bytes / 1048576)} MB`
 
 export default function Collector({ push, sessions }: { push: boolean; sessions: boolean }) {
-  const client = useClient(), version = useContext(CollectorVersionContext)
+  const client = useClient()
   const config = useResource(() => settings(client), [client])
   const usage = useResource(() => sessions ? client.request<AttachmentUsage>('GET', '/api/settings/attachments') : Promise.resolve(null), [client, sessions])
   const removals = useResource(() => sessions ? client.request<HostRemovalItem[]>('GET', '/api/settings/host-removals') : Promise.resolve(null), [client, sessions])
@@ -29,7 +29,7 @@ export default function Collector({ push, sessions }: { push: boolean; sessions:
       <Row title="Address" hint={<>Changing it signs everyone out and can remove passkeys. Run <code>hennery admin reset-public-url</code>.</>}>
         {config.error ? <Button small variant="ghost" onClick={config.reload}>Retry collector</Button> : <span className="sp-value sp-mono">{config.data ? <Text>{config.data.public_url}</Text> : 'Loading…'}</span>}
       </Row>
-      <Row title="Version"><span className="sp-value">{version?.collector_version ? <Text>{version.collector_version}</Text> : 'Not reported'}</span></Row>
+      <Row title="Version" hint="The collector's, and this page's when they differ."><span className="sp-value"><VersionInfo /></span></Row>
       {sessions && <Row title="Stored images">{usage.error ? <Button small variant="ghost" onClick={usage.reload}>Retry usage</Button> : <span className="sp-value">{usage.data ? `${usage.data.count} file${usage.data.count === 1 ? '' : 's'}, ${megabytes(usage.data.bytes)}` : 'Loading…'}</span>}</Row>}
     </Group>
     {config.error && <p className="form-error" role="alert"><Text>{config.error}</Text></p>}

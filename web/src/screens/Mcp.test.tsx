@@ -35,8 +35,8 @@ function open(routes: Record<string, Answer | Answer[]>, capabilities: unknown =
 }
 
 async function stepUp() {
-  const dialog = await screen.findByRole('dialog', { name: 'This needs a fresh confirmation' })
-  await userEvent.type(within(dialog).getByLabelText('Your password'), 'correct horse battery')
+  const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
+  await userEvent.type(within(dialog).getByLabelText('Password'), 'correct horse battery')
   await userEvent.click(within(dialog).getByRole('button', { name: 'Confirm' }))
 }
 
@@ -644,7 +644,7 @@ describe('the token', () => {
     const field = within(docs).getByLabelText('Token') as HTMLInputElement
     await userEvent.type(field, 'sk-secret-2')
     await userEvent.click(within(docs).getByRole('button', { name: 'Save token' }))
-    const dialog = await screen.findByRole('dialog', { name: 'This needs a fresh confirmation' })
+    const dialog = await screen.findByRole('dialog', { name: 'Confirm it is you' })
     await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
     expect(await within(docs).findByRole('alert')).toHaveTextContent('Not confirmed.')
     expect(sent(server, 'PUT', `${ITEM}/credential`)).toHaveLength(1)

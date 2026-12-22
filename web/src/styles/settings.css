@@ -83,3 +83,9 @@
 .settings-menu button.nav-item:hover { background:var(--hn-hover); color:var(--hn-fg-1); }
 .more-nav button.ui-row { width:100%; border:0; background:transparent; cursor:pointer; text-align:left; font:inherit; color:var(--hn-fg-1); }
 .more-nav .ui-row + .ui-row { border-top:1px solid var(--hn-line); }
+
+/* The step-up dialog (redesign 2026-12 `StepUp`): the passkey first and
+   wide, "or", then the password. */
+.wk-dlg .auth-b { width:100%; justify-content:center; }
+.wk-dlg .auth-or { display:flex; align-items:center; gap:12px; margin:14px 0; color:var(--hn-fg-3); font:400 13px/16px var(--font-body); }
+.wk-dlg .auth-or::before, .wk-dlg .auth-or::after { content:""; flex:1; height:1px; background:var(--hn-boundary); }
