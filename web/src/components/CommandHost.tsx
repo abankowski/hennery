@@ -28,7 +28,7 @@ function CommandControls() {
   useRegisterAction('open-commands', { label: 'Jump to', enabled, run: open })
   useShortcuts(actions, match(pathname).name, help, announce)
   return <><span className="sr-only command-announcement" aria-live="polite">{announcement}</span>
-    {overlay === 'palette' && actions && <CommandPalette actions={actions} loaded={loaded} close={close} />}
+    {overlay === 'palette' && actions && <CommandPalette actions={actions} loaded={loaded} close={close} help={help} />}
     {overlay === 'help' && <ShortcutHelp actions={actions} route={match(pathname).name} close={close} />}
   </>
 }

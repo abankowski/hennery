@@ -1,26 +1,47 @@
+// The Jump to palette (redesign 2026-12 §4, board Palette). Empty, it offers
+// what needs you, the places you were, and the first actions. Typed, it
+// searches every session on the server, then the app's pages ("Go to",
+// Settings pages included) and its actions. A session row carries the
+// list's state glyph, its hat and when it last changed; the host is added
+// only where two rows would otherwise read the same.
 import { useSessionNames } from './SessionNames'
-import { needsOperator } from '../lib/status'
-import { useEffect, useId, useRef, useState } from 'react'
-import type { AppActions } from '../app-actions'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
+import type { AppActionId, AppActions } from '../app-actions'
 import { useClient } from '../app-client'
 import { summaries } from '../api/view'
 import { messageOf } from '../api/errors'
 import type { SessionSummary } from '../generated/view'
-import { commandHint, recentSessions, registeredCommands } from '../lib/commands'
+import { commandHint, matchSpans, recentSessions, registeredCommands } from '../lib/commands'
+import { needsOperator, statusOf } from '../lib/status'
+import { relTime } from '../lib/time'
+import { LABEL, SETTINGS_VIEWS, type View } from '../lib/views'
 import { match, navigate, useLocation } from '../router'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { restoreCommandFocus } from '../hooks/useShortcuts'
+import { StatusIcon } from './StatusIcon'
 import { Icon, Keycap, useModalLayer, type IconName } from './ui'
 
 interface SearchState { key: string; rows: SessionSummary[]; cursor?: string; loading: boolean; error?: string }
-export default function CommandPalette({ actions, loaded, close }: {
-  actions: AppActions; loaded: ReadonlyMap<string, SessionSummary>; close: () => void
+interface Result { id: string; label: string; provisional: boolean; unseen: boolean; hint: string; detail: string; meta: string; icon: ReactNode; run: () => void }
+const PAGE_ICON: Partial<Record<View, IconName>> = { 'needs-you': 'hand-raised', work: 'list-bullet', sessions: 'chat-bubble-left-right', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'light-bulb', hats: 'rectangle-stack', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'code-bracket', collector: 'server' }
+const ACTION_ICON: Partial<Record<AppActionId, IconName>> = { 'add-host': 'server-stack', 'new-session': 'plus-circle', 'open-defaults': 'adjustments-horizontal', 'rename-session': 'pencil' }
+/** A page's name in Go to: the Settings pages read "Settings, session limits". */
+export function pageLabel(view: View): string {
+  const label = LABEL[view]
+  if (view === 'settings' || !SETTINGS_VIEWS.includes(view)) return label
+  return `Settings, ${/^[A-Z]{2}/.test(label) ? label : label[0].toLowerCase() + label.slice(1)}`
+}
+/** "Acme, now": the hat, the host where two rows would otherwise be alike, and the time. */
+function whenLabel(iso: string, now: number) { return relTime(iso, now).replace(/^just now$/, 'now').replace(/ ago$/, '') }
+
+export default function CommandPalette({ actions, loaded, close, help }: {
+  actions: AppActions; loaded: ReadonlyMap<string, SessionSummary>; close: () => void; help?: () => void
 }) {
   const { pathname } = useLocation()
   const desktop = useMediaQuery('(min-width: 768px)')
-  const client = useClient(), dialog = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null)
+  const client = useClient(), dialog = useRef<HTMLDivElement>(null), input = useRef<HTMLInputElement>(null), list = useRef<HTMLDivElement>(null)
   const { trap, holdFocus } = useModalLayer(dialog)
-  const [query, setQuery] = useState(''), [selected, select] = useState<number | null>(null), [attempt, retry] = useState(0)
+  const [query, setQuery] = useState(''), [selected, select] = useState<number | null>(null), [attempt, retry] = useState(0), [cut, setCut] = useState(false)
   const context = actions.context()
   const hat = (context.scopeHatId ?? context.hatId) || undefined, q = query.trim(), key = JSON.stringify([hat, q])
   const generation = useRef(0), controller = useRef<AbortController | null>(null)
@@ -74,31 +95,56 @@ export default function CommandPalette({ actions, loaded, close }: {
   for (const row of merged.values()) if (!row.title && names(row).text.toLocaleLowerCase().includes(q.toLocaleLowerCase())) serverMatches.add(row.session_id)
   const rows = recentSessions(merged.values(), q, hat, serverMatches)
   const run = (action: () => void) => { close(); requestAnimationFrame(action) }
-  const sessionResult = (row: SessionSummary) => ({
-    id: `session:${row.session_id}`, label: names(row, row.session_id).text, provisional: names(row).provisional,
-    unseen: !!row.unseen, hint: '', detail: [row.cwd, row.git_branch].filter(Boolean).join(' · '),
-    meta: [context.hats?.find(hat => hat.id === row.hat_id)?.name, context.hosts?.find(host => host.host_id === row.host_id)?.name].filter(Boolean).join(' · ') || row.cwd,
-    icon: (needsOperator(row) ? 'hand-raised' : row.activity === 'running' ? 'play-circle' : 'clock') as IconName,
-    run: () => navigate(`/sessions/${encodeURIComponent(row.session_id)}`),
-  })
-  const primary = new Set(['new-session', 'rename-session', 'add-host', 'open-defaults'])
   const route = match(pathname)
   const previous = visits.filter(row => row.session_id !== (route.name === 'session' ? route.id : null))
     .filter((row, index) => index < 5 || row.session_id === context.previousSessionId)
   const recentIds = new Set(previous.map(row => row.session_id))
-  const commands = registeredCommands(actions, desktop).map(action => ({ ...action, label: action.id === 'open-defaults' ? 'Edit defaults' : action.label })).filter(action => q || primary.has(action.id)).filter(action => action.label.toLocaleLowerCase().includes(q.toLocaleLowerCase()))
-  const groups = [
-    { label: 'Recent', results: q ? [] : previous.map(row => ({ ...sessionResult(row), hint: row.session_id === context.previousSessionId ? '↵' : '' })) },
-    { label: 'Needs you', results: rows.filter(row => needsOperator(row) && (q || !recentIds.has(row.session_id))).map(sessionResult) },
-    { label: 'Actions', results: commands.map(action => ({ id: `action:${action.id}`, label: action.id === 'open-defaults' ? 'Edit defaults' : action.label, hint: commandHint(action.id, match(pathname).name, desktop), detail: '', meta: '', provisional: false, unseen: false, icon: (action.id === 'add-host' ? 'server-stack' : action.id === 'new-session' ? 'plus-circle' : action.id === 'open-defaults' ? 'adjustments-horizontal' : 'arrow-right') as IconName, run: () => { actions.dispatch(action.id) } })) },
-    { label: q ? 'Matching sessions' : 'Sessions', results: rows.filter(row => !needsOperator(row) && (q || !recentIds.has(row.session_id))).map(sessionResult) },
+  const needing = rows.filter(row => needsOperator(row) && !recentIds.has(row.session_id))
+  // Two rows with one name in one hat: the host tells them apart.
+  const alike = new Map<string, number>()
+  for (const row of q ? rows : [...needing, ...previous]) { const k = `${names(row, row.session_id).text}\0${row.hat_id}`; alike.set(k, (alike.get(k) ?? 0) + 1) }
+  const now = Date.now()
+  const sessionResult = (row: SessionSummary): Result => {
+    const label = names(row, row.session_id).text
+    const host = (alike.get(`${label}\0${row.hat_id}`) ?? 0) > 1 ? context.hosts?.find(host => host.host_id === row.host_id)?.name : undefined
+    return {
+      id: `session:${row.session_id}`, label, provisional: names(row).provisional,
+      unseen: !!row.unseen, hint: '', detail: [row.cwd, row.git_branch].filter(Boolean).join(' · '),
+      meta: [context.hats?.find(hat => hat.id === row.hat_id)?.name, host, whenLabel(row.last_event_at, now)].filter(Boolean).join(', '),
+      icon: <StatusIcon status={statusOf(row)} />,
+      run: () => navigate(`/sessions/${encodeURIComponent(row.session_id)}`),
+    }
+  }
+  const primary = new Set(['new-session', 'rename-session', 'add-host', 'open-defaults'])
+  const isPage = (id: AppActionId) => id.startsWith('open-') && id !== 'open-defaults' && id !== 'open-commands'
+  const commands = registeredCommands(actions, desktop)
+    .map(action => ({ ...action, label: action.id === 'open-defaults' ? 'Edit defaults' : isPage(action.id) ? pageLabel(action.id.slice(5) as View) : action.label }))
+    // A Settings page is found by its own name: "limits" finds "Settings, session limits"; "sett" the Settings page alone.
+    .filter(action => q ? (isPage(action.id) && action.id !== 'open-settings' ? LABEL[action.id.slice(5) as View] : action.label).toLocaleLowerCase().includes(q.toLocaleLowerCase()) : primary.has(action.id))
+  const actionResult = (action: { id: AppActionId; label: string }): Result => ({
+    id: `action:${action.id}`, label: action.label, hint: commandHint(action.id, route.name, desktop), detail: '', meta: '', provisional: false, unseen: false,
+    icon: <Icon name={(isPage(action.id) ? PAGE_ICON[action.id.slice(5) as View] : ACTION_ICON[action.id]) ?? 'arrow-right'} size={16} />,
+    run: () => { actions.dispatch(action.id) },
+  })
+  const groups: { label: string; results: Result[] }[] = q ? [
+    { label: 'Sessions', results: rows.map(sessionResult) },
+    { label: 'Go to', results: commands.filter(action => isPage(action.id)).map(actionResult) },
+    { label: 'Actions', results: commands.filter(action => !isPage(action.id)).map(actionResult) },
+  ] : [
+    { label: 'Needs you', results: needing.map(sessionResult) },
+    { label: 'Recent', results: previous.map(row => ({ ...sessionResult(row), hint: row.session_id === context.previousSessionId ? '↵' : '' })) },
+    { label: 'Actions', results: commands.map(actionResult) },
   ]
   const results = groups.flatMap(group => group.results)
   const preferred = results.findIndex(result => result.id === `session:${context.previousSessionId}`)
   const active = Math.min(selected ?? Math.max(0, preferred), results.length - 1)
   const activeId = results[active]?.id
   useEffect(() => { document.getElementById(`${listId}-${active}`)?.scrollIntoView?.({ block: 'nearest' }) }, [active, activeId, listId])
+  // The fade at the foot of the list shows only where a row is cut by it.
+  const measure = () => { const el = list.current; if (el) setCut(el.scrollHeight - el.scrollTop - el.clientHeight > 1) }
+  useEffect(measure)
   const choose = (index: number) => { if (results[index]) run(results[index].run) }
+  const status = !q ? '' : current?.loading || !current ? 'Searching sessions…' : current.error ? 'Search unavailable. Loaded matches are still shown.' : current.cursor ? 'More matching sessions are available.' : 'Session search complete.'
   let offset = 0
   return <div className="command-overlay" onMouseDown={holdFocus}>
     <div className="command-dialog" ref={dialog} role="dialog" aria-modal="true" aria-label="Command palette" tabIndex={-1} onKeyDown={event => {
@@ -119,20 +165,22 @@ export default function CommandPalette({ actions, loaded, close }: {
         }} />
         <button type="button" className="command-close" aria-label="Close command palette" onClick={close}><Icon name="x-mark" size={18} /><Keycap>Esc</Keycap></button>
       </div>
-      <div className="command-results" id={listId} role="listbox" aria-label="Sessions and actions">
-        {groups.map(group => {
-          const start = offset; offset += group.results.length
-          return group.results.length > 0 && <div role="group" aria-label={group.label} key={group.label}><div className="command-group" aria-hidden="true">{group.label}</div>{group.results.map((result, index) => <div role="option" aria-label={[result.label, result.detail].filter(Boolean).join(" ")} id={`${listId}-${start + index}`} aria-selected={active === start + index} className={'command-option' + (result.unseen ? ' session-unseen' : '')} key={result.id} onMouseDown={event => event.preventDefault()} onClick={() => choose(start + index)}>
-            <Icon name={result.icon} size={16} />
-            {result.unseen && <span className="unseen-dot" role="img" aria-label="Unseen" />}<span className={'command-label' + (result.provisional ? ' session-name-provisional' : '')}><bdi>{result.label}</bdi></span>{result.meta && <small className="command-meta"><bdi>{result.meta}</bdi></small>}{result.hint && <Keycap>{result.hint}</Keycap>}
-          </div>)}</div>
-        })}
+      <div className="command-list" data-cut={cut}>
+        <div className="command-results" id={listId} role="listbox" aria-label="Sessions and actions" ref={list} onScroll={measure}>
+          {groups.map(group => {
+            const start = offset; offset += group.results.length
+            return group.results.length > 0 && <div role="group" aria-label={group.label} key={group.label}><div className="command-group" aria-hidden="true">{group.label}</div>{group.results.map((result, index) => <div role="option" aria-label={[result.label, result.detail].filter(Boolean).join(' ')} id={`${listId}-${start + index}`} aria-selected={active === start + index} className={'command-option' + (result.unseen ? ' session-unseen' : '')} key={result.id} onMouseDown={event => event.preventDefault()} onClick={() => choose(start + index)}>
+              {result.icon}
+              {result.unseen && <span className="unseen-dot" role="img" aria-label="Unseen" />}<span className={'command-label' + (result.provisional ? ' session-name-provisional' : '')}><bdi>{matchSpans(result.label, q).map((span, at) => span.hit ? <b key={at}>{span.text}</b> : span.text)}</bdi></span>{result.meta && <small className="command-meta"><bdi>{result.meta}</bdi></small>}{result.hint && <Keycap>{result.hint}</Keycap>}
+            </div>)}</div>
+          })}
+        </div>
       </div>
-      {results.length === 0 && <p className="command-note">No matches in the sessions loaded so far.</p>}
-      <p className="command-note" role="status">{q ? current?.loading || !current ? 'Searching sessions…' : current.error ? 'Search unavailable. Loaded matches are still shown.' : current.cursor ? 'More matching sessions are available.' : 'Session search complete.' : 'Showing loaded sessions. Type to search all sessions.'}</p>
+      {results.length === 0 && <p className="command-note">{q ? 'No matches in the sessions loaded so far.' : 'Type to search sessions, pages and actions.'}</p>}
+      <p className="command-note" role="status">{status}</p>
       {q && current?.error && <p className="command-note" role="alert"><bdi>{current.error}</bdi><button type="button" className="btn btn-ghost" onClick={() => retry(n => n + 1)}>Retry search</button></p>}
       {q && current?.cursor && <button type="button" className="btn btn-ghost command-more" disabled={current.loading} onClick={more}>Load more matches</button>}
-      <footer className="command-footer"><span><Keycap>↑</Keycap> <Keycap>↓</Keycap> to move</span><span><Keycap>Enter</Keycap> to open</span><span><Keycap>Esc</Keycap> to close</span></footer>
+      <footer className="command-footer"><span><Keycap>↑</Keycap><Keycap>↓</Keycap> choose</span><span><Keycap>↵</Keycap> open</span>{help && <button type="button" className="command-help" aria-label="All keyboard shortcuts" onClick={help}><Keycap>?</Keycap> all shortcuts</button>}</footer>
     </div>
   </div>
 }

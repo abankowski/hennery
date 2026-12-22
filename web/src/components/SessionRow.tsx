@@ -15,7 +15,7 @@ import { BackgroundCount } from './BackgroundTasks'
 import { needsOperator, statusOf } from '../lib/status'
 import { basename, relTime } from '../lib/time'
 import { Link } from '../router'
-import { Icon } from './ui'
+import { StatusIcon } from './StatusIcon'
 import { useSessionName } from './SessionNames'
 import SessionRowMenu from './SessionRowMenu'
 import { useListSessionActions } from './SessionListActions'
@@ -51,8 +51,6 @@ interface Props {
   onToggleChildren?: (id: string) => void
 }
 
-const ICON = { attn: 'hand-raised', run: 'play-circle', wait: 'clock', idle: 'minus-circle', fail: 'exclamation-circle', background: 'clock' } as const
-
 function SessionRow({ session, selected, selection, hostName, hat, now, indent, childrenCount = 0, childrenStatus, expanded = false, onToggleChildren }: Props) {
   const [why, setWhy] = useState(false)
   const actions = useListSessionActions()
@@ -68,7 +66,7 @@ function SessionRow({ session, selected, selection, hostName, hat, now, indent, 
     if (actions && trigger) { event.preventDefault(); actions.show(session, trigger) }
   }}>
     {selection && <label className="session-checkbox srow-check"><input type="checkbox" aria-label={`Select ${title}`} checked={selection.checked} disabled={selection.disabled || session.lifecycle === 'closed'} onChange={event => selection.onCheckedChange(event.target.checked)} /></label>}
-    <span className={'s-i sess-led led-' + status.tone} role="img" aria-label={status.label} title={markerTitle}>{status.tone === 'background' ? <span className="background-ring" aria-hidden="true" /> : status.label === 'Parked' || status.label === 'Host offline' ? <Icon name="pause" size={16} /> : <Icon name={ICON[status.tone]} size={16} />}</span>
+    <StatusIcon status={status} title={markerTitle} />
     <span className="s-t">
       <Link to={sessionPath(session.session_id)} data-session-link className={'sess' + (selected ? ' active' : '') + (session.unseen ? ' session-unseen' : '')} aria-current={selected ? 'page' : undefined}>
         <span className="sess-row1">

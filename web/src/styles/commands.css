@@ -47,7 +47,7 @@
 .command-option[aria-selected="true"] { box-shadow:none; background:var(--hn-hover); color:var(--hn-fg-1); outline:1px solid var(--hn-boundary); outline-offset:-1px; }.command-option > .ui-keycap { margin-left:0; }
 .command-footer { padding:7px 16px; font-size:10px; }.command-note { font-size:10px; padding:4px 16px; }
 @media(max-width:767px) { .command-dialog { max-height:calc(100dvh - 48px); }.command-option { min-height:48px; font-size:13px; }.command-option .command-meta { font-size:10px; max-width:38%; } }
-.command-search input:focus-visible { box-shadow:none; }.command-search:has(input:focus-visible) { outline:2px solid var(--hn-focus-ring); outline-offset:-2px; }
+.command-search input:focus-visible { box-shadow:none; }
 /* Redesign 2026-12 §4 (boards Palette, Shortcuts): a raised dialog, rows with a soft selection, keys as caps. */
 .command-overlay { padding-top:40px; }
 .command-dialog { max-width:600px; max-height:min(520px, calc(100dvh - 80px)); border:0; border-radius:16px; box-shadow:0 0 0 1px var(--hn-line), var(--shadow-dialog); }
@@ -71,3 +71,21 @@
 .shortcut-dialog dd { font-size:14px; }
 .shortcut-dialog > p:last-child { padding-bottom:24px; }
 @media (max-width:767px) { .command-overlay { padding-top:max(16px, env(safe-area-inset-top)); } .shortcut-dialog dt { flex-basis:100px; } }
+/* Board Palette: the field is always live, so only the accent line under it marks focus. A row's
+   glyph is the session list's state marker; the hit in a name is bold; an unread name is bold
+   with its dot in the row's margin, so every name starts in one column. The list ends in a fade
+   where it is cut; the search status lives under it only while a search runs. */
+.command-list { position:relative; display:flex; flex-direction:column; min-height:0; }
+.command-list::after { content:""; position:absolute; left:0; right:0; bottom:0; height:28px; background:linear-gradient(to bottom, transparent, var(--hn-surface)); pointer-events:none; opacity:0; transition:opacity .15s; }
+.command-list[data-cut="true"]::after { opacity:1; }
+.command-option { position:relative; }
+.command-option > .s-i { flex:none; width:18px; height:18px; }
+.command-option > .unseen-dot { position:absolute; left:1px; top:50%; margin:0; transform:translateY(-50%); }
+.command-option .command-label b { font-weight:600; }
+.session-unseen .command-label { font-weight:600; }
+.command-note:empty { display:none; }
+.command-footer { gap:18px; }
+.command-footer > span, .command-help { display:inline-flex; align-items:center; gap:4px; }
+.command-help { margin-left:auto; padding:0; border:0; background:none; color:inherit; font:inherit; cursor:pointer; border-radius:4px; }
+.command-help:focus-visible { outline:2px solid var(--hn-focus-ring); outline-offset:2px; }
+.command-footer .ui-keycap { min-width:20px; height:20px; padding:0 5px; border:0; border-radius:5px; background:var(--hn-surface); box-shadow:0 0 0 1px var(--hn-line); font:400 12px/18px var(--font-data); color:var(--hn-fg-2); }

@@ -10,8 +10,13 @@ const captures = process.env.HENNERY_REDESIGN6_CAPTURES
 const NOW = Date.parse('2026-10-20T14:32:00Z')
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60000).toISOString()
 const ts = '2026-10-03T10:00:00Z'
-type Screen = 'account' | 'browser' | 'hat' | 'hat-edit' | 'hat-delete' | 'hat-new' | 'limits' | 'worktrees' | 'collector' | 'step-up' | 'phone-list'
-const SCREENS: Screen[] = ['account', 'browser', 'hat', 'hat-edit', 'hat-delete', 'hat-new', 'limits', 'worktrees', 'collector', 'step-up', 'phone-list']
+type Screen = 'account' | 'browser' | 'hat' | 'hat-edit' | 'hat-delete' | 'hat-new' | 'limits' | 'worktrees' | 'collector' | 'step-up' | 'phone-list' | 'palette'
+const SCREENS: Screen[] = ['account', 'browser', 'hat', 'hat-edit', 'hat-delete', 'hat-new', 'limits', 'worktrees', 'collector', 'step-up', 'phone-list', 'palette']
+const session = (id: string, title: string, over: Record<string, unknown>) => ({ session_id: id, title, host_id: 'dev', hat_id: 'acme', cwd: '/home/dev/acme/platform', agent: 'claude', lifecycle: 'active', activity: 'idle', presumed_parked: false, question_waits: false, operator_attention: 0, parent_handled_questions: 0, created_at: ts, last_event_at: iso(0), ...over })
+const PALETTE_SESSIONS = [
+  session('s1', 'Settlements domain placement', { activity: 'running', git_branch: 'settlements-domain' }),
+  session('s2', 'Move settlement fixtures', { last_event_at: iso(60 * 24 * 6), git_branch: 'fixtures' }),
+]
 
 const HATS = [
   { id: 'acme', name: 'Acme', colour: '#295eca', created_at: ts, default_for_new_hosts: true, purging: false, mcp_source_policy: 'legacy', mcp_policy_revision: 0, mcp_source_overrides: { claude: { policy: 'managed_only', revision: 1 } } },
@@ -104,7 +109,8 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
       : screen === 'hat' || screen === 'hat-new' ? '/settings/hats/acme'
       : screen === 'hat-edit' || screen === 'hat-delete' ? '/settings/hats/acme/edit'
       : screen === 'limits' ? '/settings/limits' : screen === 'worktrees' ? '/settings/worktrees'
-      : screen === 'collector' ? '/settings/collector' : screen === 'step-up' ? '/settings/hosts' : '/more'
+      : screen === 'collector' ? '/settings/collector' : screen === 'step-up' ? '/settings/hosts' : screen === 'palette' ? '/sessions' : '/more'
+    if (screen === 'palette') await page.route('**/api/view/sessions*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sessions: PALETTE_SESSIONS, epoch: 'fixture', revision: 1, waiting: 0, counts: { all: 2, waiting: 0, running: 1, hats: { acme: 2 } } }) }))
     await page.goto(collector.origin + path)
     await expect(page.locator('main')).toBeVisible()
     if (screen === 'account') await expect(page.getByText('MacBook Touch ID', { exact: true })).toBeVisible()
@@ -140,6 +146,17 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
       })
       await expect(page.getByRole('dialog', { name: 'Confirm it is you', exact: true })).toBeVisible().catch(() => {})
     } else if (screen === 'phone-list') await expect(page.getByText('2 passkeys, 2 devices', { exact: true })).toBeVisible()
+    else if (screen === 'palette') {
+      await expect(page.getByRole('link', { name: /Settlements domain placement/ })).toBeVisible()
+      // The command host is lazy: its live region tells when the shortcut is wired.
+      await expect(page.locator('.command-announcement')).toHaveCount(1)
+      await page.getByRole('link', { name: 'Sessions', exact: true }).first().focus()
+      await page.keyboard.press('Control+k')
+      const input = page.getByRole('combobox', { name: 'Jump to a session or command', exact: true })
+      await input.fill('sett')
+      await expect(page.getByRole('option', { name: 'Settings', exact: true })).toBeVisible()
+      await expect(page.getByRole('status').filter({ hasText: 'Session search complete.' })).toBeVisible()
+    }
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     await fonts(page)
     await mkdir(captures!, { recursive: true })
