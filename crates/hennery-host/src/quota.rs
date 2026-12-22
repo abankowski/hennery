@@ -131,10 +131,15 @@ pub struct Snapshot {
 
 impl Snapshot {
     /// Take in what an answer or a push said; `None` leaves that part as it
-    /// was (a read that failed keeps the last one).
+    /// was (a read that failed keeps the last one). Limits belong to an
+    /// account: when another one is signed in, or none after a sign-out,
+    /// the ones known are dropped until read again.
     pub fn observe(&mut self, account: Option<Option<AgentAccount>>, pools: Option<Vec<QuotaPool>>) {
-        if account.is_some() {
-            self.account = account;
+        if let Some(account) = account {
+            if self.account.as_ref().is_some_and(|known| *known != account) {
+                self.pools = None;
+            }
+            self.account = Some(account);
         }
         if pools.is_some() {
             self.pools = pools;
@@ -296,13 +301,39 @@ mod tests {
         assert_eq!(snapshot.report("t3".into()).unwrap().pools, plan);
         snapshot.observe(None, None);
         assert!(snapshot.report("t4".into()).is_none());
-        let me = Some(Some(AgentAccount {
-            label: "Claude Max".into(),
-            ..Default::default()
-        }));
-        snapshot.observe(me.clone(), None);
-        let report = snapshot.report("t5".into()).unwrap();
-        assert_eq!((report.account, report.pools), (me.flatten(), plan));
+        // The same (signed-out) state read again changes nothing.
+        snapshot.observe(Some(None), None);
+        assert!(snapshot.report("t5".into()).is_none());
+    }
+
+    #[test]
+    fn limits_do_not_carry_over_to_another_account_or_past_a_sign_out() {
+        let me = |label: &str| {
+            Some(Some(AgentAccount {
+                label: label.into(),
+                ..Default::default()
+            }))
+        };
+        let plan = pools(&json!({"pools":[{"poolId":"plan","meters":[]}]})).unwrap();
+        let mut snapshot = Snapshot::default();
+        snapshot.observe(me("Claude Max"), Some(plan.clone()));
+        assert_eq!(snapshot.report("t1".into()).unwrap().pools, plan);
+        // Another account signed in: its limits are not known until read.
+        snapshot.observe(me("Claude Team"), None);
+        let report = snapshot.report("t2".into()).unwrap();
+        assert_eq!(
+            (report.account.unwrap().label.as_str(), report.pools.len()),
+            ("Claude Team", 0)
+        );
+        snapshot.observe(None, Some(plan.clone()));
+        assert_eq!(snapshot.report("t3".into()).unwrap().pools, plan);
+        // Signed out: no account, no limits.
+        snapshot.observe(Some(None), None);
+        let report = snapshot.report("t4".into()).unwrap();
+        assert_eq!((report.account, report.pools.len()), (None, 0));
+        // Read together with the new account, the limits are that account's.
+        snapshot.observe(me("Claude Max"), Some(plan.clone()));
+        assert_eq!(snapshot.report("t5".into()).unwrap().pools, plan);
     }
 
     #[test]
