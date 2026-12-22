@@ -938,6 +938,7 @@ mod tests {
                 existing_sessions: true,
                 session_capacity: None,
                 expires_in_days: 1,
+                never_expires: false,
                 inbox_worker: false,
                 read_events: false,
             })
@@ -964,6 +965,7 @@ mod tests {
                 existing_sessions: true,
                 session_capacity: Some(capacity),
                 expires_in_days: 1,
+                never_expires: false,
                 inbox_worker: false,
                 read_events: false,
             })
@@ -1036,6 +1038,7 @@ mod tests {
                 existing_sessions: true,
                 session_capacity: None,
                 expires_in_days: 1,
+                never_expires: false,
                 inbox_worker: false,
                 read_events: false,
             })
@@ -1128,6 +1131,7 @@ mod tests {
                 existing_sessions: true,
                 session_capacity: None,
                 expires_in_days: 1,
+                never_expires: false,
                 inbox_worker: false,
                 read_events: false,
             })

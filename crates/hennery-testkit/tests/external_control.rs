@@ -124,6 +124,7 @@ impl Harness {
                 control_sessions: control,
                 session_capacity: None,
                 expires_in_days: 1,
+                never_expires: false,
                 inbox_worker: false,
                 read_events: false,
             })
@@ -1282,6 +1283,7 @@ async fn one_mcp_connection_controls_two_hats_on_two_real_hosts() {
             existing_sessions: false,
             session_capacity: None,
             expires_in_days: 1,
+            never_expires: false,
             inbox_worker: false,
             read_events: false,
         })
@@ -1400,6 +1402,7 @@ async fn capabilities_report_limits_and_tool_descriptions_mention_them() {
             control_sessions: true,
             session_capacity: Some(7),
             expires_in_days: 1,
+            never_expires: false,
             inbox_worker: false,
             read_events: false,
         })

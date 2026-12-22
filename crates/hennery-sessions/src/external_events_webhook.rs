@@ -588,6 +588,7 @@ mod delivery_tests {
                 read_events: true,
                 existing_sessions: true,
                 expires_in_days: 1,
+                never_expires: false,
                 ..Default::default()
             })
             .unwrap();
@@ -793,6 +794,7 @@ mod delivery_tests {
                 read_events: true,
                 existing_sessions: true,
                 expires_in_days: 1,
+                never_expires: false,
                 ..Default::default()
             })
             .unwrap();

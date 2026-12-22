@@ -59,7 +59,13 @@ pub struct NewClient {
     #[serde(default)]
     pub session_capacity: Option<u32>,
     /// Credentials are finite-lived. Renewal/rotation is a later explicit action.
+    /// `0` only together with `never_expires`.
     pub expires_in_days: u32,
+    /// Access with no end date: the grant lasts until it is revoked. An
+    /// explicit choice at consent, never a default; it needs
+    /// `expires_in_days: 0` so that the two fields cannot disagree.
+    #[serde(default)]
+    pub never_expires: bool,
     /// Explicit operator marker: this client is a background inbox
     /// watch/worker automation. Never inferred from the label or any other
     /// client-supplied text.
@@ -82,10 +88,17 @@ pub struct ClientRecord {
     pub existing_sessions: bool,
     pub session_capacity: u32,
     pub revision: i64,
+    /// Unix seconds; `NO_EXPIRY` for a grant with no end date.
     pub expires_at: i64,
+    /// The grant has no end date (`expires_at == NO_EXPIRY`); revocation is
+    /// the only way it ends.
+    pub never_expires: bool,
     pub revoked: bool,
     pub inbox_worker: bool,
 }
+/// `expires_at` of a grant with no end date. Every `expires_at > now` check
+/// keeps working; nothing derives a duration from it.
+pub const NO_EXPIRY: i64 = i64::MAX;
 impl ClientRecord {
     pub(crate) fn allows_hat(&self, hat: &str) -> bool {
         self.scope.all_hats || self.scope.hat_ids.iter().any(|id| id == hat)
@@ -159,6 +172,7 @@ pub(crate) fn record(conn: &rusqlite::Connection, owner: &str, id: &str) -> Resu
                     session_capacity: r.get(12)?,
                     revision: r.get(5)?,
                     expires_at: r.get(6)?,
+                    never_expires: r.get::<_, i64>(6)? == NO_EXPIRY,
                     revoked: r.get(7)?,
                     inbox_worker: r.get(13)?,
                     read_events: r.get(14)?,
@@ -455,7 +469,16 @@ pub(crate) fn issue_in(
         !input.label.trim().is_empty() && input.label.len() <= 128 && !input.label.chars().any(char::is_control),
         "invalid_grant"
     );
-    ensure!((1..=90).contains(&input.expires_in_days), "invalid_grant");
+    // No end date is a separate, explicit choice: it must not be reachable
+    // through a day count, and a day count must not travel with it.
+    ensure!(
+        if input.never_expires {
+            input.expires_in_days == 0
+        } else {
+            (1..=90).contains(&input.expires_in_days)
+        },
+        "invalid_grant"
+    );
     ensure!(
         input
             .session_capacity
@@ -528,7 +551,11 @@ pub(crate) fn issue_in(
     }
     let id = uuid::Uuid::now_v7().to_string();
     let token = format!("{TOKEN_PREFIX}{}", hex::encode(random_bytes::<32>()));
-    let expires = unix_now() + i64::from(input.expires_in_days) * 86400;
+    let expires = if input.never_expires {
+        NO_EXPIRY
+    } else {
+        unix_now() + i64::from(input.expires_in_days) * 86400
+    };
     tx.execute("INSERT INTO external_clients(owner_id,id,label,hat_id,token_hash,read_metadata,existing_sessions,revision,expires_at,read_transcript,control_sessions,all_hats,all_hosts,session_capacity,inbox_worker,read_events)
           VALUES(?1,?2,?3,?4,?5,?6,?7,1,?8,?9,?10,?11,?12,?13,?14,?15)",params![owner,id,input.label.trim(),input.scope.is_none().then_some(&input.hat_id),sha256_hex(token.as_bytes()),input.read_metadata,input.existing_sessions,expires,input.read_transcript,input.control_sessions,scope.all_hats,scope.all_hosts,input.session_capacity.unwrap_or(DEFAULT_SESSION_CAPACITY),input.inbox_worker,input.read_events])?;
     for hat in &scope.hat_ids {
@@ -597,6 +624,7 @@ mod tests {
                 existing_sessions: existing,
                 session_capacity: None,
                 expires_in_days: 1,
+                never_expires: false,
                 inbox_worker: false,
             }
         }
@@ -1212,19 +1240,50 @@ mod tests {
                 }],
             )
             .unwrap();
-        for mode in 0..6 {
+        for mode in 0..8 {
             let mut grant = w.grant(true);
             match mode {
                 0 => grant.roots[0].root = "/project/../private".into(),
                 1 => grant.roots[0].root = "/private".into(),
                 2 => grant.roots[0].host_id = "unknown".into(),
                 3 => grant.hat_id = "unknown".into(),
+                // Zero days alone is not "never"; "never" alone must not
+                // carry a day count either.
                 4 => grant.expires_in_days = 0,
+                5 => grant.never_expires = true,
+                6 => grant.expires_in_days = 91,
                 _ => grant.read_metadata = false,
             };
             assert!(w.store.issue_external_client(&grant).is_err(), "case {mode}");
         }
         assert!(w.store.external_clients().unwrap().is_empty());
+    }
+    #[test]
+    fn a_grant_with_no_end_date_is_explicit_and_ends_only_by_revocation() {
+        let w = World::new();
+        let (dated, _) = w.store.issue_external_client(&w.grant(true)).unwrap();
+        assert!(!dated.never_expires);
+        assert!(dated.expires_at < NO_EXPIRY);
+        let (open, token) = w
+            .store
+            .issue_external_client(&NewClient {
+                expires_in_days: 0,
+                never_expires: true,
+                ..w.grant(true)
+            })
+            .unwrap();
+        assert!(open.never_expires);
+        assert_eq!(open.expires_at, NO_EXPIRY);
+        let listed = w.store.external_clients().unwrap();
+        let row = listed.iter().find(|c| c.client_id == open.client_id).unwrap();
+        assert!(row.never_expires);
+        assert_eq!(
+            serde_json::to_value(row).unwrap()["never_expires"],
+            serde_json::Value::Bool(true)
+        );
+        assert!(w.store.authenticate_external(&token).unwrap().is_some());
+        w.store.revoke_external_client(&open.client_id).unwrap();
+        assert!(w.store.authenticate_external(&token).unwrap().is_none());
     }
     #[test]
     fn permissions_and_pagination_are_bounded_without_seen_mutations() {
