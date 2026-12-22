@@ -1424,6 +1424,54 @@ async fn capabilities_report_limits_and_tool_descriptions_mention_them() {
         );
     }
 }
+/// A grant's end goes out as `never_expires` with `expires_at` for a dated
+/// one and `null` for one with no end date: a JavaScript client cannot hold
+/// `i64::MAX`, and a date made of it is nonsense. The management list says
+/// the same.
+#[tokio::test]
+async fn capabilities_say_whether_the_grant_ends() {
+    let h = Harness::new(FakeScript::default()).await;
+    let dated = h.rpc("hennery_capabilities", json!({})).await;
+    assert_eq!(dated["never_expires"], false, "{dated}");
+    assert!(
+        dated["expires_at"]
+            .as_i64()
+            .is_some_and(|at| at > hennery_kernel::secret::unix_now()),
+        "{dated}"
+    );
+    let (open, token) = h
+        .state
+        .store
+        .issue_external_client(&NewClient {
+            scope: None,
+            label: "open-ended".into(),
+            hat_id: h.state.hosts.host("host").unwrap().unwrap().default_hat_id,
+            roots: vec![RootGrant {
+                host_id: "host".into(),
+                root: h.root.clone(),
+            }],
+            read_metadata: true,
+            existing_sessions: false,
+            read_transcript: false,
+            control_sessions: false,
+            session_capacity: None,
+            expires_in_days: 0,
+            never_expires: true,
+            inbox_worker: false,
+            read_events: false,
+        })
+        .unwrap();
+    let caps = h.rpc_as(&token, "hennery_capabilities", json!({})).await;
+    assert_eq!(caps["never_expires"], true, "{caps}");
+    assert!(caps["expires_at"].is_null(), "{caps}");
+    let listed = h.state.store.external_clients().unwrap();
+    let row = listed.iter().find(|c| c.client_id == open.client_id).unwrap();
+    let row = serde_json::to_value(row).unwrap();
+    assert_eq!(
+        (row["never_expires"].clone(), row["expires_at"].clone()),
+        (json!(true), Value::Null)
+    );
+}
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_applies_hat_defaults_under_explicit_config_like_the_launcher() {
     use hennery_kernel::secret::unix_now;

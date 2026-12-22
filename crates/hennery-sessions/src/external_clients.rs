@@ -88,13 +88,23 @@ pub struct ClientRecord {
     pub existing_sessions: bool,
     pub session_capacity: u32,
     pub revision: i64,
-    /// Unix seconds; `NO_EXPIRY` for a grant with no end date.
+    /// Unix seconds; `NO_EXPIRY` for a grant with no end date, which goes
+    /// out as `null`: JavaScript cannot hold the value, and `never_expires`
+    /// says what it means.
+    #[serde(serialize_with = "serialize_expiry")]
     pub expires_at: i64,
     /// The grant has no end date (`expires_at == NO_EXPIRY`); revocation is
     /// the only way it ends.
     pub never_expires: bool,
     pub revoked: bool,
     pub inbox_worker: bool,
+}
+fn serialize_expiry<S: serde::Serializer>(at: &i64, serializer: S) -> Result<S::Ok, S::Error> {
+    if *at == NO_EXPIRY {
+        serializer.serialize_none()
+    } else {
+        serializer.serialize_i64(*at)
+    }
 }
 /// `expires_at` of a grant with no end date. Every `expires_at > now` check
 /// keeps working; nothing derives a duration from it.
@@ -1264,6 +1274,9 @@ mod tests {
         let (dated, _) = w.store.issue_external_client(&w.grant(true)).unwrap();
         assert!(!dated.never_expires);
         assert!(dated.expires_at < NO_EXPIRY);
+        let dated_json = serde_json::to_value(&dated).unwrap();
+        assert_eq!(dated_json["never_expires"], serde_json::Value::Bool(false));
+        assert_eq!(dated_json["expires_at"].as_i64(), Some(dated.expires_at));
         let (open, token) = w
             .store
             .issue_external_client(&NewClient {
@@ -1277,10 +1290,11 @@ mod tests {
         let listed = w.store.external_clients().unwrap();
         let row = listed.iter().find(|c| c.client_id == open.client_id).unwrap();
         assert!(row.never_expires);
-        assert_eq!(
-            serde_json::to_value(row).unwrap()["never_expires"],
-            serde_json::Value::Bool(true)
-        );
+        // No end date goes out as `null`, never as `i64::MAX`: a JavaScript
+        // client cannot hold that number, and a date made of it is nonsense.
+        let open_json = serde_json::to_value(row).unwrap();
+        assert_eq!(open_json["never_expires"], serde_json::Value::Bool(true));
+        assert!(open_json["expires_at"].is_null(), "{open_json}");
         assert!(w.store.authenticate_external(&token).unwrap().is_some());
         w.store.revoke_external_client(&open.client_id).unwrap();
         assert!(w.store.authenticate_external(&token).unwrap().is_none());

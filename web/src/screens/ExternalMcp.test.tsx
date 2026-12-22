@@ -321,7 +321,7 @@ it('warns when the app is reached over plain HTTP', async () => {
 it('management says a grant with no end date never ends', async () => {
   history.replaceState(null, '', '/settings/apps')
   const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, [
-    { client_id: 'open', label: 'Open app', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: 9223372036854775807, never_expires: true, revoked: false },
+    { client_id: 'open', label: 'Open app', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: null, never_expires: true, revoked: false },
     { client_id: 'dated', label: 'Dated app', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: Math.floor(Date.now() / 1000) + 86400 * 3, never_expires: false, revoked: false },
   ]) })
   render(<App fetchImpl={s.fetch} />)

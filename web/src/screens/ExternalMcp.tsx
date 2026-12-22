@@ -14,7 +14,7 @@ import '../styles/connections.css'
 interface GrantScope { hat_ids: string[]; all_hats: boolean; roots: { host_id: string; root: string }[]; all_hosts: boolean }
 interface Grant {
   client_id: string; label: string; hat_id: string | null; scope?: GrantScope; roots: { host_id: string; root: string }[]
-  read_metadata: boolean; existing_sessions: boolean; expires_at: number; never_expires?: boolean; revoked: boolean
+  read_metadata: boolean; existing_sessions: boolean; expires_at: number | null; never_expires?: boolean; revoked: boolean
   read_transcript?: boolean; read_events?: boolean; control_sessions?: boolean; session_capacity?: number
 }
 
@@ -29,7 +29,8 @@ export function grantCan(g: Grant): string {
 
 /** When a grant ends: "Never, until revoked" for one with no end date, "In 3 days" soon, else the date. */
 export function grantEnds(g: Pick<Grant, 'expires_at' | 'never_expires'>, now = Date.now()): string {
-  if (g.never_expires) return 'Never, until revoked'
+  // No end date comes as `never_expires` with a `null` date.
+  if (g.never_expires || g.expires_at === null) return 'Never, until revoked'
   const at = g.expires_at * 1000
   const days = Math.ceil((at - now) / 86_400_000)
   if (days <= 0) return 'Ended'
