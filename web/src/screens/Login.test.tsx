@@ -37,7 +37,7 @@ describe('login', () => {
     const buttons = screen.getAllByRole('button').map((b) => b.textContent)
     expect(buttons.indexOf('Sign in with passkey')).toBeLessThan(buttons.indexOf('Sign in'))
     await userEvent.click(passkey)
-    await waitFor(() => expect(location.pathname).toBe('/hats'))
+    await waitFor(() => expect(location.pathname).toBe('/settings/hats'))
     expect(get).toHaveBeenCalledTimes(1)
     const finish = server.sent.find((s) => s.path === '/api/auth/passkeys/login/finish')
     expect(finish?.body).toEqual({ ceremony_id: 'c-1', credential: { id: 'cred' } })

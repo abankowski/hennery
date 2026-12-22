@@ -233,6 +233,6 @@ it.each([0, 1])('uses complete session counts and shows card keys only for a non
   await within(queue).findByText(count ? '1 session needs you' : '0 sessions need you', { exact: true })
   expect(within(queue).queryAllByText('J / K moves between focused cards. Enter opens the current request.', { exact: true })).toHaveLength(count)
   const rail = await screen.findByRole('complementary', { name: 'Views' })
-  expect(within(rail).getByRole('link', { name: 'All hats' })).toHaveAttribute('title', `All hats · ${count} ${count === 1 ? 'session' : 'sessions'} · ${count} need you`)
+  expect(within(rail).getByRole('button', { name: 'All hats' })).toHaveAttribute('title', `All hats · ${count} ${count === 1 ? 'session' : 'sessions'} · ${count} need you`)
   expect(queue).not.toHaveTextContent(/\bloaded\b/)
 })

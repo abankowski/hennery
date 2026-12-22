@@ -24,7 +24,7 @@ export default function Settings({ push, sessions }: { push: boolean; sessions: 
     <AccountSettings />
     {sessions && <TranscriptSettings />}
     {sessions && <WorkspaceInventory />}
-    {sessions && <p><Link to="/external-mcp">Manage external MCP client access</Link></p>}
+    {sessions && <p><Link to="/settings/apps">Manage external MCP client access</Link></p>}
     {push && <NotificationSettings push={push} sessions={sessions} />}
     <CollectorSettings push={push} sessions={sessions} hats={hats.data} />
     {hats.error && <p role="alert">Unable to load hats. <button className="btn btn-ghost" onClick={hats.reload}>Retry hats</button></p>}

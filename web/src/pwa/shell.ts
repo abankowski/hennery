@@ -61,7 +61,7 @@ export async function replacesShell(storage: CacheStorage, build: string): Promi
 }
 
 export function appRoute(path: string): boolean {
-  return ['/sessions', '/needs-you', '/work', '/more', '/defaults', '/new', '/hosts', '/hats', '/settings', '/mcp'].includes(path)
+  return ['/sessions', '/needs-you', '/work', '/more', '/new', '/settings', '/settings/defaults', '/settings/hosts', '/settings/mcp', '/settings/skills', '/settings/hats', '/settings/apps', '/defaults', '/hosts', '/hats', '/mcp'].includes(path)
     || /^\/sessions\/[A-Za-z0-9_-]{1,128}$/.test(path)
 }
 

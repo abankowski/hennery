@@ -63,8 +63,8 @@ export default function App({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           or clicked. */}
       <div className="page" inert={waiting !== null} style={{ display: 'contents' }}>
         {route.name === 'setup' ? <Setup /> : route.name === 'login' ? <Login />
-          : route.name === 'external_mcp' || route.name === 'external_mcp_consent'
-            ? <Suspense fallback={<p role="status">Loading…</p>}><ExternalMcp consent={route.name === 'external_mcp_consent'} /></Suspense>
+          : route.name === 'external_mcp_consent'
+            ? <Suspense fallback={<p role="status">Loading…</p>}><ExternalMcp consent /></Suspense>
             : <Shell route={route} />}
       </div>
       {waiting && <StepUpDialog returnTo={focusBeforeStepUp.current} onDone={() => close('done')} onCancel={() => close('cancelled')} />}

@@ -64,7 +64,7 @@ export default function Hosts() {
     if (new URLSearchParams(search).get('add') !== '1') { requested.current = false; return }
     if (requested.current) return
     requested.current = true
-    navigate('/hosts', { replace: true })
+    navigate('/settings/hosts', { replace: true })
     if (!adding && !minted) void add()
   }, [add, search, adding, minted])
 

@@ -189,6 +189,6 @@ export default function ExternalMcp({ consent = false }: { consent?: boolean }) 
       {g.revoked ? <p>Revoked</p> : <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void revoke(g.client_id)}>Revoke access to {g.label}</button>}
     </li>)}</ul>}
     {!consent && after && <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => void more()}>Load more clients</button>}
-    <p><Link to="/external-mcp">Manage external client grants</Link> · <Link to="/settings">Settings</Link></p>
+    <p><Link to="/settings/apps">Manage external client grants</Link> · <Link to="/settings">Settings</Link></p>
   </section></main>
 }

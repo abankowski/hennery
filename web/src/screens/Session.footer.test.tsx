@@ -255,7 +255,7 @@ describe('SessionView: a refused resume, in words', () => {
       WAIT,
     )
     expect([...r.alert.querySelectorAll('bdi')].map((b) => b.textContent)).toEqual(['Work', 'Home'])
-    expect(screen.getByRole('link', { name: 'Hats' })).toHaveAttribute('href', '/hats')
+    expect(screen.getByRole('link', { name: 'Hats' })).toHaveAttribute('href', '/settings/hats')
     expect(r.of('/api/hats/resolve')).toHaveLength(1)
     expect(JSON.parse(String(r.fetch.mock.calls.find((c) => String(c[0]) === '/api/hats/resolve')?.[1]?.body))).toEqual({
       host_id: 'h1',

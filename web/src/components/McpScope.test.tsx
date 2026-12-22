@@ -79,7 +79,7 @@ it('omits a zero attention badge and uses a neutral linked count for errors alon
   await act(async () => {}); expect(screen.queryByText('0 need attention', { exact: true })).toBeNull(); expect(document.querySelector('.mcp-attention')).toBeNull()
   await act(async () => window.dispatchEvent(new Event('focus')))
   expect(screen.getByText('1 need attention', { exact: true })).toHaveClass('mcp-error-count')
-  expect(screen.getByRole('link')).toHaveAttribute('href', '/mcp')
+  expect(screen.getByRole('link')).toHaveAttribute('href', '/settings/mcp')
 })
 function Control() {
   const scope = useMcpScope()!

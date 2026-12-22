@@ -16,7 +16,7 @@ describe('read-only hat defaults', () => {
     expect(screen.getByText('stored-value', { exact: true })).toBeVisible()
     expect(screen.getByText('stored-mode', { exact: true })).toBeVisible()
     expect(screen.getByText(/Saved overrides only/)).toBeVisible()
-    expect(screen.getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/defaults?hat=hat%2Fone&agent=custom%2Fagent')
+    expect(screen.getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/settings/defaults?hat=hat%2Fone&agent=custom%2Fagent')
     expect(server.sent.map(row => row.method)).toEqual(['GET'])
   })
   it('clears prior values during a context change and ignores a late previous response', async () => {

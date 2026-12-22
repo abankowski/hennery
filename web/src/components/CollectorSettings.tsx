@@ -32,7 +32,7 @@ export default function CollectorSettings({ push, sessions, hats }: { push: bool
       {usage.data && <><dt>Attachments</dt><dd>{usage.data.count} images · {usage.data.bytes.toLocaleString()} bytes</dd></>}
     </dl>
     <p className="hint">The public URL is managed on the collector. <code>hennery admin reset-public-url</code> ends logins and push registrations; a changed host name removes passkeys.</p>
-    {sessions && <p><Link to="/hats">Manage hats</Link> · <Link to="/hosts">Per-host defaults</Link></p>}
+    {sessions && <p><Link to="/settings/hats">Manage hats</Link> · <Link to="/settings/hosts">Per-host defaults</Link></p>}
     {push && config.data && <div className="collector-contact"><p className="hint">The push contact lets a notification service contact the collector operator.</p>
       <label className="field">Push contact<input className="input" disabled={busy} value={contact ?? config.data.contact ?? ''} onChange={e => setContact(e.target.value)} /></label>
       <button className="btn btn-ghost" disabled={busy} onClick={() => { setBusy(true); setError(null); setNotice(null); void saveContact(client, contact ?? config.data!.contact ?? '').then(value => { setContact(value.contact ?? ''); setNotice('Contact saved.') }).catch(err => setError(messageOf(err))).finally(() => setBusy(false)) }}>Save contact</button>

@@ -502,7 +502,7 @@ export default function NewSession() {
             <p className="hint">Loading…</p>
           ) : hosts.length === 0 ? (
             <p className="hint">
-              No host is paired yet. <Link to="/hosts">Pair one</Link>.
+              No host is paired yet. <Link to="/settings/hosts">Pair one</Link>.
             </p>
           ) : (
             <div className="seg">
@@ -617,7 +617,7 @@ export default function NewSession() {
       </div>}
       </div>
       <div className="modal-foot">
-        {current && <Link className="btn btn-ghost launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/defaults?${new URLSearchParams({ host: hostId, cwd: current.canonical, agent: agentName, hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
+        {current && <Link className="btn btn-ghost launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/settings/defaults?${new URLSearchParams({ host: hostId, cwd: current.canonical, agent: agentName, hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
         {error !== null && recovery?.context !== context.key && (
           <p className="form-error" role="alert">
             <bdi>{error}</bdi>

@@ -4,8 +4,9 @@ import { messageOf } from '../api/errors'
 import { useClient } from '../app-client'
 import { useRegisterAction, useRegisterContext, type AppActionId } from '../app-actions'
 import type { CapabilitiesResponse } from '../generated/protocol'
-import { LABEL, PATH, viewOf, viewsOf, type View } from '../lib/views'
-import { Link, navigate, type Route } from '../router'
+import { isSettingsView, LABEL, PATH, viewOf, viewsOf, type View } from '../lib/views'
+import { Link, navigate, useLocation, type Route } from '../router'
+import { movedTo } from '../routes'
 import Hats from '../screens/Hats'
 import Hosts from '../screens/Hosts'
 import Mcp from '../screens/Mcp'
@@ -19,6 +20,7 @@ import SessionView from '../screens/Session'
 import SessionScope, { useSessionScope, WaitingBadge } from './SessionScope'
 import McpScope, { McpBadge } from './McpScope'
 import NavigationRail from './NavigationRail'
+import SettingsFrame from './SettingsFrame'
 import BottomNavigation from './BottomNavigation'
 import { CollectorVersionContext } from './VersionInfo'
 import { usePersistentToggle } from '../hooks/usePersistentToggle'
@@ -28,6 +30,7 @@ const Settings = lazy(() => import('../screens/Settings'))
 const Defaults = lazy(() => import('../screens/Defaults'))
 const NewSessionFrame = lazy(() => import('./NewSessionFrame'))
 const NewSession = lazy(() => import('../screens/NewSession'))
+const ExternalMcp = lazy(() => import('../screens/ExternalMcp'))
 export const DESKTOP = '(min-width: 768px)'
 export const COLLECTOR_REFRESH_MS = 150
 function SessionRoute({ id, work }: { id: string; work: boolean }) {
@@ -42,6 +45,10 @@ function NavigationAction({ view, enabled }: { view: View; enabled: boolean }) {
 }
 function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
   const [collapsed, setCollapsed] = usePersistentToggle('hennery.railCollapsed', false)
+  const { pathname, search } = useLocation()
+  // The configuration pages moved under Settings: an old address is replaced by the new one.
+  const moved = movedTo(pathname)
+  useEffect(() => { if (moved) navigate(moved + search, { replace: true }) }, [moved, search])
   const views = viewsOf(caps.mode)
   const advertised = views.filter(view => (view !== 'work' || caps.features.includes('native_work')) && (view !== 'defaults' || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
   const current = viewOf(route.name)
@@ -49,19 +56,14 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
   const scope = useSessionScope()
   useRegisterContext({ hatId: scope?.hat || undefined }, -1)
   useRegisterAction('toggle-rail', { label: 'Toggle navigation', enabled: true, run: () => setCollapsed(!collapsed) }, -1)
-  useRegisterAction('add-host', { label: 'Add host', enabled: views.includes('hosts'), run: () => navigate('/hosts?add=1') })
+  useRegisterAction('add-host', { label: 'Add host', enabled: views.includes('hosts'), run: () => navigate('/settings/hosts?add=1') })
   useRegisterAction('search-sessions', { label: 'Search sessions', enabled: caps.mode === 'full', run: () => {
     navigate('/sessions?search=1')
     // A request on another route focuses only after the overview has mounted.
     requestAnimationFrame(() => document.querySelector<HTMLInputElement>('[aria-label="Search sessions"]')?.focus())
   } }, -1)
-  return <div className={'app' + (collapsed ? ' app-collapsed' : '') + (route.name === 'session' ? ' app-session' : '')}>
-    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'defaults', 'settings'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (view !== 'defaults' || caps.features.includes('session_defaults'))} />)}
-    {caps.features.includes('web_push') && <PushForeground />}
-    <NavigationRail views={advertised} current={current} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} />
-    <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
-      <Suspense fallback={<p role="status">Loading…</p>}>
-      {route.name === 'not_found' ? <Placeholder title="Not found" text="No page lives at this address." />
+  const settingsPage = shown && isSettingsView(current)
+  const page = route.name === 'not_found' ? <Placeholder title="Not found" text="No page lives at this address." />
       : !shown ? <Placeholder title={current ? LABEL[current] : 'hennery'} text="This view is not part of this deployment." />
       : route.name === 'work' ? caps.features.includes('native_work') ? <Work /> : <Placeholder title="Work" text="This view is not part of this deployment." />
       : route.name === 'sessions' ? <Sessions />
@@ -70,11 +72,19 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'defaults' ? caps.features.includes('session_defaults') ? <Defaults /> : <Placeholder title="Defaults" text="Per-hat session defaults are not part of this deployment." />
       : route.name === 'hosts' ? <Hosts />
       : route.name === 'hats' ? <Hats />
+      : route.name === 'apps' ? <ExternalMcp />
       : route.name === 'settings' ? <Settings push={caps.features.includes('web_push')} sessions={caps.mode === 'full'} />
       : route.name === 'new' ? <NewSessionFrame><NewSession /></NewSessionFrame>
       : route.name === 'mcp' ? caps.features.includes('mcp_connections') ? <Mcp stdio={caps.features.includes('mcp_stdio')} oauth={caps.features.includes('mcp_oauth')} /> : <Placeholder title="MCP" text="The MCP gateway is not part of this deployment." />
       : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
-      : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null}
+      : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null
+  return <div className={'app' + (collapsed ? ' app-collapsed' : '') + (route.name === 'session' ? ' app-session' : '')}>
+    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'defaults', 'settings'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (view !== 'defaults' || caps.features.includes('session_defaults'))} />)}
+    {caps.features.includes('web_push') && <PushForeground />}
+    <NavigationRail views={advertised} current={current} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} />
+    <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">
+      <Suspense fallback={<p role="status">Loading…</p>}>
+      {settingsPage ? <SettingsFrame views={advertised} current={current}>{page}</SettingsFrame> : page}
       </Suspense>
     </main><BottomNavigation mode={caps.mode} current={current} work={advertised.includes('work')} /></div>
   </div>
@@ -94,7 +104,7 @@ export default function Shell({ route }: { route: Route }) {
     capabilities(client).then(c => { if (live) setCaps(c) }, err => { if (live && !(err instanceof Error && err.name === 'Unauthenticated')) setError(messageOf(err)) })
     return () => { live = false }
   }, [client, attempt])
-  useEffect(() => { if (caps?.mode === 'gateway' && route.name === 'sessions') navigate('/mcp', { replace: true }) }, [caps?.mode, route.name])
+  useEffect(() => { if (caps?.mode === 'gateway' && route.name === 'sessions') navigate('/settings/mcp', { replace: true }) }, [caps?.mode, route.name])
   useEffect(() => {
     const visible = () => { if (document.visibilityState === 'visible') refresh() }
     window.addEventListener('online', refresh)

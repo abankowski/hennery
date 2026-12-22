@@ -1,15 +1,37 @@
 import type { DeploymentMode } from '../generated/protocol'
 import type { RouteName } from '../router'
-export type View = 'work' | 'needs-you' | 'sessions' | 'new' | 'hosts' | 'mcp' | 'skills' | 'hats' | 'defaults' | 'settings' | 'more'
+export type View = 'work' | 'needs-you' | 'sessions' | 'new' | 'hosts' | 'mcp' | 'skills' | 'hats' | 'defaults' | 'apps' | 'settings' | 'more'
 const BY_MODE: Record<DeploymentMode, readonly View[]> = {
-  full: ['work', 'needs-you', 'sessions', 'new', 'defaults', 'hosts', 'mcp', 'skills', 'hats', 'settings', 'more'],
+  full: ['work', 'needs-you', 'sessions', 'new', 'defaults', 'hosts', 'mcp', 'skills', 'hats', 'apps', 'settings', 'more'],
   gateway: ['mcp', 'settings', 'more'],
 }
 export function viewsOf(mode: DeploymentMode): readonly View[] { return BY_MODE[mode] }
 export function viewOf(route: RouteName): View | null {
   if (route === 'session') return 'sessions'
-  return route === 'setup' || route === 'login' || route === 'external_mcp' || route === 'external_mcp_consent' || route === 'not_found' ? null : route
+  return route === 'setup' || route === 'login' || route === 'external_mcp_consent' || route === 'not_found' ? null : route
 }
-export const LABEL: Record<View, string> = { work: 'Work', 'needs-you': 'Needs you', sessions: 'Sessions', new: 'New session', defaults: 'Defaults', hosts: 'Hosts', mcp: 'MCP', skills: 'Skills', hats: 'Hats', settings: 'Settings', more: 'More' }
-export const PATH: Record<View, string> = { work: '/work', 'needs-you': '/needs-you', sessions: '/sessions', new: '/new', defaults: '/defaults', hosts: '/hosts', mcp: '/mcp', skills: '/skills', hats: '/hats', settings: '/settings', more: '/more' }
+export const LABEL: Record<View, string> = { work: 'Work', 'needs-you': 'Needs you', sessions: 'Sessions', new: 'New session', defaults: 'Defaults', hosts: 'Hosts', mcp: 'MCP servers', skills: 'Skills and hooks', hats: 'Hats', apps: 'Connected apps', settings: 'Settings', more: 'More' }
+export const PATH: Record<View, string> = { work: '/work', 'needs-you': '/needs-you', sessions: '/sessions', new: '/new', defaults: '/settings/defaults', hosts: '/settings/hosts', mcp: '/settings/mcp', skills: '/settings/skills', hats: '/settings/hats', apps: '/settings/apps', settings: '/settings', more: '/more' }
+/** The rail's own items, in order; everything else lives under Settings. */
+export const RAIL_VIEWS: readonly View[] = ['needs-you', 'work', 'sessions', 'new', 'settings']
+/** The rail's destinations: the five of the design, or, with no sessions to show (the gateway), what the deployment configures. */
+export function railViews(views: readonly View[]): View[] { return views.includes('sessions') ? RAIL_VIEWS.filter(view => views.includes(view)) : views.filter(view => view !== 'more') }
+/** The views that are pages of the Settings area (redesign 2026-12 §9). */
+export const SETTINGS_VIEWS: readonly View[] = ['settings', 'defaults', 'hats', 'hosts', 'mcp', 'skills', 'apps']
+export function isSettingsView(view: View | null): boolean { return view !== null && SETTINGS_VIEWS.includes(view) }
+export interface SettingsGroup { title: string; hint?: string; items: View[] }
+/** The Settings menu: You, Agents, Hats, Connections, System. Only the pages
+ *  this deployment offers. */
+export function settingsGroups(views: readonly View[]): SettingsGroup[] {
+  const groups: SettingsGroup[] = [
+    { title: 'You', items: ['settings'] },
+    { title: 'Agents', hint: 'What new sessions start with.', items: ['defaults'] },
+    { title: 'Hats', hint: 'What is different in each hat.', items: ['hats'] },
+    { title: 'Connections', hint: 'What Hennery works with.', items: ['hosts', 'mcp', 'skills', 'apps'] },
+  ]
+  return groups.map(group => ({ ...group, items: group.items.filter(view => views.includes(view)) })).filter(group => group.items.length > 0)
+}
+/** The label a Settings page has in the menu: the Account page is "Account"
+ *  there, "Settings" everywhere else. */
+export const MENU_LABEL: Partial<Record<View, string>> = { settings: 'Account' }
 export function tabsOf(mode: DeploymentMode, work = false): View[] { return mode === 'full' ? ['needs-you', 'sessions', 'new', work ? 'work' : 'hosts', 'more'] : ['mcp', 'more'] }

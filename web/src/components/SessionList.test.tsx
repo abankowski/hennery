@@ -554,7 +554,7 @@ describe('route selection and overview', () => {
   })
   it.each(['/sessions/b', '/sessions/unknown', '/sessions/x%2Fy%20z'])('honours %s outside the selected hat without a side list', async path => {
     localStorage.setItem('hennery.hat', 'hat-a'); at(path); const s = server({ list: rows }); render(<App fetchImpl={s.fetch} />)
-    const rail = await screen.findByRole('complementary', { name: 'Views' }); await within(rail).findByRole('link', { name: 'Work' })
+    const rail = await screen.findByRole('complementary', { name: 'Views' }); await within(rail).findByRole('button', { name: 'Work' })
     await waitFor(() => expect(s.of(LIST).filter(url => !url.searchParams.has('q'))).toHaveLength(1)); expect(location.pathname).toBe(path)
     // Direct links outside the baseline may resolve their visit by exact id;
     // they never mount another list/stream or change the selected browse hat.
@@ -563,13 +563,13 @@ describe('route selection and overview', () => {
   })
   it.each([['', 'Home', 'hat-b'], ['', 'Work', 'hat-a'], ['hat-a', 'All hats', '']])('hat switch %s → %s clears selection and returns to overview', async (before, name, next) => {
     localStorage.setItem('hennery.hat', before); at('/sessions/a-old'); render(<App fetchImpl={server({ list: rows }).fetch} />)
-    const rail = await screen.findByRole('complementary', { name: 'Views' }); await userEvent.click(await within(rail).findByRole('link', { name }))
+    const rail = await screen.findByRole('complementary', { name: 'Views' }); await userEvent.click(await within(rail).findByRole('button', { name }))
     await waitFor(() => expect(location.pathname).toBe('/sessions')); expect(localStorage.getItem('hennery.hat')).toBe(next)
     await list()
   })
   it('the current rail hat opens its scoped overview without auto-selecting a session', async () => {
     localStorage.setItem('hennery.hat', 'hat-a'); at('/sessions/a-old?pending=older'); const s = server({ list: rows }); render(<App fetchImpl={s.fetch} />)
-    const rail = await screen.findByRole('complementary', { name: 'Views' }); await userEvent.click(await within(rail).findByRole('link', { name: 'Work' }))
+    const rail = await screen.findByRole('complementary', { name: 'Views' }); await userEvent.click(await within(rail).findByRole('button', { name: 'Work' }))
     expect(location.pathname + location.search).toBe('/sessions?hat=hat-a'); expect(localStorage.getItem('hennery.hat')).toBe('hat-a')
   })
 })
@@ -625,10 +625,12 @@ describe('hats and hosts, changed on their screens', () => {
     return { s, change }
   }
 
-  /** The rail, once the session list's own hats and host names are read. */
-  async function railRead() {
+  /** The rail, once the session list's own hats and host names are read.
+   *  In Settings the rail shows Back in place of the hats. */
+  async function railRead(s: { of: (path: string) => URL[] }) {
     const rail = await screen.findByRole('complementary', { name: 'Views' })
-    await within(rail).findByRole('link', { name: 'Work' })
+    await waitFor(() => expect(s.of('/api/hats').length).toBeGreaterThan(0))
+    if (!location.pathname.startsWith('/settings') && !['/hats', '/hosts'].includes(location.pathname)) await within(rail).findByRole('button', { name: 'Work' })
     return rail
   }
 
@@ -642,12 +644,15 @@ describe('hats and hosts, changed on their screens', () => {
     at(from)
     const { s, change } = changing()
     render(<App fetchImpl={s.fetch} />)
-    const rail = await railRead()
+    const rail = await railRead(s)
     change()
     act(() => navigate(to))
-    expect(await within(rail).findByRole('link', { name: 'Clients' })).toBeInTheDocument()
+    // The Hats and Hosts screens read for themselves; the rail shows the list's own once back on it.
+    if (to === '/sessions') expect(await within(rail).findByRole('button', { name: 'Clients' })).toBeInTheDocument()
+    else await screen.findByRole('heading', { name: to === '/hats' ? 'Hats' : 'Hosts' })
     act(() => navigate('/sessions'))
     expect(await within(await list()).findByRole('cell', { name: 'build box' })).toBeInTheDocument()
+    expect(await within(rail).findByRole('button', { name: 'Clients' })).toBeInTheDocument()
     expect(s.of(LIST)).toHaveLength(1)
   })
 
@@ -656,7 +661,7 @@ describe('hats and hosts, changed on their screens', () => {
     at('/sessions/a')
     const { s, change } = changing()
     render(<App fetchImpl={s.fetch} />)
-    const rail = await railRead()
+    const rail = await railRead(s)
     act(() => navigate('/hosts'))
     await screen.findByRole('heading', { name: 'laptop' })
     change()
@@ -665,7 +670,7 @@ describe('hats and hosts, changed on their screens', () => {
     act(() => navigate('/sessions/a'))
     act(() => navigate('/sessions'))
     expect(await within(await list()).findByRole('cell', { name: 'build box' })).toBeInTheDocument()
-    expect(within(rail).getByRole('link', { name: 'Clients' })).toBeInTheDocument()
+    expect(within(rail).getByRole('button', { name: 'Clients' })).toBeInTheDocument()
   })
 
   it('are not read again between the session list and a session', async () => {
@@ -673,7 +678,7 @@ describe('hats and hosts, changed on their screens', () => {
     at('/sessions/a')
     const { s, change } = changing()
     render(<App fetchImpl={s.fetch} />)
-    const rail = await railRead()
+    const rail = await railRead(s)
     change()
     act(() => navigate('/sessions'))
     await waitFor(() => expect(location.pathname).toBe('/sessions'))
@@ -681,7 +686,7 @@ describe('hats and hosts, changed on their screens', () => {
     // The session view reads the hats for itself: the rail shows the
     // session list's own.
     await new Promise((r) => setTimeout(r, 100))
-    expect(within(rail).queryByRole('link', { name: 'Clients' })).toBeNull()
+    expect(within(rail).queryByRole('button', { name: 'Clients' })).toBeNull()
     act(() => navigate('/sessions'))
     expect(await within(await list()).findByRole('cell', { name: 'laptop' })).toBeInTheDocument()
   })

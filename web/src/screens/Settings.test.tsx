@@ -65,7 +65,7 @@ describe('minimum device Settings', () => {
     const section = await screen.findByRole('region', { name: 'Session defaults' })
     expect(await within(section).findByText('stored-model', { exact: true })).toBeVisible()
     expect(within(section).getByText('Off', { exact: true })).toBeVisible()
-    expect(within(section).getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/defaults?hat=hat&agent=custom')
+    expect(within(section).getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/settings/defaults?hat=hat&agent=custom')
     expect(server.sent.filter(row => row.path.includes('session-defaults')).map(row => row.method)).toEqual(['GET'])
   })
   it('registers a passkey through the ceremony and displays the returned credential label', async () => {

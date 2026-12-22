@@ -4,7 +4,7 @@ import App from '../App'
 import { COLLECTOR_REFRESH_MS } from './Shell'
 import { json, liveStream, routed, type LiveStream } from '../test-stream'
 
-beforeEach(() => { history.replaceState(null, '', '/sessions'); vi.useFakeTimers() })
+beforeEach(() => { history.replaceState(null, '', '/settings'); vi.useFakeTimers() })
 afterEach(() => { cleanup(); vi.useRealTimers(); history.replaceState(null, '', '/') })
 async function tick(ms = 0) { await act(async () => { await vi.advanceTimersByTimeAsync(ms) }) }
 async function fixture() {
@@ -18,10 +18,13 @@ async function fixture() {
     if (path === '/api/hats' || path === '/api/hosts') return json([])
     return json({ code: 'not_found', message: 'Not in fixture' }, 404)
   })
+  // Settings is a lazy page: loaded before the timers are faked away.
+  await import('../screens/Settings')
   render(<App fetchImpl={server.fetch} />)
   await tick()
+  await tick()
   expect(streams).toHaveLength(1)
-  const footer = within(screen.getByRole('complementary', { name: 'Views' }))
+  const footer = within(screen.getByRole('region', { name: 'About' }))
   expect(footer.getByText(`hennery ${version}`, { exact: true })).toBeVisible()
   return { streams, footer, upgrade: () => { version = '99.0.0' }, reads: () => server.calls.filter(call => call.path === '/api/capabilities').length }
 }

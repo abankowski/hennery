@@ -4,19 +4,21 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, expect, it } from 'vitest'
 import App from '../App'
 import { navigate } from '../router'
-import { json, stubServer } from '../test-server'
+import { FULL, json, stubServer } from '../test-server'
 const pending = (id = 'request') => ({
   request: { request_id: id, client_id: 'app-id', client_name: '<script>untrusted app</script>', redirect_uri: 'https://client.example/callback', resource: 'https://collector.example/mcp/external/hennery', scope: 'hennery:discover hennery:sessions:read offline_access', expires_at: 9999999999 },
   hats: [{ id: 'hat', name: 'Work' }], hosts: [{ id: 'host', name: 'Agent host' }],
 })
+// What the shell around the management page reads.
+const SHELL = { 'GET /api/capabilities': json(200, FULL), 'GET /api/hats': json(200, []), 'GET /api/hosts': json(200, []) }
 const load = 'GET /api/external-oauth/requests/request'
 const consent = 'POST /api/external-oauth/consent'
 beforeEach(() => history.replaceState(null, '', '/external-mcp/consent?request=request'))
 afterEach(() => history.replaceState(null, '', '/'))
 it('keeps older grants reachable through bounded management pages', async () => {
-  history.replaceState(null, '', '/external-mcp')
+  history.replaceState(null, '', '/settings/apps')
   const rows = Array.from({ length: 100 }, (_, i) => ({ client_id: 'g' + String(i).padStart(3, '0'), label: 'Client ' + i, hat_id: 'hat', roots: [], read_metadata: false, existing_sessions: false, expires_at: 9999999999, revoked: true }))
-  const s = stubServer({ 'GET /api/external-clients': json(200, rows), 'GET /api/external-clients?after=g099': json(200, [{ ...rows[0], client_id: 'g100', label: 'Last client', revoked: false }]) })
+  const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, rows), 'GET /api/external-clients?after=g099': json(200, [{ ...rows[0], client_id: 'g100', label: 'Last client', revoked: false }]) })
   render(<App fetchImpl={s.fetch} />)
   await userEvent.click(await screen.findByRole('button', { name: 'Load more clients' }))
   expect(await screen.findByRole('button', { name: 'Revoke access to Last client' })).toBeVisible()
@@ -119,9 +121,9 @@ it('late request data after navigation cannot authorize the old request', async 
   expect(s.sent.some(r => r.method === 'POST')).toBe(false)
 })
 it('management revocation needs step-up and updates only the selected grant', async () => {
-  history.replaceState(null, '', '/external-mcp')
+  history.replaceState(null, '', '/settings/apps')
   const grant = { client_id: 'g', label: 'Remote app', hat_id: 'hat', roots: [{ host_id: 'host', root: '/project' }], read_metadata: true, existing_sessions: false, expires_at: 9999999999, revoked: false }
-  const s = stubServer({ 'GET /api/external-clients': json(200, [grant]), 'DELETE /api/external-clients/g': [json(403, { code: 'step_up_required', message: 'Confirm' }), new Response(null, { status: 204 })], 'POST /api/auth/step-up/password': new Response(null, { status: 204 }) })
+  const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, [grant]), 'DELETE /api/external-clients/g': [json(403, { code: 'step_up_required', message: 'Confirm' }), new Response(null, { status: 204 })], 'POST /api/auth/step-up/password': new Response(null, { status: 204 }) })
   render(<App fetchImpl={s.fetch} />)
   await userEvent.click(await screen.findByRole('button', { name: 'Revoke access to Remote app' }))
   await screen.findByRole('dialog')
@@ -163,8 +165,8 @@ it('snapshots all current objects and grants future access only through its sepa
   expect(screen.getByRole('button', { name: 'Allow selected access' })).toBeDisabled()
 })
 it('management displays every selected hat and explicit future host authority', async () => {
-  history.replaceState(null, '', '/external-mcp')
-  const s = stubServer({ 'GET /api/external-clients': json(200, [{ client_id: 'multi', label: 'Multi', hat_id: null, roots: [], scope: { hat_ids: ['hat-one', 'hat-two'], all_hats: false, roots: [], all_hosts: true }, read_metadata: true, existing_sessions: true, expires_at: 9999999999, revoked: false }]) })
+  history.replaceState(null, '', '/settings/apps')
+  const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, [{ client_id: 'multi', label: 'Multi', hat_id: null, roots: [], scope: { hat_ids: ['hat-one', 'hat-two'], all_hats: false, roots: [], all_hosts: true }, read_metadata: true, existing_sessions: true, expires_at: 9999999999, revoked: false }]) })
   render(<App fetchImpl={s.fetch} />)
   expect(await screen.findByText('hat-one')).toBeVisible()
   expect(screen.getByText('hat-two')).toBeVisible()
@@ -188,8 +190,8 @@ it('sends session capacity only with session control and defaults it to 32', asy
   expect(s.sent.at(-1)?.body).toMatchObject({ control_sessions: true, session_capacity: 100 })
 })
 it('management shows each client capacity', async () => {
-  history.replaceState(null, '', '/external-mcp')
-  const s = stubServer({ 'GET /api/external-clients': json(200, [{ client_id: 'c', label: 'Cap', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: 9999999999, revoked: false, control_sessions: true, session_capacity: 40 }]) })
+  history.replaceState(null, '', '/settings/apps')
+  const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, [{ client_id: 'c', label: 'Cap', hat_id: 'hat', roots: [], read_metadata: true, existing_sessions: false, expires_at: 9999999999, revoked: false, control_sessions: true, session_capacity: 40 }]) })
   render(<App fetchImpl={s.fetch} />)
   expect(await screen.findByText(/session control enabled, up to 40 live sessions/)).toBeVisible()
 })
@@ -241,8 +243,8 @@ it('disables Events consent when the app did not request its scope', async () =>
 })
 
 it('shows the configured public MCP endpoint instead of the browser origin', async () => {
-  history.replaceState(null, '', '/external-mcp')
-  const s = stubServer({ 'GET /api/external-clients': json(200, []), 'GET /api/settings': json(200, { public_url: 'https://remote.example' }) })
+  history.replaceState(null, '', '/settings/apps')
+  const s = stubServer({ ...SHELL, 'GET /api/external-clients': json(200, []), 'GET /api/settings': json(200, { public_url: 'https://remote.example' }) })
   render(<App fetchImpl={s.fetch} />)
   const input = await screen.findByRole('textbox', { name: 'MCP server URL' })
   await waitFor(() => expect(input).toHaveValue('https://remote.example/mcp/external/hennery'))

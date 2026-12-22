@@ -171,7 +171,7 @@ describe('the session’s header, from the list (F-4)', () => {
     render(<App fetchImpl={s.fetch} />)
     await titled('Task a')
     const list = await screen.findByRole('complementary', { name: 'Views' })
-    expect(within(list).getByRole('link', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 3 sessions · 0 need you')
+    expect(within(list).getByRole('button', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 3 sessions · 0 need you')
     await waitFor(() => expect(s.itemStreams).toHaveLength(1))
     // The item stream says so; the list stream has not yet.
     act(() => s.itemStreams[0].event('session_removed', { session_id: 'a' }))
@@ -256,7 +256,7 @@ describe('a session’s link (F-11, F-19)', () => {
     await waitFor(() => expect(s.listStreams).toHaveLength(1))
     act(() => s.listStreams[0].event('session_upsert', summary('newest', { last_event_at: '2026-10-02T12:00:00.000Z' }), 'e1:2'))
     const views = await rail()
-    await waitFor(() => expect(within(views).getByRole('link', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 4 sessions · 0 need you'))
+    await waitFor(() => expect(within(views).getByRole('button', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 4 sessions · 0 need you'))
     expect(location.pathname).toBe('/sessions/a-old')
     expect(title()).toHaveTextContent('Task a-old')
   })

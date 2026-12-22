@@ -82,7 +82,7 @@ describe('the hats', () => {
     expect(await within(work).findByText('stored-model', { exact: true })).toBeVisible()
     expect(within(work).getByText('Off', { exact: true })).toBeVisible()
     expect(within(work).queryByRole('option', { name: 'removed' })).toBeNull()
-    expect(within(work).getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/defaults?hat=hat-b&agent=custom')
+    expect(within(work).getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/settings/defaults?hat=hat-b&agent=custom')
     expect(server.sent.filter(row => row.path.includes('session-defaults')).every(row => row.method === 'GET')).toBe(true)
   })
   it('qualifies gateway connections by actual mounts on non-revoked hosts', async () => {
@@ -102,7 +102,7 @@ describe('the hats', () => {
     const personal = await screen.findByRole('listitem', { name: 'Personal' })
     await waitFor(() => expect(within(personal).getByText('laptop', { exact: true })).toBeVisible())
     expect(within(personal).queryByText('Revoked machine', { exact: true })).toBeNull()
-    expect(within(personal).getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/defaults?hat=hat-a')
+    expect(within(personal).getByRole('link', { name: 'Session defaults' })).toHaveAttribute('href', '/settings/defaults?hat=hat-a')
     expect(personal.querySelector('img')).toBeNull()
     expect(within(screen.getByRole('listitem', { name: 'Work' })).getByText('No hosts', { exact: true })).toBeVisible()
   })

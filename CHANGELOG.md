@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Redesign the shell: a compact rail with one hat switch, five destinations and Recent sessions; configuration pages live under Settings (`/settings/…`, old addresses redirect); depth comes from shadows instead of borders.
+
 ## 0.17.0
 
 - Show the public MCP endpoint in External MCP settings, with a copy button.

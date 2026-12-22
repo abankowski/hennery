@@ -148,7 +148,7 @@ it.each(['search', 'host', 'status', 'lifecycle', 'hideClosed', 'hat'])('clears 
   if (kind === 'status') await userEvent.click(screen.getByRole('button', { name: /^Running / }))
   if (kind === 'lifecycle') await userEvent.selectOptions(screen.getByRole('combobox', { name: 'Lifecycle' }), 'parked')
   if (kind === 'hideClosed') await userEvent.click(screen.getByRole('button', { name: 'Hide closed' }))
-  if (kind === 'hat') await userEvent.click(screen.getByRole('button', { name: 'Home' }))
+  if (kind === 'hat') await userEvent.click(within(screen.getByRole('group', { name: 'Hat' })).getByRole('button', { name: 'Home' }))
   expect(screen.getByRole('group', { name: 'Selected session actions' })).toHaveTextContent('0 selected')
   expect(screen.getByRole('button', { name: 'Close selected' })).toBeDisabled()
 })
