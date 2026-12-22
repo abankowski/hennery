@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { hat, host, preview } from '../../test-fixtures'
 import { json } from '../../test-server'
 import { navigate } from '../../router'
-import { open, sent, stepUp } from './hats-harness'
+import { open, PERSONAL, sent, stepUp, WORK } from './hats-harness'
 
 const STEP_UP = json(403, { code: 'step_up_required', message: 'm' })
 const RULES = [{ id: 'r-1', prefix: '/home/me/work', hat_id: 'hat-b', verified: true }, { id: 'r-2', prefix: '/home/me/old', hat_id: 'hat-b', verified: false }, { id: 'r-3', prefix: '/home/me/life', hat_id: 'hat-a', verified: true }]
@@ -38,7 +38,12 @@ describe('a hat’s name, colour and folders', () => {
     expect(within(form).getByRole('button', { name: 'Save' })).toBeDisabled()
   })
   it('makes the hat the one for new hosts, which cannot be undone here', async () => {
-    const server = open('/settings/hats/hat-b/edit', { 'PATCH /api/hats/hat-b': json(200, hat({ default_for_new_hosts: true })) })
+    // The shell reads the hats again after the change: the list says so too.
+    let made = false
+    const server = open('/settings/hats/hat-b/edit', {
+      'PATCH /api/hats/hat-b': () => { made = true; return json(200, hat({ default_for_new_hosts: true })) },
+      'GET /api/hats': () => json(200, made ? [hat({ id: 'hat-a', name: 'Personal' }), hat({ default_for_new_hosts: true })] : [PERSONAL, WORK]),
+    })
     const toggle = await screen.findByRole('switch', { name: 'For new hosts' })
     await userEvent.click(toggle)
     await waitFor(() => expect(screen.getByRole('switch', { name: 'For new hosts' })).toBeChecked())
@@ -78,6 +83,18 @@ describe('a hat’s name, colour and folders', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Remove /home/me/old' }))
     await waitFor(() => expect(screen.queryByText('/home/me/old')).toBeNull())
     expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[0].body).toEqual({ rules: [{ prefix: '/home/me/work', hat_id: 'hat-b' }, { prefix: '/home/me/life', hat_id: 'hat-a' }] })
+  })
+  it('moves the focus to the next folder when one is removed, and to the Folder field after the last', async () => {
+    open('/settings/hats/hat-b/edit', {
+      'GET /api/hosts/host-1/path-rules': json(200, RULES),
+      'PUT /api/hosts/host-1/path-rules': [json(200, RULES.filter(r => r.id !== 'r-1')), json(200, RULES.filter(r => r.hat_id !== 'hat-b'))],
+    })
+    await userEvent.click(await screen.findByRole('button', { name: 'Remove /home/me/work' }))
+    await waitFor(() => expect(screen.queryByText('/home/me/work')).toBeNull())
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Remove /home/me/old' })).toHaveFocus())
+    await userEvent.click(screen.getByRole('button', { name: 'Remove /home/me/old' }))
+    await waitFor(() => expect(screen.queryByText('/home/me/old')).toBeNull())
+    await waitFor(() => expect(within(screen.getByRole('form', { name: 'Add folder' })).getByLabelText('Folder')).toHaveFocus())
   })
   it('says why a set was refused, and keeps the folders shown', async () => {
     open('/settings/hats/hat-b/edit', {
@@ -158,8 +175,16 @@ describe('MCP sources and deleting', () => {
     await stepUp()
     await waitFor(() => expect(sent(server, 'POST', '/api/hats/hat-b/purge')).toHaveLength(2))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
-    expect(await screen.findByText(/Deleted Work: 3 sessions and 2 folders, 1 session closed when their host is back\./)).toBeVisible()
     await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-a'))
+    // Something is left: the summary stays on the page until dismissed.
+    const summary = await screen.findByRole('status', { name: 'Deleted Work' })
+    expect(summary).toHaveTextContent('Deleted Work: 3 sessions and 2 folders.')
+    expect(summary).toHaveTextContent('1 session closed when its host is back: s-9.')
+    expect(summary).toHaveTextContent('2 removed, 0 removed in part, 1 still to remove (s-9)')
+    expect(JSON.parse(sessionStorage.getItem('hennery.hat-deleted') ?? 'null')).toMatchObject({ name: 'Work' })
+    await userEvent.click(within(summary).getByRole('button', { name: 'Dismiss' }))
+    expect(screen.queryByRole('status', { name: 'Deleted Work' })).toBeNull()
+    expect(sessionStorage.getItem('hennery.hat-deleted')).toBeNull()
   })
   it('ignores a deletion preview that arrives after moving to another hat', async () => {
     let answer!: () => void
@@ -203,6 +228,27 @@ describe('MCP sources and deleting', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: 'Delete hat' }))
     await waitFor(() => expect(sent(server, 'POST', '/api/hats/hat-b/purge')).toHaveLength(2))
     await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+  it('reads the hat, its folders and the preview again when a deletion fails, so it can be finished', async () => {
+    let failed = false
+    const server = open('/settings/hats/hat-b/edit', {
+      'GET /api/hats': () => json(200, failed ? [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat({ purging: true })] : [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat()]),
+      'GET /api/hosts/host-1/path-rules': () => json(200, failed ? RULES.filter(r => r.hat_id !== 'hat-b') : RULES),
+      'GET /api/hats/hat-b/purge': () => json(200, preview({ purging: failed, rules: failed ? 0 : 2 })),
+      'POST /api/hats/hat-b/purge': () => { failed = true; return json(500, { code: 'internal', message: 'stopped half way' }) },
+    })
+    await screen.findByText('/home/me/work')
+    const reads = sent(server, 'GET', '/api/hosts/host-1/path-rules').length
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete hat' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Delete Work for good?' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete hat' }))
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('stopped half way')
+    await waitFor(() => expect(screen.getByRole('dialog', { name: 'Finish deleting Work?' })).toBeInTheDocument())
+    expect(within(screen.getByRole('dialog')).getByRole('button', { name: 'Finish deleting' })).toBeEnabled()
+    await waitFor(() => expect(sent(server, 'GET', '/api/hosts/host-1/path-rules').length).toBeGreaterThan(reads))
+    await waitFor(() => expect(screen.queryByText('/home/me/work')).toBeNull())
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+    expect(await screen.findByRole('button', { name: 'Resume deletion' })).toBeVisible()
   })
   it('cannot delete while a session runs, and names it', async () => {
     open('/settings/hats/hat-b/edit', { 'GET /api/hats/hat-b/purge': json(200, preview({ running: ['s-1'] })) })

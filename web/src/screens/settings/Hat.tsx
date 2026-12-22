@@ -3,7 +3,7 @@
 // other sessions), the agents in it with a way to their pages, and what
 // its notifications show. Each row saves as it changes; the collaboration
 // rows are confirmed first.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { sessionDefaults } from '../../api/defaults'
 import { sessionTools, setSessionTools } from '../../api/delegation'
 import { policies as listPolicies, savePolicy } from '../../api/device'
@@ -29,10 +29,11 @@ export function hatAgents(hat: HatItem, hosts: HostItem[] | null): string[] {
   return sourceAgents(hat, hosts)
 }
 
-export default function Hat({ hat, hosts, push }: { hat: HatItem; hosts: HostItem[] | null; push: boolean }) {
+export default function Hat({ hat, hosts, push, banner }: { hat: HatItem; hosts: HostItem[] | null; push: boolean; banner?: ReactNode }) {
   const name = visible(hat.name)
   return <SettingsPage title={<><HatDot colour={safeColour(hat.colour)} size={14} /><Text>{hat.name}</Text></>} lead={`What is different in ${name}. A new session gets its hat from the folder it starts in.`}
     action={<Link to={`/settings/hats/${encodeURIComponent(hat.id)}/edit`} className="btn btn-secondary"><Icon name="pencil" size={16} />Name, colour and folders</Link>}>
+    {banner}
     {hat.purging && <p className="form-error" role="alert">This hat is being deleted. Its settings are read-only.</p>}
     <Collaboration key={hat.id} hat={hat} />
     <Agents key={`a-${hat.id}`} hat={hat} hosts={hosts} />

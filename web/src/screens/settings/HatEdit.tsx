@@ -5,7 +5,7 @@
 // gets, the MCP sources each agent may use, and deleting the hat after
 // seeing what goes. Every change but the tester is stepped up when the
 // server asks.
-import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { ApiFailure, messageOf } from '../../api/errors'
 import { pathRules, purgeHat, purgePreview, replacePathRules, resolveHat, updateHat } from '../../api/manage'
 import { useClient } from '../../app-client'
@@ -18,7 +18,6 @@ import { useResource } from '../../hooks/useResource'
 import { count, isDefault, purgeState, safeColour } from '../../lib/manage'
 import type { SourcePolicyPatch } from '../../lib/mcpSourcePolicy'
 import { Text, visible } from '../../lib/text'
-import { showToast } from '../../lib/toasts'
 import { Link } from '../../router'
 import { ColourChoice } from './NewHatDialog'
 import { Callout, Group, Outcome, Row, SettingsPage, SwitchRow } from './shared'
@@ -26,15 +25,18 @@ import { Callout, Group, Outcome, Row, SettingsPage, SwitchRow } from './shared'
 /** How long typing pauses before the tester asks the host. */
 export const TEST_DELAY_MS = 400
 
-export default function HatEdit({ hat, hats, hosts, onChanged, onDeleted }: { hat: HatItem; hats: HatItem[]; hosts: HostItem[]; onChanged: (hat: HatItem) => void; onDeleted: () => void }) {
+export default function HatEdit({ hat, hats, hosts, onChanged, onDeleted, onReload }: { hat: HatItem; hats: HatItem[]; hosts: HostItem[]; onChanged: (hat: HatItem) => void; onDeleted: (result: PurgeResult) => void; onReload: () => void }) {
   const live = hosts.filter(h => !h.revoked_at)
-  const [rulesVersion, setRulesVersion] = useState(0)
+  const [rulesVersion, setRulesVersion] = useState(0), [foldersRead, setFoldersRead] = useState(0)
+  // A deletion that failed part way may have frozen the hat and taken some
+  // folders: the hats and the folders are read again.
+  const failed = () => { onReload(); setRulesVersion(n => n + 1); setFoldersRead(n => n + 1) }
   return <SettingsPage title="Name, colour and folders" lead="Changes apply to new sessions." crumb={{ to: `/settings/hats/${encodeURIComponent(hat.id)}`, label: visible(hat.name), here: 'Name, colour and folders' }}>
     <Look key={hat.id} hat={hat} hosts={hosts} onChanged={onChanged} />
-    <Folders key={`f-${hat.id}`} hat={hat} hats={hats} hosts={live} onSaved={() => setRulesVersion(n => n + 1)} />
+    <Folders key={`f-${hat.id}`} hat={hat} hats={hats} hosts={live} version={foldersRead} onSaved={() => setRulesVersion(n => n + 1)} />
     {live.length > 0 && <Tester key={`t-${hat.id}`} hat={hat} hats={hats} hosts={live} rules={rulesVersion} />}
     <Sources key={`s-${hat.id}`} hat={hat} hosts={hosts} onChanged={onChanged} />
-    <Delete key={`d-${hat.id}`} hat={hat} hosts={hosts} onDeleted={onDeleted} />
+    <Delete key={`d-${hat.id}`} hat={hat} hosts={hosts} onDeleted={onDeleted} onFailed={failed} />
   </SettingsPage>
 }
 
@@ -67,12 +69,22 @@ function Look({ hat, hosts, onChanged }: { hat: HatItem; hosts: HostItem[]; onCh
 
 interface Rule { host: HostItem; rule: PathRuleItem }
 
-function Folders({ hat, hats, hosts, onSaved }: { hat: HatItem; hats: HatItem[]; hosts: HostItem[]; onSaved: () => void }) {
+function Folders({ hat, hats, hosts, version, onSaved }: { hat: HatItem; hats: HatItem[]; hosts: HostItem[]; version: number; onSaved: () => void }) {
   const client = useClient()
-  const rules = useResource(async () => Promise.all(hosts.map(async host => ({ host, rules: await pathRules(client, host.host_id) }))), [client, hosts.map(h => h.host_id).join(',')])
+  const rules = useResource(async () => Promise.all(hosts.map(async host => ({ host, rules: await pathRules(client, host.host_id) }))), [client, hosts.map(h => h.host_id).join(','), version])
   const [path, setPath] = useState(''), [hostId, setHostId] = useState(hosts[0]?.host_id ?? '')
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
   const mine: Rule[] = (rules.data ?? []).flatMap(row => row.rules.filter(r => r.hat_id === hat.id).map(rule => ({ host: row.host, rule })))
+  // After a folder goes, the focus moves to the next one's Remove, or to
+  // the Folder field after the last.
+  const ids = useId()
+  const removeId = (item: Rule) => `${ids}-${item.host.host_id}-${item.rule.id}`
+  const [focusNext, setFocusNext] = useState<string | null>(null)
+  useEffect(() => {
+    if (focusNext === null) return
+    const target = focusNext === '' ? document.getElementById(`${ids}-folder`) : document.getElementById(focusNext)
+    if (target) { target.focus(); setFocusNext(null) }
+  }, [focusNext, mine.length, ids])
   // The host's whole set goes back, this hat's rule added or taken out; the
   // answer is the set as the host stored it.
   const replace = async (host: HostItem, next: PathRuleItem[]) => {
@@ -90,9 +102,12 @@ function Folders({ hat, hats, hosts, onSaved }: { hat: HatItem; hats: HatItem[];
     if (!host || !row || !path.trim()) return
     if (await replace(host, [...row.rules, { id: '', prefix: path.trim(), hat_id: hat.id, verified: true }])) setPath('')
   }
-  const remove = (item: Rule) => {
+  const remove = async (item: Rule) => {
     const row = rules.data?.find(r => r.host.host_id === item.host.host_id)
-    if (row) void replace(item.host, row.rules.filter(r => r.id !== item.rule.id))
+    if (!row) return
+    const at = mine.findIndex(m => m.host.host_id === item.host.host_id && m.rule.id === item.rule.id)
+    const next = mine[at + 1]
+    if (await replace(item.host, row.rules.filter(r => r.id !== item.rule.id))) setFocusNext(next ? removeId(next) : '')
   }
   const hatName = (id: string) => hats.find(h => h.id === id)?.name ?? id
   return <Group title="Folders" hint={`A session that starts in one of these folders belongs to ${visible(hat.name)}. The longest path wins.`}>
@@ -103,10 +118,10 @@ function Folders({ hat, hats, hosts, onSaved }: { hat: HatItem; hats: HatItem[];
       <code><bdi>{item.rule.prefix}</bdi></code>
       {!item.rule.verified && <span className="ui-status ui-status-wait" title="The folder did not exist on the host when the rule was saved.">Unverified</span>}
       <span className="sp-folder-host"><Text>{item.host.name}</Text></span>
-      <IconButton icon="x-mark" variant="ghost" small label={`Remove ${item.rule.prefix}`} disabled={busy || hat.purging} onClick={() => remove(item)} />
+      <IconButton id={removeId(item)} icon="x-mark" variant="ghost" small label={`Remove ${item.rule.prefix}`} disabled={busy || hat.purging} onClick={() => void remove(item)} />
     </div>)}
     {hosts.length === 0 ? <Row title="Pair a host to give its folders this hat." /> : <form className="sp-row-form" onSubmit={e => void add(e)} aria-label="Add folder">
-      <input className="text-input sp-mono" aria-label="Folder" placeholder="/home/me/projects/club" value={path} disabled={busy || !rules.data || hat.purging} onChange={e => setPath(e.target.value)} />
+      <input id={`${ids}-folder`} className="text-input sp-mono" aria-label="Folder" placeholder="/home/me/projects/club" value={path} disabled={busy || !rules.data || hat.purging} onChange={e => setPath(e.target.value)} />
       <select className="ui-select" aria-label="Host" value={hostId} disabled={busy || hat.purging} onChange={e => setHostId(e.target.value)}>{hosts.map(h => <option key={h.host_id} value={h.host_id}>{visible(h.name)}</option>)}</select>
       <Button type="submit" disabled={busy || !rules.data || !path.trim() || hat.purging}><Icon name="plus" size={14} />Add folder</Button>
     </form>}
@@ -181,7 +196,7 @@ function Sources({ hat, hosts, onChanged }: { hat: HatItem; hosts: HostItem[]; o
   </Group></form>
 }
 
-function Delete({ hat, hosts, onDeleted }: { hat: HatItem; hosts: HostItem[]; onDeleted: () => void }) {
+function Delete({ hat, hosts, onDeleted, onFailed }: { hat: HatItem; hosts: HostItem[]; onDeleted: (result: PurgeResult) => void; onFailed: () => void }) {
   const client = useClient()
   const [preview, setPreview] = useState<PurgePreview | null>(null), [error, setError] = useState<string | null>(null)
   const blocked = isDefault(hat, hosts) && !hat.purging
@@ -204,20 +219,20 @@ function Delete({ hat, hosts, onDeleted }: { hat: HatItem; hosts: HostItem[]; on
       </Row>
       {error && <div className="ui-row"><Outcome error={error} /></div>}
     </Group>
-    {preview && <PurgeDialog hat={hat} preview={preview} hosts={hosts} onClose={() => setPreview(null)} onPurged={result => { setPreview(null); showToast(`Deleted ${visible(hat.name)}: ${count(result.sessions, 'session')} and ${count(result.rules, 'folder')}${result.unconfirmed.length ? `, ${count(result.unconfirmed.length, 'session')} closed when their host is back` : ''}.`); onDeleted() }} />}
+    {preview && <PurgeDialog hat={hat} preview={preview} hosts={hosts} onClose={() => setPreview(null)} onPurged={result => { setPreview(null); onDeleted(result) }} onFailed={() => { onFailed(); void ask() }} />}
   </>
 }
 
-function PurgeDialog({ hat, preview, hosts, onClose, onPurged }: { hat: HatItem; preview: PurgePreview; hosts: HostItem[]; onClose: () => void; onPurged: (result: PurgeResult) => void }) {
+function PurgeDialog({ hat, preview, hosts, onClose, onPurged, onFailed }: { hat: HatItem; preview: PurgePreview; hosts: HostItem[]; onClose: () => void; onPurged: (result: PurgeResult) => void; onFailed: () => void }) {
   const client = useClient()
   const state = purgeState(hat, hosts, preview)
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
   const go = async () => {
     setBusy(true); setError(null)
-    try { onPurged(await purgeHat(client, hat.id)) } catch (err) { setError(messageOf(err)); setBusy(false) }
+    try { onPurged(await purgeHat(client, hat.id)) } catch (err) { setError(messageOf(err)); setBusy(false); onFailed() }
   }
   const title = state === 'resume' ? `Finish deleting ${visible(hat.name)}?` : `Delete ${visible(hat.name)} for good?`
-  return <Dialog title={title} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="danger" disabled={busy || state === 'default' || state === 'running'} onClick={() => void go()}>{state === 'resume' ? 'Finish deleting' : 'Delete hat'}</Button></>}>
+  return <Dialog title={title} busy={busy} onClose={onClose} footer={<><Button variant="ghost" onClick={onClose} disabled={busy}>Cancel</Button><Button variant="danger" disabled={busy || state === 'default' || state === 'running'} onClick={() => void go()}>{state === 'resume' ? 'Finish deleting' : 'Delete hat'}</Button></>}>
     <p className="sp-dialog-lead">This deletes, on every host:</p>
     <ul className="sp-list">
       <li><strong>{count(preview.sessions, 'session')}</strong> with their conversations</li>
