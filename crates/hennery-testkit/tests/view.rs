@@ -2124,6 +2124,83 @@ async fn many_questions_of_earlier_turns_all_arrive() {
     assert_eq!(burst(&mut resumed).await, live_ids);
 }
 
+/// A turn with more questions than `GROUP_MAX_QUESTIONS`, finished or
+/// still open, goes on: the fold within a window elides nothing, so the
+/// answer that came after them is in the stream and on the page by
+/// entries (and so in `session_read`, which reads the same index).
+#[tokio::test]
+async fn a_turn_with_more_questions_than_the_cap_keeps_what_came_after_them() {
+    for open in [false, true] {
+        let collector = Collector::start().await;
+        let anchor = opened(&collector, "s").await;
+        let mut stream = collector
+            .stream(&format!("/api/stream/view/sessions/s?after={anchor}"), None)
+            .await;
+        live(&collector, &mut stream).await;
+        let owner = collector.owner();
+        for n in 0..=hennery_view::cap::GROUP_MAX_QUESTIONS {
+            let pending_id = format!("p{n}");
+            question(&collector, "s", &pending_id, "t1");
+            if !open {
+                collector.write(
+                    &owner,
+                    "s",
+                    "pending_resolved",
+                    &json!({"pending_id": pending_id, "resolution": "delivered"}),
+                );
+                collector
+                    .conn()
+                    .execute(
+                        "UPDATE pending SET state = 'delivered' WHERE pending_id = ?1",
+                        [&pending_id],
+                    )
+                    .unwrap();
+            }
+        }
+        let answer = collector.event("s", "acp_update", &chunk("The answer after them."));
+        let is_answer =
+            |item: &Item| matches!(&item.body, Body::Message(text) if text.text == "The answer after them.");
+        let (mut seen, mut questions) = (false, 0);
+        loop {
+            let message = stream.message().await;
+            let item = message.item();
+            if is_answer(&item) {
+                assert_eq!(item.version, answer.event_id);
+                seen = true;
+            } else if matches!(item.body, Body::Question(_)) {
+                questions += 1;
+            } else {
+                panic!("open {open}: {item:?}");
+            }
+            if message.id.is_some() {
+                break;
+            }
+        }
+        assert!(seen, "open {open}: the stream left the answer out");
+        assert_eq!(questions, hennery_view::cap::GROUP_MAX_QUESTIONS + 1, "open {open}");
+        let page = collector.entry_page("s", "?entries=1000").await;
+        assert!(
+            page.items.iter().any(is_answer),
+            "open {open}: the page left the answer out"
+        );
+        assert!(
+            !page
+                .items
+                .iter()
+                .any(|item| matches!(&item.body, Body::Marker(m) if m.marker == hennery_view::MarkerKind::Elided)),
+            "open {open}: elided"
+        );
+        assert_eq!(
+            page.items
+                .iter()
+                .filter(|item| matches!(item.body, Body::Question(_)))
+                .count(),
+            hennery_view::cap::GROUP_MAX_QUESTIONS + 1,
+            "open {open}"
+        );
+    }
+}
+
 /// A7: the summaries refuse what `GET /api/sessions` refuses, with its
 /// codes (the shared `ListFilter::parse`).
 #[tokio::test]

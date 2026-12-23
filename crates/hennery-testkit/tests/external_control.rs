@@ -439,6 +439,72 @@ async fn transcript_pages_and_unicode_item_chunks_recover_full_long_responses() 
     h.finish().await;
 }
 
+/// `session_read` after a turn with more questions than
+/// `GROUP_MAX_QUESTIONS`: the answer that came after them is read, as the
+/// index folds the turn within a window and elides nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_read_keeps_what_came_after_more_questions_than_the_cap() {
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("create").await;
+    let session = created["session_id"].as_str().unwrap();
+    let op = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"prompt","session_id":session,"text":"Please work"}),
+        )
+        .await;
+    h.done(op["operation_id"].as_str().unwrap()).await;
+    // Stored as the collector stores them, in the prompt's turn.
+    let conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
+    let owner = h.state.store.owner_id().to_string();
+    let turn: String = conn
+        .query_row(
+            "SELECT json_extract(body, '$.turn_id') FROM events WHERE session_id = ?1 AND kind = 'user_turn'
+             ORDER BY event_id DESC LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let write = |kind: &str, body: Value| {
+        conn.execute(
+            "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+             VALUES (?1, NULL, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)",
+            rusqlite::params![session, kind, body.to_string(), owner],
+        )
+        .unwrap();
+    };
+    for n in 0..=hennery_view::cap::GROUP_MAX_QUESTIONS {
+        let pending_id = format!("p{n}");
+        write(
+            "pending_opened",
+            json!({"kind": "pending_opened", "pending_id": pending_id,
+                   "indexed": {"turn_id": turn, "pending": {"id": pending_id, "kind": "permission", "option_ids": ["allow"]}},
+                   "payload": {"toolCall": {"toolCallId": "c1", "title": "Write a.txt"},
+                               "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"}]}}),
+        );
+        write(
+            "pending_resolved",
+            json!({"pending_id": pending_id, "resolution": "delivered"}),
+        );
+    }
+    write(
+        "acp_update",
+        json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The answer after them."}}}}),
+    );
+    let page = h
+        .rpc("session_read", json!({"session_id":session,"max_items":10}))
+        .await;
+    let items = page["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["text"] == "The answer after them."),
+        "{page}"
+    );
+    assert!(!items.iter().any(|item| item["marker"] == "elided"), "{page}");
+    h.action("session_close", "close", session).await;
+    h.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_prompt_read_park_resume_and_close_are_real_scoped_operations() {
     let h = Harness::new(FakeScript::default()).await;

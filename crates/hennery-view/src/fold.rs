@@ -394,8 +394,8 @@ impl<H: Hydrate> Fold<H> {
     }
 
     /// A fold that holds a window of its group's newest items and never
-    /// elides for size (its questions' count apart): what `take` hands
-    /// out must be kept by the caller, who gives it back through
+    /// elides, for size or for questions: what `take` hands out must be
+    /// kept by the caller, who gives it back through
     /// `hydrate` when an event changes an item the window let go. The
     /// items it holds (`current`) stand in no particular order.
     pub fn windowed(window: Window, hydrate: H) -> Self {
@@ -411,7 +411,9 @@ impl<H: Hydrate> Fold<H> {
             group: state.group,
             ordinal: state.ordinal,
             questions: state.questions,
-            elided: state.elided,
+            // A windowed fold elides nothing, whatever a state from
+            // before that rule says.
+            elided: false,
             run: state.run,
             ..Self::windowed(window, hydrate)
         }
@@ -1309,12 +1311,17 @@ impl<H: Hydrate> Fold<H> {
         // A question is made past the byte budget, and after the group is
         // elided, up to its own count: the operator must see what is asked.
         // Each weighs at most `QUESTION_MAX_BYTES`.
-        let over = if question {
+        let over = if self.limits != Limits::Group {
+            // A windowed fold elides nothing: its window bounds what it
+            // holds and its owner keeps the rest (the index; a page pins
+            // the open questions it does not hold up to its own cap). An
+            // elision would take the rest of the turn out of the index,
+            // the stream and every read of them.
+            None
+        } else if question {
             (self.questions >= GROUP_MAX_QUESTIONS).then_some("questions")
         } else if self.elided {
             return false;
-        } else if self.limits != Limits::Group {
-            None
         } else if self.count >= GROUP_MAX_ITEMS {
             Some("items")
         } else {
