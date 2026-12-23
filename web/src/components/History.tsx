@@ -184,9 +184,11 @@ export function TurnStrip({ strip, now, onJump }: { strip: Strip; now: number; o
 }
 
 export function LatestPill({ fresh, onClick }: { fresh: number; onClick: () => void }) {
+  const word = fresh === 1 ? 'entry' : 'entries'
+  // The name says the whole of it; a phone shows "Latest 6 new" (the board).
   return (
-    <button type="button" className="latest-pill" onClick={onClick}>
-      <Icon name="chevron-down" size={16} />Latest<span>{count(fresh)} new {fresh === 1 ? 'entry' : 'entries'}</span>
+    <button type="button" className="latest-pill" onClick={onClick} aria-label={`Latest ${count(fresh)} new ${word}`}>
+      <Icon name="chevron-down" size={16} />Latest<span>{count(fresh)} new<span className="latest-pill-word"> {word}</span></span>
     </button>
   )
 }

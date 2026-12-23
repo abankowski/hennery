@@ -204,6 +204,11 @@ export function firstEntryOf(store: ItemsState): number | undefined {
   return typeof entry === 'number' ? entry : undefined
 }
 
+/** The held item at the entry, or the first one after it. */
+function itemAt(store: ItemsState, entry: number): Item | undefined {
+  return store.items.find(item => typeof item.entry === 'number' && item.entry >= entry)
+}
+
 export class SessionItemsController {
   private snapshot: SessionItemsSnapshot = INITIAL
   private readonly listeners = new Set<() => void>()
@@ -346,25 +351,27 @@ export class SessionItemsController {
   /** Load older pages (`JUMP_PAGE` each) until the entry `target` is held,
    *  or nothing older is left, or the jump is cancelled, or a page fails.
    *  One request at a time: the view stays live, and shows the progress
-   *  (`jump`). Answers whether the entry is held. */
-  loadUntil = async (target: number): Promise<boolean> => {
+   *  (`jump`). Answers the held item at the entry (or the first one after
+   *  it, when the entry's own event folded into a later item), or nothing
+   *  when the entry is not held. */
+  loadUntil = async (target: number): Promise<Item | undefined> => {
     const { store } = this.snapshot
-    if (store.mode !== 'entries') return false
+    if (store.mode !== 'entries') return undefined
     const seq = ++this.jumpSeq
     const run = this.run
     const from = firstEntryOf(store)
-    if (from === undefined || from <= target) return true
+    if (from === undefined || from <= target) return itemAt(store, target)
     this.update({ jump: { target, loaded: 0, total: from - target } })
     try {
       for (;;) {
         const first = firstEntryOf(this.snapshot.store)
-        if (first === undefined) return false
-        if (first <= target) return true
-        if (!this.canLoadOlder()) return false
+        if (first === undefined) return undefined
+        if (first <= target) return itemAt(this.snapshot.store, target)
+        if (!this.canLoadOlder()) return undefined
         const page = Math.min(JUMP_PAGE, Math.max(ENTRY_PAGE, first - target))
         const got = await this.loadOlder(page)
-        if (seq !== this.jumpSeq || run !== this.run) return false
-        if (!got) return false
+        if (seq !== this.jumpSeq || run !== this.run) return undefined
+        if (!got) return undefined
         const now = firstEntryOf(this.snapshot.store) ?? first
         this.update({ jump: { target, loaded: from - now, total: from - target } })
       }
@@ -643,7 +650,7 @@ export interface SessionItems extends Omit<SessionItemsSnapshot, 'store'> {
   limit: number | undefined
   loadOlder: () => Promise<boolean>
   retryOlder: () => Promise<boolean>
-  loadUntil: (entry: number) => Promise<boolean>
+  loadUntil: (entry: number) => Promise<Item | undefined>
   cancelJump: () => void
   switchTo: (firstShown?: string) => boolean
   setCatalog: (catalog: SessionCatalog) => void

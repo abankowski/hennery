@@ -903,4 +903,6 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
   .turn-strip-when { display:none; }
   .history-limit { padding:12px; }
   .latest-pill { bottom:10px; }
+  /* The board's phone pill: "Latest 6 new". */
+  .latest-pill-word { display:none; }
 }

@@ -797,7 +797,7 @@ describe('useSessionItems by entries', () => {
     const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
     await waitFor(() => expect(result.current.stream).toBe('open'))
     expect(result.current.items[0].entry).toBe(2401)
-    let reached!: Promise<boolean>
+    let reached!: Promise<unknown>
     act(() => { reached = result.current.loadUntil(1200) })
     await waitFor(() => expect(result.current.items[0].entry).toBe(1401))
     // The first page: a thousand; then what is left to the target, at least a hundred.
@@ -805,12 +805,12 @@ describe('useSessionItems by entries', () => {
     expect(result.current.jump).toEqual({ target: 1200, loaded: 1000, total: 1201 })
     act(() => result.current.cancelJump())
     expect(result.current.jump).toBeNull()
-    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 1401).slice(-201)))); expect(await reached).toBe(false) })
+    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 1401).slice(-201)))); expect(await reached).toBeUndefined() })
     // The page that was in flight is still taken (nothing is lost), but the jump went no further.
     await waitFor(() => expect(result.current.items[0].entry).toBe(1200))
     expect(s.entriesOf()).toHaveLength(3)
     // Already held: no request.
-    await act(async () => expect(await result.current.loadUntil(1500)).toBe(true))
+    await act(async () => expect((await result.current.loadUntil(1500))?.entry).toBe(1500))
     expect(s.entriesOf()).toHaveLength(3)
   })
 

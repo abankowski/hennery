@@ -802,7 +802,7 @@ describe('conversation history by entries', () => {
     act(() => { s.streams[0].event('item', { ...at('e251', 251), version: 11 }); s.streams[0].event('item', { ...at('e252', 252), version: 12 }) })
     await screen.findByText('e252')
     expect(scroller().scrollTop).toBe(5000)
-    const pill = screen.getByRole('button', { name: 'Latest2 new entries' })
+    const pill = screen.getByRole('button', { name: 'Latest 2 new entries' })
     fireEvent.click(pill)
     expect(scroller().scrollTop).toBe(102 * ROW - VIEW)
     expect(screen.queryByRole('button', { name: /Latest/ })).toBeNull()
@@ -827,12 +827,15 @@ describe('conversation history by entries', () => {
     expect(s.entriesOf()).toHaveLength(1)
     expect(within(card).getByRole('link', { name: 'Change the limit' })).toHaveAttribute('href', '/settings/hats/hat1')
     fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
-    // Lifted for this turn: the button, and scrolling up loads.
+    // Lifted for this turn, and the first page of them loads at once.
     expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
-    fireEvent.click(older())
     await screen.findByText('e51')
     expect(s.entriesOf()).toHaveLength(2)
     expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    // Then the button, and more on asking.
+    fireEvent.click(older())
+    await screen.findByText('e1')
+    expect(s.entriesOf()).toHaveLength(3)
   })
 
   it('a finished turn’s card does not say the agent keeps working, and new entries of a running one push the oldest behind it', async () => {

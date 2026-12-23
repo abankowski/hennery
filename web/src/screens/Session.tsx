@@ -405,26 +405,34 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   // A jump to an item: load what lies between when it is not held, then
   // show it, and scroll to it once it is rendered.
   const [scrollTarget, setScrollTarget] = useState<string | null>(null)
-  const jumpTo = useCallback(async (itemId: string, entry?: number) => {
-    let held = s.items.some(item => item.id === itemId)
-    if (!held && entry !== undefined) held = await s.loadUntil(entry)
-    if (!held) return
-    win.revealTo(itemId)
-    setScrollTarget(itemId)
-  }, [s, win])
-  useLayoutEffect(() => {
-    if (!scrollTarget) return
-    const row = rowOf(questionRegion.current, scrollTarget)
-    if (!row) return
-    row.tabIndex = -1
-    row.scrollIntoView?.({ block: 'start' }); row.focus({ preventScroll: true })
-    setScrollTarget(null)
-  }, [scrollTarget, win.visible])
+  const [jumpTarget, setJumpTarget] = useState<string | null>(null)
+  const jumpTo = useCallback(async (itemId: string | undefined, entry?: number) => {
+    let id = itemId !== undefined && s.items.some(item => item.id === itemId) ? itemId : undefined
+    if (id === undefined && entry !== undefined) id = (await s.loadUntil(entry))?.id
+    if (id !== undefined) setJumpTarget(id)
+  }, [s])
+  // Once the item is held (this render's items and window, not the ones
+  // the jump started from), show it and scroll to it.
+  useEffect(() => {
+    if (!jumpTarget || !s.items.some(item => item.id === jumpTarget)) return
+    win.revealTo(jumpTarget)
+    setScrollTarget(jumpTarget)
+    setJumpTarget(null)
+  }, [jumpTarget, s.items, win])
+  const scrolled = useCallback(() => setScrollTarget(null), [])
   const loadEarlier = useCallback(() => {
     if (win.reveal(limit.behind)) return
     if (limit.reached || s.olderError || s.loadingOlder || s.jump) return
     if (s.older) void s.loadOlder()
   }, [win, limit.behind, limit.reached, s])
+  // "Load them anyway": the limit lifted for this turn, and the first
+  // page of them at once (the rows behind the card first).
+  const loadAnyway = useCallback(() => {
+    limit.lift()
+    if (win.reveal(0)) return
+    if (s.olderError || s.loadingOlder || s.jump) return
+    if (s.older) void s.loadOlder()
+  }, [win, limit, s])
   const openPending = legacy ?? selectedQuestion ?? [...s.pinned, ...s.items].filter(item => item.kind === 'question').find(item => item.state === 'open' && !item.answered)?.pending_id
   useLayoutEffect(() => {
     if (!jumpPending) return
@@ -575,7 +583,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   const headHeld = win.held > limit.behind
   const head: HistoryHeadState = s.loading ? { kind: 'none' }
     : s.jump ? { kind: 'jump', jump: s.jump }
-    : limit.reached && !headHeld ? { kind: 'limit', card: { limit: s.limit ?? 0, hidden: (s.turn?.entries_before ?? 0) + limit.behind, hatName: actualHat?.name ?? (info?.hat_id ? hats.get(info.hat_id) : undefined) ?? 'this hat', hatId: info?.hat_id, running: !!s.turn && !s.turn.ended_at && !turnEnds.has(s.turn.group_id) && info?.lifecycle === 'active' && info.activity !== 'idle', onLoadAnyway: limit.lift } }
+    : limit.reached && !headHeld ? { kind: 'limit', card: { limit: s.limit ?? 0, hidden: (s.turn?.entries_before ?? 0) + limit.behind, hatName: actualHat?.name ?? (info?.hat_id ? hats.get(info.hat_id) : undefined) ?? 'this hat', hatId: info?.hat_id, running: !!s.turn && !s.turn.ended_at && !turnEnds.has(s.turn.group_id) && info?.lifecycle === 'active' && info.activity !== 'idle', onLoadAnyway: loadAnyway } }
     : s.olderError && !headHeld ? { kind: 'error' }
     : headHeld || s.older ? { kind: 'older', loading: s.loadingOlder }
     : s.items.length > 0 ? { kind: 'start', startedAt: s.items[0].ts }
@@ -698,7 +706,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
         </p>
       )}
       {s.questionError && <p className="form-error" role="status">{s.questionError}</p>}
-      {strip && <TurnStrip strip={strip} now={now} onJump={() => void jumpTo(strip.start?.id ?? `${strip.turn?.group_id}`, strip.start ? undefined : strip.turn?.entry)} />}
+      {strip && <TurnStrip strip={strip} now={now} onJump={() => void jumpTo(strip.start?.id, strip.start ? undefined : strip.turn?.entry)} />}
       <Scroller
         items={win.visible}
         loads={s.loads}
@@ -706,6 +714,8 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
         loadEarlier={loadEarlier}
         onTop={setTopId}
         head={<HistoryHead state={head} onLoadOlder={loadEarlier} onRetry={() => void s.retryOlder()} onStopJump={s.cancelJump} />}
+        scrollTo={scrollTarget}
+        onScrolled={scrolled}
       >
         {s.loading ? <p className="transcript-empty">Loading…</p> : <>
           {s.pinned.length > 0 && <div className="pinned-questions" aria-label="Earlier questions">
@@ -775,6 +785,10 @@ interface ScrollerProps {
   onTop?: (id: string | null) => void
   /** What stands above the oldest row (`HistoryHead`). */
   head?: React.ReactNode
+  /** A row to put at the top of the view and focus, once rendered (a jump). */
+  scrollTo?: string | null
+  /** The jump's row was shown. */
+  onScrolled?: () => void
   children: React.ReactNode
 }
 
@@ -814,7 +828,7 @@ function topRow(el: HTMLElement): { row: HTMLElement; top: number } | null {
  *  as much as the anchor did. Where nothing is laid out (jsdom), the
  *  content's height stands in for rows going in above. The browser's own
  *  anchoring is off (`overflow-anchor: none`): it would move twice. */
-function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, children }: ScrollerProps) {
+function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, scrollTo, onScrolled, children }: ScrollerProps) {
   const ref = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -864,6 +878,19 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, children }
     }
     // New rows at the end while the reader is elsewhere: the pill counts them.
     if (!atEnd.current && loads === was.loads && last !== was.last && first === was.first && items.length > was.count) setFresh(n => n + items.length - was.count)
+    // A jump: the row asked for goes to the top of the view and takes the
+    // focus, and becomes the anchor (so a later change of size keeps it,
+    // not the end or the row before the jump).
+    if (scrollTo) {
+      const row = rowOf(el, scrollTo)
+      if (row) {
+        atEnd.current = false
+        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top
+        row.tabIndex = -1
+        row.focus({ preventScroll: true })
+        onScrolled?.()
+      }
+    }
     before.current = { first, last, count: items.length, height: el.scrollHeight, loads }
     remember()
   })
