@@ -136,6 +136,8 @@ pub struct Progress {
     /// Every applied event of the session is in.
     pub done: bool,
     pub generation: i64,
+    /// Every applied event up to it is in, after this.
+    pub indexed_to: i64,
 }
 
 /// An entry as read back: its item and its number.
@@ -413,9 +415,17 @@ impl Store {
     /// the writers getting the store back between batches: what a reader
     /// does before a page.
     pub fn catch_up(&self, session_id: &str) -> Result<Progress> {
+        self.catch_up_within(session_id, Duration::MAX)
+    }
+
+    /// `catch_up` that gives up once `time` has passed, after the batch
+    /// under way: the progress so far, `done` false, and the caller
+    /// decides (a page answers that the index is being built).
+    pub fn catch_up_within(&self, session_id: &str, time: Duration) -> Result<Progress> {
+        let started = Instant::now();
         loop {
             let progress = self.index_session(session_id, BATCH)?;
-            if progress.done {
+            if progress.done || started.elapsed() >= time {
                 return Ok(progress);
             }
         }
@@ -455,6 +465,7 @@ impl Store {
                 folded: 0,
                 done: true,
                 generation: 0,
+                indexed_to: 0,
             });
         }
         let revision = revision_in(tx, owner, session)?;
@@ -486,6 +497,7 @@ impl Store {
                 folded: 0,
                 done: true,
                 generation: state.generation,
+                indexed_to: state.indexed_to,
             });
         }
         let events = self.view_events_between_in(tx, session, state.indexed_to, revision, budget, revision)?;
@@ -609,12 +621,14 @@ impl Store {
                 folded,
                 done: false,
                 generation: state.generation,
+                indexed_to: state.indexed_to,
             });
         }
         Ok(Progress {
             folded,
             done: last >= revision,
             generation: state.generation,
+            indexed_to: last,
         })
     }
 
@@ -1621,6 +1635,37 @@ mod tests {
         assert_eq!(new["generation"], 2);
         assert!(new["items"].as_array().unwrap().len() < 10);
         assert!(new["entries"].as_i64().unwrap() < whole.len() as i64);
+    }
+
+    /// A page gives the index about a second to catch up; a session with
+    /// more behind than that answers that the index is being built, with
+    /// how far it is, and gives the page once it is in.
+    #[test]
+    fn a_page_gives_up_catching_up_after_its_time_and_says_the_index_is_building() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.conn()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                 SELECT 's', NULL, 'operator_resumed', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2 FROM n",
+                params![i64::from(BATCH) + 100, db.store.owner_id()],
+            )
+            .unwrap();
+        let read = |time: Duration| crate::view::read_entry_page(&db.store, "s", None, 10, 1 << 20, time);
+        let crate::view::EntryRead::Building { indexed_to, revision } = read(Duration::ZERO) else {
+            panic!("a page before the index is in")
+        };
+        assert!(indexed_to > 0 && indexed_to < revision, "{indexed_to} of {revision}");
+        assert_eq!(revision, db.store.revision("s").unwrap());
+        // Given the time, the page, with everything in.
+        let crate::view::EntryRead::Page(page) = read(Duration::from_secs(60)) else {
+            panic!("no page")
+        };
+        let page: Value = serde_json::from_str(&page).unwrap();
+        assert_eq!(page["revision"], revision);
+        assert_eq!(page["entries"], i64::from(BATCH) + 100 + 1);
     }
 
     #[test]

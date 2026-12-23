@@ -66,6 +66,11 @@ use tokio_stream::wrappers::ReceiverStream;
 /// A page's groups when none is asked for, and the most one serves (A2).
 pub const PAGE_DEFAULT_GROUPS: u32 = 20;
 pub const PAGE_MAX_GROUPS: u32 = 100;
+/// How long an entry page waits for the session's index to catch up
+/// before it answers that the index is being built (503
+/// `index_building`), the indexing going on behind it: a first opening of
+/// a long session not yet indexed is not held for the whole of it.
+pub const ENTRY_PAGE_INDEX_TIME: Duration = Duration::from_secs(1);
 /// The most entries one page serves (`?entries=`): a client loading a
 /// long window reads it in pages of this.
 pub const PAGE_MAX_ENTRIES: u32 = 1000;
@@ -337,8 +342,40 @@ async fn page(State(state): State<AppState>, Path(id): Path<String>, Query(param
             Ok(entries) => entries.clamp(1, PAGE_MAX_ENTRIES),
             Err(_) => return error(StatusCode::BAD_REQUEST, "invalid", "entries must be a whole number"),
         };
-        return match read_entry_page(&state.store, &id, params.before.as_deref(), entries, PAGE_MAX_BYTES) {
+        // Catching up and reading are the store's work: off the async
+        // threads.
+        let (store, session, before) = (state.store.clone(), id.clone(), params.before.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            read_entry_page(
+                &store,
+                &session,
+                before.as_deref(),
+                entries,
+                PAGE_MAX_BYTES,
+                ENTRY_PAGE_INDEX_TIME,
+            )
+        })
+        .await;
+        let read = match read {
+            Ok(read) => read,
+            Err(err) => return internal(anyhow::anyhow!("the entry page's read ended: {err}")),
+        };
+        return match read {
             EntryRead::Page(page) => ([(header::CONTENT_TYPE, "application/json")], page).into_response(),
+            EntryRead::Building { indexed_to, revision } => {
+                keep_indexing(&state, &id);
+                let mut response = error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "index_building",
+                    format!(
+                        "the transcript index of this session is being built ({indexed_to} of {revision} events): read the page by turns and try again later"
+                    ),
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+                response
+            }
             EntryRead::BadCursor => error(
                 StatusCode::BAD_REQUEST,
                 "invalid",
@@ -474,6 +511,30 @@ pub(crate) enum EntryRead {
     /// The session's index cannot be caught up, nor rebuilt: the page by
     /// turns is the way to the session (503 `index_unavailable`).
     Unavailable(anyhow::Error),
+    /// The index did not catch up within the page's time: how far it is
+    /// (`indexed_to`) of the session's events (`revision`); the page by
+    /// turns meanwhile (503 `index_building`).
+    Building { indexed_to: i64, revision: i64 },
+}
+
+/// The sessions an entry page left the index of to be built behind it.
+static INDEXING: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+/// Go on indexing the session behind a page that could not wait for it,
+/// once at a time per session, so the next page finds it further on
+/// without waiting for the scan.
+fn keep_indexing(state: &AppState, id: &str) {
+    let indexing = INDEXING.get_or_init(Default::default);
+    if !indexing.lock().expect("indexing set").insert(id.to_string()) {
+        return;
+    }
+    let (store, session) = (state.store.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = store.catch_up(&session) {
+            tracing::warn!(session = %session, "the transcript index failed: {err:#}");
+        }
+        indexing.lock().expect("indexing set").remove(&session);
+    });
 }
 
 /// An entry page's cursor (`EntryPage::before`): bound to the session,
@@ -515,15 +576,23 @@ fn decode_cursor(raw: &str) -> Option<EntryCursor> {
 /// The session opens whatever the index's state: an index that cannot
 /// be read back is reset and built again once, and one that cannot be
 /// caught up even so is `Unavailable`, which sends the client to the page
-/// by turns; neither is an error of the request.
-pub(crate) fn read_entry_page(store: &Store, id: &str, before: Option<&str>, entries: u32, budget: usize) -> EntryRead {
-    match read_entry_page_once(store, id, before, entries, budget) {
+/// by turns; neither is an error of the request. One with more to catch
+/// up than `time` allows is `Building`, the page by turns meanwhile.
+pub(crate) fn read_entry_page(
+    store: &Store,
+    id: &str,
+    before: Option<&str>,
+    entries: u32,
+    budget: usize,
+    time: Duration,
+) -> EntryRead {
+    match read_entry_page_once(store, id, before, entries, budget, time) {
         Ok(page) => page,
         Err(err) if crate::history::is_corrupt(&err) => {
             tracing::warn!(session = %id, "the transcript index is rebuilt: {err:#}");
             match store
                 .reset_index(id)
-                .and_then(|()| read_entry_page_once(store, id, before, entries, budget))
+                .and_then(|()| read_entry_page_once(store, id, before, entries, budget, time))
             {
                 Ok(page) => page,
                 Err(err) => EntryRead::Unavailable(err),
@@ -533,15 +602,23 @@ pub(crate) fn read_entry_page(store: &Store, id: &str, before: Option<&str>, ent
     }
 }
 
-/// `read_entry_page`'s one attempt: catch the index up, then read.
+/// `read_entry_page`'s one attempt: catch the index up, within `time`,
+/// then read.
 fn read_entry_page_once(
     store: &Store,
     id: &str,
     before: Option<&str>,
     entries: u32,
     budget: usize,
+    time: Duration,
 ) -> Result<EntryRead> {
-    store.catch_up(id)?;
+    let progress = store.catch_up_within(id, time)?;
+    if !progress.done {
+        return Ok(EntryRead::Building {
+            indexed_to: progress.indexed_to,
+            revision: store.revision(id)?,
+        });
+    }
     // One read transaction for the state, the entries, the turn and the
     // questions: a re-fold meanwhile (a new generation) cannot give a
     // page from two.
