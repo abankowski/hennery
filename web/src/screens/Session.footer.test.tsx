@@ -2,6 +2,7 @@ import '@testing-library/jest-dom/vitest'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { beforeEach, describe, expect, it } from 'vitest'
 import type { SessionDetail } from '../generated/protocol'
+import type { Item } from '../generated/view'
 import { forgetAllAttachments } from '../lib/attachments'
 import { forgetAllSends } from '../lib/sending'
 import { json } from '../test-stream'
@@ -204,6 +205,35 @@ describe('SessionView: the footer of a session that is not running', () => {
     ])
     expect(footer(r)?.querySelector('bdi')?.textContent).toBe('build-box')
     expect(resumeButton()).toBeEnabled()
+  })
+
+  const HOSTS = () => json([{ host_id: 'h1', name: 'build-box', capabilities: ['images'], mcp_delivery: { codex: 'isolated', claude: 'isolated', gemini: 'isolated' } }])
+  it('a failed session offers the host’s other agents, two at most, with the first message as the draft of the new start', async () => {
+    const r = await show({ lifecycle: 'failed', failure_reason: 'agent_not_logged_in', agent: 'codex', cwd: '/srv/work/a' }, {
+      hosts: HOSTS,
+      items: () => [{ id: 'u1', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't1', kind: 'user_turn', content: [{ type: 'text', text: 'Back up the photos' }] } as Item],
+    })
+    const buttons = await screen.findAllByRole('button', { name: /^Use .* instead$/ }, WAIT)
+    expect(buttons.map(b => b.textContent)).toEqual(['Use Claude instead', 'Use gemini instead'])
+    expect(text(footer(r))).toContain('Your first message is saved for a new start.')
+    expect(resumeButton()).toBeEnabled()
+    fireEvent.click(buttons[0])
+    expect(location.pathname + location.search).toBe('/new?host=h1&cwd=%2Fsrv%2Fwork%2Fa&agent=claude')
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toEqual({ owner: 'instead:s1', host: 'h1', cwd: '/srv/work/a', agent: 'claude', otherName: '', picks: {}, prompt: 'Back up the photos' })
+  })
+  it('the unsent draft of a failed session comes first, and a host without a report offers the built-in agents', async () => {
+    sessionStorage.setItem('hennery.draft.s1', 'Typed, never sent')
+    const r = await show({ lifecycle: 'failed', failure_reason: 'agent_has_no_record', agent: 'claude', cwd: '/srv/work/a' })
+    const link = screen.getByRole('link', { name: 'Start a new session in this project' })
+    expect(link.parentElement?.querySelectorAll('button').length).toBe(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Use Codex instead' }))
+    expect(location.search).toBe('?host=h1&cwd=%2Fsrv%2Fwork%2Fa&agent=codex')
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ agent: 'codex', prompt: 'Typed, never sent' })
+    expect(text(footer(r))).toContain('Your first message is saved')
+  })
+  it('a parked session offers no other agent', async () => {
+    await show({ lifecycle: 'parked' }, { hosts: HOSTS })
+    expect(screen.queryByRole('button', { name: /^Use .* instead$/ })).toBeNull()
   })
 
   it.each([

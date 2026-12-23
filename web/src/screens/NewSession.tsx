@@ -54,6 +54,7 @@ import { agentLabel } from '../lib/agent'
 import { agentOptions, agentsFor, type HostAgentChoices } from '../lib/agents'
 import { saveDraft } from '../lib/drafts'
 import { isLiteralPath, projectEntries } from '../lib/projects'
+import { LAUNCH_DRAFT, type LauncherDraft } from '../lib/launcherDraft'
 import { readNewSessionPrefill, sessionHref, startRefusal } from '../lib/start'
 import { Link, launcherReturn, navigate, useLocation } from '../router'
 
@@ -735,7 +736,6 @@ function keepDraft(sessionId: string, prompt: string): boolean {
   return true
 }
 
-const LAUNCH_DRAFT = 'hennery.draft.__launcher__'
 const LAUNCH_LOGIN = 'hennery.draft.__launcher_login__'
 /** Existing logout cleanup removes this marker along with every draft.
  * Reopening a launcher shares it; signing in again creates a new lifetime.
@@ -751,7 +751,6 @@ function launcherLogin(live: () => boolean): () => boolean {
     return () => live() && location.pathname !== '/login' && location.pathname !== '/setup'
   }
 }
-interface LauncherDraft { host: string; cwd: string; agent: string; otherName: string; prompt: string; picks: Picks }
 function readLauncherDraft(): LauncherDraft | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(LAUNCH_DRAFT) ?? 'null') as unknown

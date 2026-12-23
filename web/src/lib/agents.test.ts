@@ -59,3 +59,15 @@ describe('takesImages', () => {
     expect(takesImages({})).toBe(true)
   })
 })
+
+describe('otherAgentsOf', () => {
+  it('lists the agents the host announced without the session’s own, two at most, else the built-in profiles', async () => {
+    const { otherAgentsOf } = await import('./agents')
+    const announced = { mcp_delivery: { codex: 'isolated' as const, claude: 'isolated' as const, gemini: 'default_hat_only' as const } }
+    expect(otherAgentsOf(announced, 'codex')).toEqual(['claude', 'gemini'])
+    expect(otherAgentsOf(announced, 'other')).toEqual(['codex', 'claude'])
+    expect(otherAgentsOf({ mcp_delivery: { claude: 'isolated' } }, 'claude')).toEqual([])
+    expect(otherAgentsOf(undefined, 'claude')).toEqual(['codex'])
+    expect(otherAgentsOf({}, 'my-agent')).toEqual(['claude', 'codex'])
+  })
+})

@@ -89,6 +89,7 @@ import { ApiFailure } from '../api/errors'
 import { GoneLeft, GoneLink, leftoversOf } from '../components/SessionGone'
 import { showToast } from '../lib/toasts'
 import { loadDraft } from '../lib/drafts'
+import { otherAgentsOf } from '../lib/agents'
 import { QuestionPresentationContext } from '../components/QuestionActions'
 import { Text } from '../lib/text'
 import { useMcpDelivery } from '../hooks/useMcpDelivery'
@@ -100,7 +101,7 @@ import { HistoryHead, LatestPill, TurnStrip, stripOf, type HistoryHeadState } fr
 import { useNow } from '../hooks/useNow'
 import { groupKeyOf } from '../store/items'
 import type { ItemEnv } from '../components/items/types'
-import type { Capabilities, DeleteResult, HatItem, SessionDetail, SessionLeftovers } from '../generated/protocol'
+import type { Capabilities, DeleteResult, HatItem, HostItem, SessionDetail, SessionLeftovers } from '../generated/protocol'
 import type { FamilyPage, SessionSummary } from '../generated/view'
 import type { Item } from '../generated/view'
 import { useAnnouncement } from '../hooks/useAnnouncement'
@@ -196,6 +197,18 @@ function capabilitiesOf(hosts: unknown, hostId: string | undefined): Capabilitie
     if (host.host_id === hostId) return Array.isArray(host.capabilities) ? (host.capabilities as Capabilities) : null
   }
   return null
+}
+
+/** The host `GET /api/hosts` lists as `hostId`, as far as "Use <agent>
+ *  instead" needs it; undefined while unknown. */
+function hostOf(hosts: unknown, hostId: string | undefined): Pick<HostItem, 'mcp_delivery'> | undefined {
+  if (hostId === undefined || !Array.isArray(hosts)) return undefined
+  for (const entry of hosts as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue
+    const host = entry as Record<string, unknown>
+    if (host.host_id === hostId) return host.mcp_delivery && typeof host.mcp_delivery === 'object' ? { mcp_delivery: host.mcp_delivery as HostItem['mcp_delivery'] } : {}
+  }
+  return undefined
 }
 
 /** Whether `connected` is what `GET /api/hosts` reports for host `hostId`;
@@ -663,7 +676,14 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     )
   }
 
-  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} queuedCount={s.queue.filter(item => item.state === 'queued').length} onResume={onResume} />
+  // For "Use <agent> instead" on a failed session: what it was asked, as the
+  // draft of the new start. The unsent draft, else the first message sent,
+  // else the first message queued.
+  const firstMessage = info?.lifecycle !== 'failed' ? '' : loadDraft(id)
+    || textOf(s.items.find(item => item.kind === 'user_turn')?.content)
+    || textOf(s.queue[0]?.content)
+  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} queuedCount={s.queue.filter(item => item.state === 'queued').length}
+    otherAgents={info.lifecycle === 'failed' ? otherAgentsOf(hostOf(hostItems, info.host_id), info.agent) : []} firstMessage={firstMessage} onResume={onResume} />
 
   return (
     <QuestionPresentationContext.Provider value={presentation}>
@@ -967,4 +987,9 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
       {fresh > 0 && <LatestPill fresh={fresh} onClick={toEnd} />}
     </div>
   )
+}
+
+/** The text of a message's blocks, joined; empty when there is none. */
+function textOf(content: { type: string; text?: string }[] | undefined): string {
+  return (content ?? []).flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n').trim()
 }
