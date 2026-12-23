@@ -10,7 +10,7 @@ let collector: Collector
 const captures = process.env.HENNERY_UI_CAPTURES ? resolve(process.env.HENNERY_UI_CAPTURES) : undefined
 const ts = '2026-10-20T10:00:00Z'
 const summary: SessionSummary = { session_id: 'visual-session', title: 'Review the parser', host_id: 'visual-host', agent: 'claude', cwd: '/srv/project', hat_id: 'visual-hat', lifecycle: 'active', activity: 'blocked', presumed_parked: false, created_at: ts, last_event_at: ts, question_waits: true, operator_attention: 1, parent_handled_questions: 0 }
-const question: Item = { id: 'question:visual-permission', version: 1, ts, kind: 'question', pending_id: 'visual-permission', question_kind: 'permission', request: { type: 'permission', title: 'Read project files', tool_call_id: 'tool1', options: [{ option_id: 'allow', name: 'Allow once', option_kind: 'allow_once' }, { option_id: 'reject', name: 'Reject', option_kind: 'reject_once' }] }, answerable: true, state: 'open', answered: false }
+const question: Item = { id: 'question:visual-permission', version: 1, first_event_id: 1, ts, kind: 'question', pending_id: 'visual-permission', question_kind: 'permission', request: { type: 'permission', title: 'Read project files', tool_call_id: 'tool1', options: [{ option_id: 'allow', name: 'Allow once', option_kind: 'allow_once' }, { option_id: 'reject', name: 'Reject', option_kind: 'reject_once' }] }, answerable: true, state: 'open', answered: false }
 
 async function fixture(context: BrowserContext) {
   const held: (() => Promise<void>)[] = []
@@ -23,7 +23,7 @@ async function fixture(context: BrowserContext) {
     if (path === '/api/hosts') return json([{ host_id: 'visual-host', name: 'Development host', platform: 'linux', host_version: '0.1.4', capabilities: [], default_hat_id: 'visual-hat', workspace_roots: ['/srv/project'], connected: false, created_at: ts, last_seen_at: ts }])
     if (path === '/api/view/sessions') return json({ sessions: [summary], epoch: 'visual-list', revision: 1, waiting: 1 })
     if (path === '/api/sessions/visual-session') return json({ ...summary, pending: [] })
-    if (path === '/api/view/sessions/visual-session') return json({ items: [{ id: 'message:typography', version: 1, ts, kind: 'message', text: 'Zażółć gęślą jaźń — parser review.\n\n*Emphasised content* and `parse(input)`.\n\n### Parser checks\n\n| Check | Result |\n| --- | --- |\n| Types | Preserved |' }, question], older: false, epoch: 'visual-items', revision: 1 })
+    if (path === '/api/view/sessions/visual-session') return json({ items: [{ id: 'message:typography', version: 1, first_event_id: 1, ts, kind: 'message', text: 'Zażółć gęślą jaźń — parser review.\n\n*Emphasised content* and `parse(input)`.\n\n### Parser checks\n\n| Check | Result |\n| --- | --- |\n| Types | Preserved |' }, question], older: false, epoch: 'visual-items', revision: 1 })
     if (path === '/api/sessions/visual-session/catalog') return json({ session_id: summary.session_id, config_options: [], commands: [] })
     if (path === '/api/mcp/connections' || path === '/api/auth/sessions' || path.endsWith('/path-rules')) return json([])
     if (path === '/api/hosts/visual-host/agents') return json([])

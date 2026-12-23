@@ -1043,6 +1043,10 @@ impl<H: Hydrate> Fold<H> {
         }
         if let Some(stored) = self.items.get_mut(&id) {
             *stored = item;
+            // A seed from before items carried their first event.
+            if stored.first_event_id == 0 {
+                stored.first_event_id = event.event_id;
+            }
         }
         if let Some(raw) = event.body.get("_view_terminal_bytes").and_then(Value::as_str)
             && raw.len() <= TEXT_MAX_BYTES * 2
@@ -1331,6 +1335,7 @@ impl<H: Hydrate> Fold<H> {
         let item = Item {
             id: id.clone(),
             version: event.event_id,
+            first_event_id: event.event_id,
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
             entry: None,
@@ -1413,6 +1418,7 @@ impl<H: Hydrate> Fold<H> {
         self.items.upsert(Item {
             id: id.clone(),
             version: event.event_id,
+            first_event_id: event.event_id,
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
             entry: None,

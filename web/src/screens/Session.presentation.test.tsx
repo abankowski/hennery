@@ -6,7 +6,7 @@ import SessionView from './Session'
 import { FAST, message, sessionServer } from './test-session'
 
 const liveQuestion: Extract<Item, { kind: 'question' }> = {
-  id: 'question:live', kind: 'question', version: 1, ts: '2026-10-20T10:00:00Z',
+  id: 'question:live', kind: 'question', version: 1, first_event_id: 1, ts: '2026-10-20T10:00:00Z',
   pending_id: 'live', question_kind: 'permission',
   request: { type: 'permission', title: 'Run checks?', options: [{ option_id: 'once', name: 'Allow once', option_kind: 'allow_once' }] },
   state: 'open', answered: false, answerable: true,
@@ -18,7 +18,7 @@ function phone() {
 
 it('keeps a selected earlier pinned question through updates, then reveals the composer when it is removed', async () => {
   phone()
-  const server = sessionServer({ page: () => json({ items: [{ ...message('new', 'new-turn'), ts: '2026-10-20T11:00:00Z' }], older: true, epoch: 'e1', revision: 1 }) })
+  const server = sessionServer({ page: () => json({ items: [{ ...message('new', 'new-turn'), first_event_id: 100, ts: '2026-10-20T11:00:00Z' }], older: true, epoch: 'e1', revision: 1 }) })
   render(<SessionView id="s1" timing={FAST} />, { wrapper: server.wrapper })
   await waitFor(() => expect(server.streams).toHaveLength(1))
   act(() => server.streams[0].event('item', { ...liveQuestion, turn_id: 'old-turn' }))
@@ -75,7 +75,7 @@ it('reveals the composer when answering an older cancelled question as a message
 
 it('reveals the composer when restoring an undelivered turn beside a selected question', async () => {
   phone()
-  const marker: Item = { id: 'marker', kind: 'marker', version: 1, ts: '2026-10-20T09:00:00Z', marker: 'turn_not_delivered', about_turn: 'old-turn' }
+  const marker: Item = { id: 'marker', kind: 'marker', version: 1, first_event_id: 1, ts: '2026-10-20T09:00:00Z', marker: 'turn_not_delivered', about_turn: 'old-turn' }
   const server = sessionServer({ items: () => [marker, liveQuestion], turn: () => json({ turn_id: 'old-turn', content: [{ type: 'text', text: 'Restore this prompt' }] }) })
   render(<SessionView id="s1" timing={FAST} />, { wrapper: server.wrapper })
   const card = await screen.findByRole('region', { name: 'Question from Claude' })

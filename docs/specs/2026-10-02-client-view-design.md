@@ -80,6 +80,9 @@ One session is an ordered list of items. Each item has:
   (`toolCallId`, `pending_id`) or from the turn and the item's order in it,
   never from an array index;
 - `version` — raised each time the item changes;
+- `first_event_id` — the event that made the item: its place in the
+  session's order, the same on a page, in the stream and in a question's
+  record (a client orders and merges by it, never by time);
 - `turn_id` — the turn it belongs to, when it belongs to one;
 - `kind` and its fields.
 

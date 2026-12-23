@@ -227,7 +227,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     }
     if (path === '/api/sessions/permission') return json({ ...rows[0], pending: [{ pending_id: 'fixture-pending', kind: 'permission', state: 'open', answered: false, payload: { title: 'Payload is not rendered' } }] })
     if (path === '/api/sessions/closed-attention') return json({ ...rows[1], pending: [] })
-    if (path.endsWith('/questions/fixture-pending')) return json({ id: 'question:fixture-pending', version: 2, ts, kind: 'question', pending_id: 'fixture-pending', question_kind: 'permission', request: { type: 'permission', title: 'Read project files', options: [{ option_id: 'allow', name: 'Allow', option_kind: 'allow_once' }] }, answerable: true, answered: false, state: 'open' })
+    if (path.endsWith('/questions/fixture-pending')) return json({ id: 'question:fixture-pending', version: 2, first_event_id: 2, ts, kind: 'question', pending_id: 'fixture-pending', question_kind: 'permission', request: { type: 'permission', title: 'Read project files', options: [{ option_id: 'allow', name: 'Allow', option_kind: 'allow_once' }] }, answerable: true, answered: false, state: 'open' })
     if (path === '/api/delegation/attention') return json([{ id: 'attention', child_id: 'closed-attention', hat_id: 'fixture-hat', pending_id: null, reason: 'child_failed' }])
     if (path === '/api/mcp/connections') return json([])
     if (path === '/api/hosts/fixture-host/agents' || path.endsWith('/recent-projects')) return json([])

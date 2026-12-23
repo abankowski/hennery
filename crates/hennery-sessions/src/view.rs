@@ -841,7 +841,9 @@ fn overlay(store: &Store, id: &str, item: &mut Item) -> Result<()> {
     let Body::Question(question) = &item.body else {
         return Ok(());
     };
-    if let Some(current) = store.question_snapshot(id, &question.pending_id)? {
+    if let Some(mut current) = store.question_snapshot(id, &question.pending_id)? {
+        // The record knows no entry: the item's stays (a page numbers it).
+        current.entry = item.entry;
         *item = current;
     }
     Ok(())
@@ -852,7 +854,8 @@ pub(crate) fn overlay_in(store: &Store, conn: &rusqlite::Connection, id: &str, i
     let Body::Question(question) = &item.body else {
         return Ok(());
     };
-    if let Some(current) = store.question_snapshot_in(conn, id, &question.pending_id)? {
+    if let Some(mut current) = store.question_snapshot_in(conn, id, &question.pending_id)? {
+        current.entry = item.entry;
         *item = current;
     }
     Ok(())

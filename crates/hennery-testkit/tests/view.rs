@@ -3570,6 +3570,11 @@ fn same_history(label: &str, got: &[Item], want: &[Item]) {
         assert_eq!(got.entry, Some(at as i64 + 1), "{label}: the entry at {at}");
         assert_eq!(got.id, want.id, "{label}: the id at {at}");
         assert_eq!(got.version, want.version, "{label}: {}'s version", got.id);
+        assert_eq!(
+            got.first_event_id, want.first_event_id,
+            "{label}: {}'s first event",
+            got.id
+        );
         assert_eq!(got.turn_id, want.turn_id, "{label}: {}'s turn", got.id);
         assert_eq!(got.ts, want.ts, "{label}: {}'s time", got.id);
         assert_eq!(got.body, want.body, "{label}: {}'s content", got.id);
@@ -3945,14 +3950,16 @@ async fn the_scan_indexes_every_session_behind_without_waiting_for_the_next_roun
 }
 
 /// An open question is on every entry page: among its items where the
-/// page holds it, pinned where it does not, as the store has it.
+/// page holds it, pinned where it does not, as the store has it, with
+/// its entry and its first event either way (the record's overlay takes
+/// neither away), also as the page's first entry, where a jump reads it.
 #[tokio::test]
 async fn an_entry_page_pins_the_open_questions_it_does_not_hold() {
     let collector = Collector::start().await;
     collector.session(&collector.owner(), "s");
     let owner = collector.owner();
     collector.write(&owner, "s", "user_turn", &turn("t1"));
-    question(&collector, "s", "p1", "t1");
+    let asked = question(&collector, "s", "p1", "t1");
     collector.write(&owner, "s", "user_turn", &turn("t2"));
     for i in 0..20 {
         collector.write(&owner, "s", "acp_update", &tool(&format!("c{i}"), "pending"));
@@ -3963,13 +3970,21 @@ async fn an_entry_page_pins_the_open_questions_it_does_not_hold() {
     let pinned = &last.pinned[0];
     assert_eq!(pinned.id, "question:p1");
     assert_eq!(pinned.entry, Some(2));
+    assert_eq!(pinned.first_event_id, asked.event_id);
     let Body::Question(question) = &pinned.body else {
         panic!()
     };
     assert!(question.answerable);
+    // The question as the page's first entry: numbered.
+    let from_question = collector.entry_page("s", "?entries=22").await;
+    assert_eq!(from_question.items[0].id, "question:p1");
+    assert_eq!(from_question.items[0].entry, Some(2));
+    assert_eq!(from_question.items[0].first_event_id, asked.event_id);
+    assert!(from_question.pinned.is_empty());
     let all = collector.entry_page("s", "?entries=1000").await;
     assert!(all.pinned.is_empty());
     let held = all.items.iter().find(|item| item.id == "question:p1").unwrap();
+    assert_eq!(held.entry, Some(2));
     let Body::Question(question) = &held.body else { panic!() };
     assert!(
         question.answerable,

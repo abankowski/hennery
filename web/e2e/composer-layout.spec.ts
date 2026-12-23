@@ -33,7 +33,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       if (path === '/api/hosts') return json([{ host_id: 'host1', name: 'Synthetic host', connected: true, capabilities: ['images'] }])
       if (path === '/api/view/sessions') return json({ sessions: [info], epoch: 'list', revision: 1, waiting: 0 })
       if (path.startsWith('/api/stream/')) { held.push(route); return }
-      if (path === '/api/view/sessions/worker') return json({ items: [{ id: 'm', kind: 'message', version: 1, ts: now, text: 'Ready for another prompt.' }], epoch: 'items', revision: 1, older: false })
+      if (path === '/api/view/sessions/worker') return json({ items: [{ id: 'm', kind: 'message', version: 1, first_event_id: 1, ts: now, text: 'Ready for another prompt.' }], epoch: 'items', revision: 1, older: false })
       if (path === '/api/sessions/worker') return json({ ...info, pending: [] })
       if (path.endsWith('/usage')) return json({ code: 'not_found', message: 'No usage observations' }, 404)
       if (path.endsWith('/catalog')) return json(catalog)

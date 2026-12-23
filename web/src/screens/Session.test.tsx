@@ -13,7 +13,7 @@ const DETAIL = '/api/sessions/s1'
 const FAST = { retryMs: () => 5, resyncedMs: 300 }
 
 function message(id: string, turn: string, text = id): Item {
-  return { id, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: turn, kind: 'message', text } as Item
+  return { id, version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: turn, kind: 'message', text } as Item
 }
 
 function page(items: Item[], older = false, revision = 10): ItemPage {
@@ -369,7 +369,7 @@ describe('SessionView', () => {
     ['codex', 'Codex'],
     ['my-agent', 'my-agent'],
   ])('labels the %s agent “%s”, and the user “You”', async (agent, label) => {
-    const user = { id: 'u', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'user_turn', content: [{ type: 'text', text: 'hello' }] } as Item
+    const user = { id: 'u', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'user_turn', content: [{ type: 'text', text: 'hello' }] } as Item
     const s = server({ pages: [() => json(page([user, message('m', 't5')]))], detail: () => json(detail(agent)) })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await waitFor(() => expect(Array.from(container.querySelectorAll('.msg-who')).map((e) => e.textContent)).toEqual(['You', label]))
@@ -561,7 +561,7 @@ describe('SessionView', () => {
   })
 
   it('names the hats of a reassignment from the hat list', async () => {
-    const moved = { id: 'mv', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
+    const moved = { id: 'mv', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
     const s = server({
       pages: [() => json(page([moved]))],
       hats: () => json([{ id: 'h-a', name: 'Work' }, { id: 'h-b', name: 'Home' }]),
@@ -589,7 +589,7 @@ describe('SessionView', () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     })) as unknown as typeof window.matchMedia
-    const plan = { id: 'p', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries: [{ content: 'a', status: 'in_progress' }] } as Item
+    const plan = { id: 'p', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries: [{ content: 'a', status: 'in_progress' }] } as Item
     const s = server({ pages: [() => json(page([plan]))] })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findAllByText('a')
@@ -609,7 +609,7 @@ describe('the tail window', () => {
     // Markers: a cheap row, so the real window size stays quick under load.
     const markers = Array.from(
       { length: TAIL + 30 },
-      (_, i) => ({ id: `m${i}`, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'host_back' }) as Item,
+      (_, i) => ({ id: `m${i}`, version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'host_back' }) as Item,
     )
     const s = server({ pages: [() => json(page(markers))] })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })

@@ -65,7 +65,7 @@ describe('useSessionItems', () => {
   it.each(['permission', 'elicitation'] as const)('recovers a pending %s after a silent gap by replay or resync', async kind => {
     vi.useFakeTimers()
     const question: Item = {
-      id: 'question:p', version: 12, ts: '2026-10-02T10:00:01.000Z', turn_id: 't1',
+      id: 'question:p', version: 12, first_event_id: 12, ts: '2026-10-02T10:00:01.000Z', turn_id: 't1',
       kind: 'question', pending_id: 'p', question_kind: kind,
       request: kind === 'permission'
         ? { type: 'permission', title: 'Write notes', options: [{ option_id: 'yes', name: 'Allow', option_kind: 'allow_once' }] }

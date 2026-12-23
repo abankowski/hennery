@@ -9,7 +9,7 @@ import type { Item, TurnContent } from '../generated/view'
 import { json, liveStream, routed, type LiveStream } from '../test-stream'
 
 export function message(id: string, turn: string, text = id): Item {
-  return { id, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: turn, kind: 'message', text } as Item
+  return { id, version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: turn, kind: 'message', text } as Item
 }
 
 export function catalogOf(id: string, model = 'a'): SessionCatalog {

@@ -5840,6 +5840,7 @@ impl Store {
         let item = Item {
             id: question_id(pending_id),
             version,
+            first_event_id: opened,
             ts,
             turn_id: group.map(|(start, turn)| group_key(start, turn.as_deref())),
             entry: None,

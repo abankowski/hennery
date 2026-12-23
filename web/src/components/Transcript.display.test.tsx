@@ -8,8 +8,8 @@ import type { Item } from '../generated/view'
 import { setToolDisplay, TOOL_DISPLAY_KEY } from '../lib/toolDisplay'
 
 const env = { sessionId: 's1', agent: 'Codex' }
-const terminal = { id: 'terminal', kind: 'terminal', version: 1, ts: '', turn_id: 'turn', terminal_id: 'term', command: 'echo example', cwd: null, output: 'example output', exit_code: 0, signal: null } satisfies Item
-const tool = { id: 'tool', kind: 'tool_call', version: 1, ts: '', turn_id: 'turn', tool_call_id: 'call', title: 'Run command', input: { command: 'echo example' }, status: 'completed' } as Item
+const terminal = { id: 'terminal', kind: 'terminal', version: 1, first_event_id: 1, ts: '', turn_id: 'turn', terminal_id: 'term', command: 'echo example', cwd: null, output: 'example output', exit_code: 0, signal: null } satisfies Item
+const tool = { id: 'tool', kind: 'tool_call', version: 1, first_event_id: 1, ts: '', turn_id: 'turn', tool_call_id: 'call', title: 'Run command', input: { command: 'echo example' }, status: 'completed' } as Item
 beforeEach(() => { localStorage.clear(); setToolDisplay('collapsed'); localStorage.clear() })
 
 it('groups terminal evidence with adjacent tools, respecting turns and intervening messages', () => {

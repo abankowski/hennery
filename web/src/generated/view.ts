@@ -8,6 +8,12 @@ export type Item = { id: string,
  */
 version: number,
 /**
+ * The `event_id` of the event that made the item: its place in the
+ * session's order, the same on a page, in the stream and in a
+ * question's record, whatever its time (two events may share one).
+ */
+first_event_id: number,
+/**
  * The turn whose group the item is in: the events from its
  * `user_turn` up to the next one. Absent before the first turn.
  */

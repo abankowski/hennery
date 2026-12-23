@@ -1010,6 +1010,12 @@
             "null"
           ]
         },
+        "first_event_id": {
+          "default": 0,
+          "description": "The `event_id` of the event that made the item: its place in the\nsession's order, the same on a page, in the stream and in a\nquestion's record, whatever its time (two events may share one).",
+          "format": "int64",
+          "type": "integer"
+        },
         "id": {
           "type": "string"
         },

@@ -16,6 +16,12 @@ pub struct Item {
     /// The `event_id` of the last event that changed the item.
     #[ts(type = "number")]
     pub version: i64,
+    /// The `event_id` of the event that made the item: its place in the
+    /// session's order, the same on a page, in the stream and in a
+    /// question's record, whatever its time (two events may share one).
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub first_event_id: i64,
     /// The turn whose group the item is in: the events from its
     /// `user_turn` up to the next one. Absent before the first turn.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -436,6 +442,7 @@ mod tests {
         let item = Item {
             id: "t1:tool:c1".into(),
             version: 7,
+            first_event_id: 3,
             turn_id: Some("t1".into()),
             ts: "2026-10-02T08:00:00.000Z".into(),
             entry: None,
@@ -448,7 +455,7 @@ mod tests {
         let value = serde_json::to_value(&item).unwrap();
         assert_eq!(
             value,
-            json!({"id": "t1:tool:c1", "version": 7, "turn_id": "t1", "ts": "2026-10-02T08:00:00.000Z",
+            json!({"id": "t1:tool:c1", "version": 7, "first_event_id": 3, "turn_id": "t1", "ts": "2026-10-02T08:00:00.000Z",
                    "kind": "tool_call", "tool_call_id": "c1", "tool_kind": "edit"})
         );
         assert_eq!(serde_json::from_value::<Item>(value).unwrap(), item);
@@ -467,7 +474,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(&marker).unwrap(),
-            json!({"id": "t1:tool:c1", "version": 7, "ts": "2026-10-02T08:00:00.000Z", "kind": "marker", "marker": "host_back"})
+            json!({"id": "t1:tool:c1", "version": 7, "first_event_id": 3, "ts": "2026-10-02T08:00:00.000Z", "kind": "marker", "marker": "host_back"})
         );
     }
 }
