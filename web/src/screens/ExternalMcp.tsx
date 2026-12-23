@@ -27,14 +27,20 @@ export function grantCan(g: Grant): string {
   return `${list} ${what}${cap}.${g.read_events ? ' Gets session events.' : ''}`
 }
 
-/** When a grant ends: "Never, until revoked" for one with no end date, "In 3 days" soon, else the date. */
+/** When a grant ends: "Never, until revoked" for one with no end date; with
+ *  the hour when it is today or tomorrow by the local calendar ("Today at
+ *  11:00"); "In 3 days" within the week; else the date. */
 export function grantEnds(g: Pick<Grant, 'expires_at' | 'never_expires'>, now = Date.now()): string {
   // No end date comes as `never_expires` with a `null` date.
   if (g.never_expires || g.expires_at === null) return 'Never, until revoked'
   const at = g.expires_at * 1000
-  const days = Math.ceil((at - now) / 86_400_000)
-  if (days <= 0) return 'Ended'
-  if (days === 1) return 'Tomorrow'
+  if (at <= now) return 'Ended'
+  // Calendar days apart, not 24-hour spans: an end at 11:00 seen at 9:00 is today.
+  const midnight = (ms: number) => { const d = new Date(ms); return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime() }
+  const days = Math.round((midnight(at) - midnight(now)) / 86_400_000)
+  const hour = new Date(at).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  if (days === 0) return `Today at ${hour}`
+  if (days === 1) return `Tomorrow at ${hour}`
   if (days < 7) return `In ${days} days`
   return new Date(at).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' })
 }

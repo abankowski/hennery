@@ -1,9 +1,10 @@
 import { StrictMode } from 'react'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { afterEach, beforeEach, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import App from '../App'
 import { navigate } from '../router'
+import { grantEnds } from './ExternalMcp'
 import { FULL, json, stubServer } from '../test-server'
 const pending = (id = 'request') => ({
   request: { request_id: id, client_id: 'app-id', client_name: '<script>untrusted app</script>', redirect_uri: 'https://client.example/callback', resource: 'https://collector.example/mcp/external/hennery', scope: 'hennery:discover hennery:sessions:read offline_access', expires_at: 9999999999 },
@@ -342,4 +343,20 @@ it('shows the configured public MCP endpoint instead of the browser origin', asy
   expect(input).toHaveAttribute('readonly')
   expect(screen.getByRole('button', { name: 'Copy server address' })).toBeEnabled()
   expect(screen.getByText('No app has access.', { exact: true })).toBeVisible()
+})
+
+describe('when a grant ends', () => {
+  const local = (day: number, hour: number, minute = 0) => new Date(2026, 11, day, hour, minute).getTime()
+  const clock = (ms: number) => new Date(ms).toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' })
+  const ends = (ms: number, now: number) => grantEnds({ expires_at: ms / 1000, never_expires: false }, now)
+
+  it('goes by the local calendar and gives the hour when the end is near', () => {
+    const now = local(23, 9)
+    expect(ends(local(23, 11), now)).toBe(`Today at ${clock(local(23, 11))}`)
+    expect(ends(local(24, 8), now)).toBe(`Tomorrow at ${clock(local(24, 8))}`)
+    expect(ends(local(25, 8), now)).toBe('In 2 days')
+    expect(ends(local(26, 8), now)).toBe('In 3 days')
+    expect(ends(local(23, 8, 59), now)).toBe('Ended')
+    expect(ends(local(30, 9), now)).toBe(new Date(local(30, 9)).toLocaleDateString(undefined, { day: 'numeric', month: 'short', year: 'numeric' }))
+  })
 })
