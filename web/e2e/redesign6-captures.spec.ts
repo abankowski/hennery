@@ -70,13 +70,13 @@ async function fixtures(context: BrowserContext) {
       ? json({ hat_id: 'acme', agent: 'claude', revision: 1, config: { model: 'claude-opus-5-5', mode: 'acceptEdits' } })
       : json({ code: 'not_found', message: 'none' }, 404)
     if (path === '/api/hats/acme/purge' && method === 'GET') return json({ hat_id: 'acme', purging: false, sessions: 14, running: [], rules: 3, recents: 2, unassigned: [], unassigned_count: 0, plugin_registrations: [], plugin_receipts: [] })
-    if (path === '/api/hosts/dev/path-rules') return json([
+    if (path === '/api/hosts/dev/path-rules') return json({ rules: [
       { id: 'r1', prefix: '/home/dev/acme', hat_id: 'acme', verified: true },
       { id: 'r2', prefix: '/home/dev/acme-infra', hat_id: 'acme', verified: true },
       { id: 'r3', prefix: '/home/dev/life', hat_id: 'private', verified: true },
-    ])
-    if (path === '/api/hosts/studio/path-rules') return json([{ id: 'r4', prefix: '/Users/artur/work/acme', hat_id: 'acme', verified: false }])
-    if (path.endsWith('/path-rules')) return json([])
+    ], revision: 'rev-dev' })
+    if (path === '/api/hosts/studio/path-rules') return json({ rules: [{ id: 'r4', prefix: '/Users/artur/work/acme', hat_id: 'acme', verified: false }], revision: 'rev-studio' })
+    if (path.endsWith('/path-rules')) return json({ rules: [], revision: 'rev-0' })
     if (path === '/api/hats/resolve') return json({ canonical: '/home/dev/acme/platform', exists: true, is_dir: true, hat_id: 'acme', rule_id: 'r1' })
     if (path === '/api/hosts/dev' && method === 'PATCH') return json({ code: 'step_up_required', message: 'confirm' }, 403)
     if (path === '/api/mcp/connections' || path === '/api/delegation/attention') return json([])

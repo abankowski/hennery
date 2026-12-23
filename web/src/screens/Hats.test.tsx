@@ -164,7 +164,7 @@ describe('the hats in Settings', () => {
     await userEvent.type(within(dialog).getByLabelText('Folder'), '/home/me/club')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Create hat' }))
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('The hat was created, but the folder was not saved.')
-    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[0].body).toEqual({ rules: [{ prefix: '/home/me/club', hat_id: 'hat-c' }] })
+    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[0].body).toEqual({ rules: [{ prefix: '/home/me/club', hat_id: 'hat-c' }], revision: 'rev-0' })
     expect(within(dialog).queryByRole('button', { name: 'Create hat' })).toBeNull()
     await userEvent.click(within(dialog).getByRole('button', { name: 'Open hat' }))
     await waitFor(() => expect(location.pathname).toBe('/settings/hats/hat-c'))

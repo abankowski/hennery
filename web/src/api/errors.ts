@@ -12,6 +12,7 @@ const MESSAGES: Record<string, string> = {
   images_unsupported: 'This agent takes no images.',
   auth_required: 'The agent is not signed in.',
   host_offline: 'The host is offline.',
+  rules_changed: 'The host’s folders changed meanwhile. Read them again and review your change.',
   host_installing: 'The host is still installing its agents.',
   already_set_up: 'hennery is set up already: sign in instead.',
   invalid_setup_token:

@@ -9,7 +9,7 @@ import type {
   HostItem,
   PairingCodeResponse,
   PathRuleInput,
-  PathRuleItem,
+  PathRules,
   PurgePreview,
   PurgeResult,
   SettingsResponse,
@@ -70,14 +70,16 @@ export function setHatHistory(client: Client, hatId: string, entriesPerTurn: num
   return client.request('PUT', `/api/hats/${id(hatId)}/history`, { entries_per_turn: entriesPerTurn })
 }
 
-export function pathRules(client: Client, hostId: string): Promise<PathRuleItem[]> {
+/** The host's rules and the set's revision, for `replacePathRules`. */
+export function pathRules(client: Client, hostId: string): Promise<PathRules> {
   return client.request('GET', `/api/hosts/${id(hostId)}/path-rules`)
 }
 
-/** The host's whole set, replacing the one before; the answer is the set as
- *  stored. Step-up, and the host must be connected. */
-export function replacePathRules(client: Client, hostId: string, rules: PathRuleInput[]): Promise<PathRuleItem[]> {
-  return client.request('PUT', `/api/hosts/${id(hostId)}/path-rules`, { rules })
+/** The host's whole set, replacing the one read as `revision`; the answer is
+ *  the set as stored. A set that changed meanwhile is refused (409
+ *  `rules_changed`). Step-up, and the host must be connected. */
+export function replacePathRules(client: Client, hostId: string, rules: PathRuleInput[], revision?: string): Promise<PathRules> {
+  return client.request('PUT', `/api/hosts/${id(hostId)}/path-rules`, { rules, ...(revision === undefined ? {} : { revision }) })
 }
 
 /** Which hat `path` resolves to on the host, under the saved rules. */

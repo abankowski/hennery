@@ -113,7 +113,7 @@ export async function routeHistory(context: BrowserContext, options: HistoryOpti
     if (path === '/api/hats/acme/history') return json({ entries_per_turn: options.limit ?? null })
     if (path === '/api/hats/acme/session-tools') return json({ hat_id: 'acme', delegation_enabled: false, revision: 1 })
     if (path === '/api/hats/acme/peer-access') return json({ hat_id: 'acme', access: 'off', revision: 0 })
-    if (path === '/api/hosts/dev/path-rules') return json([])
+    if (path === '/api/hosts/dev/path-rules') return json({ rules: [], revision: 'rev-0' })
     if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: TS })
     if (path === '/api/mcp/connections' || path === '/api/delegation/attention' || path === '/api/push/subscriptions' || path === '/api/push/policies') return json([])
     return json({ code: 'not_found', message: `Unavailable in the history fixture: ${path}` }, 404)

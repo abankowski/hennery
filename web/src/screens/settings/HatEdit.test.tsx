@@ -8,6 +8,8 @@ import { open, PERSONAL, sent, stepUp, WORK } from './hats-harness'
 
 const STEP_UP = json(403, { code: 'step_up_required', message: 'm' })
 const RULES = [{ id: 'r-1', prefix: '/home/me/work', hat_id: 'hat-b', verified: true }, { id: 'r-2', prefix: '/home/me/old', hat_id: 'hat-b', verified: false }, { id: 'r-3', prefix: '/home/me/life', hat_id: 'hat-a', verified: true }]
+/** The host's set as the API answers it: the rules with the set's revision. */
+const set = (rules: typeof RULES, revision = 'rev-1') => ({ rules, revision })
 
 afterEach(() => history.replaceState(null, '', '/'))
 
@@ -51,7 +53,7 @@ describe('a hat’s name, colour and folders', () => {
     expect(screen.getByRole('switch', { name: 'For new hosts' })).toBeDisabled()
   })
   it('shows this hat’s folders, unverified ones marked, and other hats’ in a line', async () => {
-    open('/settings/hats/hat-b/edit', { 'GET /api/hosts/host-1/path-rules': json(200, RULES) })
+    open('/settings/hats/hat-b/edit', { 'GET /api/hosts/host-1/path-rules': json(200, set(RULES)) })
     const folders = await screen.findByRole('region', { name: 'Folders' })
     expect(await within(folders).findByText('/home/me/work')).toBeVisible()
     expect(within(folders).getByText('/home/me/old')).toBeVisible()
@@ -62,8 +64,8 @@ describe('a hat’s name, colour and folders', () => {
   it('sends the host’s whole set with a folder added, after a step-up, and shows the set as stored', async () => {
     const stored = [...RULES, { id: 'r-4', prefix: '/home/me/club', hat_id: 'hat-b', verified: true }]
     const server = open('/settings/hats/hat-b/edit', {
-      'GET /api/hosts/host-1/path-rules': json(200, RULES),
-      'PUT /api/hosts/host-1/path-rules': [STEP_UP, json(200, stored)],
+      'GET /api/hosts/host-1/path-rules': json(200, set(RULES)),
+      'PUT /api/hosts/host-1/path-rules': [STEP_UP, json(200, set(stored, 'rev-2'))],
     })
     const form = await screen.findByRole('form', { name: 'Add folder' })
     await screen.findByText('/home/me/work')
@@ -71,23 +73,23 @@ describe('a hat’s name, colour and folders', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Add folder' }))
     await stepUp()
     await waitFor(() => expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')).toHaveLength(2))
-    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[1].body).toEqual({ rules: RULES.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })).concat({ prefix: '/home/me/club', hat_id: 'hat-b' }) })
+    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[1].body).toEqual({ rules: RULES.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })).concat({ prefix: '/home/me/club', hat_id: 'hat-b' }), revision: 'rev-1' })
     expect(await screen.findByRole('button', { name: 'Remove /home/me/club' })).toBeVisible()
     expect(within(form).getByLabelText('Folder')).toHaveValue('')
   })
   it('removes a folder by sending the set without it', async () => {
     const server = open('/settings/hats/hat-b/edit', {
-      'GET /api/hosts/host-1/path-rules': json(200, RULES),
-      'PUT /api/hosts/host-1/path-rules': json(200, RULES.filter(r => r.id !== 'r-2')),
+      'GET /api/hosts/host-1/path-rules': json(200, set(RULES)),
+      'PUT /api/hosts/host-1/path-rules': json(200, set(RULES.filter(r => r.id !== 'r-2'), 'rev-2')),
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove /home/me/old' }))
     await waitFor(() => expect(screen.queryByText('/home/me/old')).toBeNull())
-    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[0].body).toEqual({ rules: [{ prefix: '/home/me/work', hat_id: 'hat-b' }, { prefix: '/home/me/life', hat_id: 'hat-a' }] })
+    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[0].body).toEqual({ rules: [{ prefix: '/home/me/work', hat_id: 'hat-b' }, { prefix: '/home/me/life', hat_id: 'hat-a' }], revision: 'rev-1' })
   })
   it('moves the focus to the next folder when one is removed, and to the Folder field after the last', async () => {
     open('/settings/hats/hat-b/edit', {
-      'GET /api/hosts/host-1/path-rules': json(200, RULES),
-      'PUT /api/hosts/host-1/path-rules': [json(200, RULES.filter(r => r.id !== 'r-1')), json(200, RULES.filter(r => r.hat_id !== 'hat-b'))],
+      'GET /api/hosts/host-1/path-rules': json(200, set(RULES)),
+      'PUT /api/hosts/host-1/path-rules': [json(200, set(RULES.filter(r => r.id !== 'r-1'), 'rev-2')), json(200, set(RULES.filter(r => r.hat_id !== 'hat-b'), 'rev-3'))],
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Remove /home/me/work' }))
     await waitFor(() => expect(screen.queryByText('/home/me/work')).toBeNull())
@@ -98,7 +100,7 @@ describe('a hat’s name, colour and folders', () => {
   })
   it('says why a set was refused, and keeps the folders shown', async () => {
     open('/settings/hats/hat-b/edit', {
-      'GET /api/hosts/host-1/path-rules': json(200, RULES),
+      'GET /api/hosts/host-1/path-rules': json(200, set(RULES)),
       'PUT /api/hosts/host-1/path-rules': json(422, { code: 'invalid_prefix', message: 'A folder must be an absolute path.' }),
     })
     const form = await screen.findByRole('form', { name: 'Add folder' })
@@ -107,6 +109,27 @@ describe('a hat’s name, colour and folders', () => {
     await userEvent.click(within(form).getByRole('button', { name: 'Add folder' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('A folder must be an absolute path.')
     expect(screen.getByText('/home/me/work')).toBeVisible()
+  })
+  it('says when the folders changed from another page, saves nothing over them, and reads them again on request', async () => {
+    const elsewhere = [RULES[0], { id: 'r-5', prefix: '/home/me/garden', hat_id: 'hat-a', verified: true }]
+    const server = open('/settings/hats/hat-b/edit', {
+      'GET /api/hosts/host-1/path-rules': [json(200, set(RULES)), json(200, set(elsewhere, 'rev-9'))],
+      'PUT /api/hosts/host-1/path-rules': json(409, { code: 'rules_changed', message: 'changed' }),
+    })
+    const form = await screen.findByRole('form', { name: 'Add folder' })
+    await screen.findByText('/home/me/work')
+    await userEvent.type(within(form).getByLabelText('Folder'), '/home/me/club')
+    await userEvent.click(within(form).getByRole('button', { name: 'Add folder' }))
+    const dialog = await screen.findByRole('dialog', { name: 'These folders changed meanwhile' })
+    expect(dialog).toHaveTextContent('The folders of laptop were changed from another page since this one read them. Your change was not saved')
+    expect(sent(server, 'PUT', '/api/hosts/host-1/path-rules')[0].body).toEqual({ rules: RULES.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })).concat({ prefix: '/home/me/club', hat_id: 'hat-b' }), revision: 'rev-1' })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Read them again' }))
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'These folders changed meanwhile' })).toBeNull())
+    // What is stored now, and the folder typed still waits in its field.
+    await waitFor(() => expect(screen.queryByText('/home/me/old')).toBeNull())
+    expect(screen.getByText(/Other hats' folders: \/home\/me\/garden \(Personal, laptop\)/)).toBeVisible()
+    expect(within(screen.getByRole('form', { name: 'Add folder' })).getByLabelText('Folder')).toHaveValue('/home/me/club')
+    expect(sent(server, 'GET', '/api/hosts/host-1/path-rules')).toHaveLength(2)
   })
 })
 
@@ -233,7 +256,7 @@ describe('MCP sources and deleting', () => {
     let failed = false
     const server = open('/settings/hats/hat-b/edit', {
       'GET /api/hats': () => json(200, failed ? [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat({ purging: true })] : [hat({ id: 'hat-a', name: 'Personal', default_for_new_hosts: true }), hat()]),
-      'GET /api/hosts/host-1/path-rules': () => json(200, failed ? RULES.filter(r => r.hat_id !== 'hat-b') : RULES),
+      'GET /api/hosts/host-1/path-rules': () => json(200, failed ? set(RULES.filter(r => r.hat_id !== 'hat-b'), 'rev-2') : set(RULES)),
       'GET /api/hats/hat-b/purge': () => json(200, preview({ purging: failed, rules: failed ? 0 : 2 })),
       'POST /api/hats/hat-b/purge': () => { failed = true; return json(500, { code: 'internal', message: 'stopped half way' }) },
     })

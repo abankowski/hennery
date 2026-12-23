@@ -48,7 +48,7 @@ async function fixtures(context: BrowserContext) {
   if (path.endsWith('/projects')) return json({ home: '/srv', recents_hat_id: 'work', recents: [{ path: '/srv/project', last_used_at: ts }], items: [{ path: '/srv/project' }], partial: false })
   if (path.endsWith('/browse')) return json({ path: '/srv', entries: [{ name: 'project' }, { name: 'project-archive' }], truncated: false })
   if (path === '/api/hats/resolve') return json({ hat_id: 'work', canonical: '/srv/project', exists: true, is_dir: true, matched_rule: null })
-  if (path.endsWith('/path-rules')) return json([{ prefix: '/srv/project', hat_id: 'work', verified: true }, { prefix: '/srv/personal', hat_id: 'personal', verified: true }])
+  if (path.endsWith('/path-rules')) return json({ rules: [{ id: 'r1', prefix: '/srv/project', hat_id: 'work', verified: true }, { id: 'r2', prefix: '/srv/personal', hat_id: 'personal', verified: true }], revision: 'rev-1' })
   if (path.endsWith('/runtime-catalog')) return json({ agent: url.searchParams.get('agent'), adapter_revision: 'fixture', freshness: 'fresh', config_options: [select('model', 'Model', ['Sonnet', 'Opus']), select('mode', 'Permission mode', ['Default', 'Accept edits', 'Bypass permissions']), select('effort', 'Reasoning effort', ['Medium', 'High'])], defaults: { model: 'Sonnet', mode: 'Default', axes: { effort: 'Medium' } }, security: { known: true, axes: { mode: ['Default'] } } })
   if (path.endsWith('/session-defaults')) return json({ hat_id: path.split('/')[3], agent: url.searchParams.get('agent'), revision: 0, config: {} })
   if (path.endsWith('/session-tools')) return json({ delegation_enabled: false, revision: 0 })
@@ -63,7 +63,7 @@ async function fixtures(context: BrowserContext) {
   if (path === '/api/mcp/connections') return json([{ id: 'docs', label: 'Project docs', slug: 'docs', url: 'https://docs.example.test/mcp', cred_kind: 'none', static_header: 'Authorization', static_prefix: 'Bearer ', tool_allowlist: null, internal_network: false, hat_id: 'work', created_at: ts, updated_at: ts, status_at: ts, status: 'ok', has_credential: false, mounts: ['dev'] }])
   if (path === '/api/mcp/stdio-servers') return json({ host_id: 'dev', hat_id: 'work', servers: [{ name: 'browser', command: 'browser-mcp', args: ['--headless'], env: [] }, { name: 'database', command: 'database-mcp', args: [], env: [{ name: 'DATABASE_URL', has_value: true }] }] })
   if (path.endsWith('/notification-policy')) return json({})
-  if (path.endsWith('/passkeys') || path.endsWith('/sessions') || path.endsWith('/path-rules') || path.endsWith('/mounts') || path.endsWith('/recent-projects') || path === '/api/delegation/attention') return json([])
+  if (path.endsWith('/passkeys') || path.endsWith('/sessions') || path.endsWith('/mounts') || path.endsWith('/recent-projects') || path === '/api/delegation/attention') return json([])
   return json({ code: 'not_found', message: 'Unavailable in synthetic fixture' }, 404)
  })
  return async () => { for (const release of held) await release() }
