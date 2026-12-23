@@ -413,18 +413,37 @@ impl Hydrate for Indexed<'_> {
     }
 }
 
-/// A `Hydrate` over items held in memory: a group's re-fold keeps what it
-/// hands out here, so an entity seen again in a later group goes on from
-/// its state instead of starting over from its seed.
-#[derive(Default, Clone)]
-struct Memory(std::rc::Rc<std::cell::RefCell<Kept>>);
+/// What a group's re-fold keeps of the items its window let go: the
+/// wanted ones as they last stood (the answer), and no other. An item let
+/// go that the group's own events address again is made anew under its
+/// own id, which, not wanted, nothing keeps and nothing reads: the
+/// memory is the window and the wanted items, whatever the turn's length.
+#[derive(Clone)]
+struct Memory(Rc<MemoryInner>);
+
+struct MemoryInner {
+    kept: RefCell<Kept>,
+    wanted: HashSet<String>,
+    /// The most items held at once: the window's and the kept.
+    peak: std::cell::Cell<usize>,
+}
+
+impl Memory {
+    fn new(wanted: HashSet<String>) -> Self {
+        Self(Rc::new(MemoryInner {
+            kept: RefCell::new(HashMap::new()),
+            wanted,
+            peak: std::cell::Cell::new(0),
+        }))
+    }
+}
 
 /// Items by id, each with its terminal bytes.
 type Kept = HashMap<String, (Item, Vec<u8>)>;
 
 impl Hydrate for Memory {
     fn hydrate(&self, id: &str) -> Option<(Item, Vec<u8>)> {
-        self.0.borrow().get(id).cloned()
+        self.0.kept.borrow().get(id).cloned()
     }
 }
 
@@ -938,7 +957,7 @@ impl Store {
         }
         for (group, wanted) in changed {
             // The entries as they stood before the group.
-            let mut found = self.items_before_in(tx, session, &group, &wanted, start)?;
+            let (mut found, _) = self.items_before_in(tx, session, &group, &wanted, start)?;
             for (entry, item_id) in wanted {
                 match found.remove(&item_id) {
                     Some((item, bytes)) => {
@@ -1079,7 +1098,9 @@ impl Store {
     /// later turns' that changed any of them before `at`
     /// (`view_entry_events`), and the turns' starts. What a group's
     /// re-fold puts back. An item `at` or a later event made is not in
-    /// the answer.
+    /// the answer. The fold holds a window of the group's items and the
+    /// wanted ones (`Memory`), not the group: with them, the most items
+    /// it held at once.
     fn items_before_in(
         &self,
         tx: &Connection,
@@ -1087,7 +1108,7 @@ impl Store {
         group: &str,
         wanted: &[(i64, String)],
         at: i64,
-    ) -> Result<Kept> {
+    ) -> Result<(Kept, usize)> {
         let owner = self.owner_id();
         let own_start: i64 = tx.query_row(
             "SELECT COALESCE(MIN(first_event_id), 0) FROM view_entries
@@ -1116,21 +1137,31 @@ impl Store {
             )?
             .query_map(params![owner, session, entries, at, own_start, own_end], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
-        let memory = Memory::default();
-        let mut fold = Fold::windowed(Window::UNBOUNDED, memory.clone());
-        let mut found: Kept = HashMap::new();
+        let memory = Memory::new(wanted.iter().map(|(_, id)| id.clone()).collect());
+        let mut fold = Fold::windowed(Window::DEFAULT, memory.clone());
+        let keep = |fold: &mut Fold<Memory>| {
+            for (item, bytes) in fold.drain() {
+                if memory.0.wanted.contains(&item.id) {
+                    memory.0.kept.borrow_mut().insert(item.id.clone(), (item, bytes));
+                }
+            }
+        };
         for chunk in ids.chunks(BATCH as usize) {
             for event in self.events_by_id_in(tx, session, chunk)? {
                 fold.apply(&event, &unanswerable);
-            }
-            for (item, bytes) in fold.drain() {
-                if wanted.iter().any(|(_, id)| *id == item.id) {
-                    found.insert(item.id.clone(), (item.clone(), bytes.clone()));
+                let held = fold.held() + memory.0.kept.borrow().len();
+                memory.0.peak.set(memory.0.peak.get().max(held));
+                // What left the window since the last drain is held till
+                // then: drained as soon as it is a window's worth.
+                if fold.held() > Window::DEFAULT.items {
+                    keep(&mut fold);
                 }
-                memory.0.borrow_mut().insert(item.id.clone(), (item, bytes));
             }
+            keep(&mut fold);
         }
-        Ok(found)
+        let peak = memory.0.peak.get();
+        let found = memory.0.kept.take();
+        Ok((found, peak))
     }
 
     /// The first entry of the session's group `group_id` (a turn id, or
@@ -1982,6 +2013,97 @@ mod tests {
         let version = |id: &str| after.iter().find(|e| e.item.id == id).unwrap().item.version;
         assert_eq!(version("question:p1"), delivered);
         assert_eq!(version("question:p2"), cancelled);
+    }
+
+    /// A re-fold reads the entries a later turn changed back from a turn
+    /// of 20,000 entries holding a window of them and the wanted ones,
+    /// not the turn, in a bounded time (the store's lock is held for it).
+    #[test]
+    fn a_refold_reads_an_entry_back_from_a_long_turn_within_a_window() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        // A question asked at the turn's start, answered in the next turn:
+        // the one entry of t1 that t2 changes.
+        let asked = db.write(
+            "s",
+            "pending_opened",
+            &json!({"kind": "pending_opened", "pending_id": "p1",
+                    "indexed": {"turn_id": "t1", "pending": {"id": "p1", "kind": "permission", "option_ids": ["allow"]}},
+                    "payload": {"toolCall": {"toolCallId": "c1", "title": "Write a.txt"},
+                                "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"}]}}),
+        );
+        let made = 20_000;
+        for n in 0..made {
+            db.write("s", "acp_update", &tool(&format!("c{n}"), "in_progress"));
+        }
+        db.write("s", "user_turn", &turn("t2"));
+        let attempt = db.write(
+            "s",
+            "steering_attempt",
+            &json!({"request_id": "r1", "turn_id": "t2", "content": [{"type": "text", "text": "steer"}], "origin": {"kind": "operator"}}),
+        );
+        let done = db.write(
+            "s",
+            "pending_resolved",
+            &json!({"pending_id": "p1", "resolution": "delivered"}),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        let before = db.entries("s");
+        let question = before.iter().find(|e| e.item.id == "question:p1").unwrap();
+        assert_eq!(question.item.version, done);
+        // The read alone: the question as it stood before t2, from t1's
+        // events.
+        let mut conn = db.conn();
+        let tx = conn.transaction().unwrap();
+        let started = Instant::now();
+        let (found, peak) = db
+            .store
+            .items_before_in(
+                &tx,
+                "s",
+                "t1",
+                &[(question.entry, question.item.id.clone())],
+                attempt - 1,
+            )
+            .unwrap();
+        let read = started.elapsed();
+        drop(tx);
+        let (item, _) = &found["question:p1"];
+        let hennery_view::Body::Question(q) = &item.body else {
+            panic!("{item:?}")
+        };
+        assert_eq!(q.state, hennery_proto::rest::PendingState::Open);
+        assert_eq!(item.version, asked);
+        assert!(
+            peak <= hennery_view::cap::WINDOW_MAX_ITEMS + 2,
+            "the read held {peak} items of a turn of {made}"
+        );
+        // The re-fold as a whole, under the store's lock: the same answer,
+        // and then t2 folded again over it.
+        db.write(
+            "s",
+            "user_steering",
+            &json!({"request_id": "r1", "turn_id": "t2", "content": [{"type": "text", "text": "steer"}],
+                    "origin": {"kind": "operator"}, "display_at": attempt}),
+        );
+        let started = Instant::now();
+        let progress = db.store.catch_up("s").unwrap();
+        let refold = started.elapsed();
+        assert!(progress.done);
+        assert_eq!(progress.generation, 2);
+        // (The fold of whole turns elides a turn this long: no `whole` to
+        // compare with.) Every entry is back, t1's question answered in
+        // t2 again, and t2's message where its attempt was.
+        let after = db.entries("s");
+        assert_eq!(after.len(), before.len() + 1);
+        let question = after.iter().find(|e| e.item.id == "question:p1").unwrap();
+        assert_eq!(question.item.version, done);
+        assert!(after.iter().any(|e| e.item.turn_id.as_deref() == Some("t2")
+            && matches!(&e.item.body, hennery_view::Body::UserTurn { .. })
+            && e.item.first_event_id == attempt));
+        eprintln!("refold of a {made}-entry turn: the read back {read:?}, the whole re-fold {refold:?}");
+        assert!(refold < Duration::from_secs(20), "the re-fold took {refold:?}");
     }
 
     #[test]
