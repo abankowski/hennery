@@ -165,6 +165,9 @@ pub(crate) struct Consent {
     pub session_capacity: Option<u32>,
     #[serde(default = "days")]
     pub expires_in_days: u32,
+    /// Access with no end date; only with `expires_in_days: 0`.
+    #[serde(default)]
+    pub never_expires: bool,
 }
 fn days() -> u32 {
     7
@@ -215,6 +218,11 @@ fn valid_grant(conn: &rusqlite::Connection, owner: &str, grant: &str) -> Result<
 }
 fn revoke(conn: &rusqlite::Connection, owner: &str, grant: &str) -> Result<()> {
     conn.execute("UPDATE external_clients SET revoked_at=COALESCE(revoked_at,?3),revision=revision+CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END WHERE owner_id = ?1 AND id=?2",params![owner,grant,unix_now()])?;
+    // Its used refresh tokens were remembered for its life; that is over.
+    conn.execute(
+        "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND grant_id=?2",
+        params![owner, grant],
+    )?;
     Ok(())
 }
 impl Store {
@@ -376,6 +384,7 @@ impl Store {
             existing_sessions: c.existing_sessions,
             session_capacity: c.session_capacity,
             expires_in_days: c.expires_in_days,
+            never_expires: c.never_expires,
             // OAuth self-registration never marks a client as the inbox
             // watch/worker: that marker is an explicit, separate operator action.
             inbox_worker: false,
@@ -511,6 +520,11 @@ impl Store {
                 "DELETE FROM external_oauth_refresh_history WHERE owner_id = ?1 AND expires_at<?2",
                 params![owner, now],
             )?;
+            // A used refresh token is remembered for the grant's whole life,
+            // so that its reuse revokes the grant: with no end date, for ever
+            // (the rows are small, and go when the grant is revoked or
+            // deleted). A shorter memory would let an old token be replayed
+            // without consequence once it lapsed, while the access went on.
             tx.execute("INSERT INTO external_oauth_refresh_history(owner_id,token_hash,grant_id,expires_at) VALUES(?1,?2,?3,?4)",params![owner,hash,grant,expiry])?;
             (grant, scope, expiry)
         } else {
@@ -630,6 +644,7 @@ mod tests {
                 existing_sessions: false,
                 session_capacity: None,
                 expires_in_days: 7,
+                never_expires: false,
             }
         }
         fn admitted(&self) -> TokenRequest {
@@ -1212,6 +1227,147 @@ mod tests {
         );
     }
 
+    #[test]
+    fn consent_with_no_end_date_is_explicit_and_a_used_refresh_token_is_remembered_for_its_whole_life() {
+        let w = World::new();
+        let m = w.client();
+        let a = w.authorization(&m);
+        // "Never" alone, or zero days alone, is a contradiction, not a grant.
+        for (days, never) in [(7, true), (0, false)] {
+            let id = w.store.begin_oauth(&a, &m, RESOURCE).unwrap();
+            let mut c = w.consent(&id);
+            c.expires_in_days = days;
+            c.never_expires = never;
+            assert_eq!(
+                w.store.consent_oauth(&c, RESOURCE, ISSUER).unwrap_err().to_string(),
+                "invalid_grant"
+            );
+        }
+        assert!(w.store.external_clients().unwrap().is_empty());
+        let id = w.store.begin_oauth(&a, &m, RESOURCE).unwrap();
+        let mut c = w.consent(&id);
+        c.expires_in_days = 0;
+        c.never_expires = true;
+        let redirect = Url::parse(&w.store.consent_oauth(&c, RESOURCE, ISSUER).unwrap()).unwrap();
+        let grant = w.store.external_clients().unwrap().remove(0);
+        assert!(grant.never_expires);
+        assert_eq!(grant.expires_at, external_clients::NO_EXPIRY);
+        let token = w
+            .store
+            .exchange_oauth(
+                &TokenRequest {
+                    grant_type: "authorization_code".into(),
+                    client_id: a.client_id.clone(),
+                    resource: RESOURCE.into(),
+                    code: Some(redirect.query_pairs().find(|(k, _)| k == "code").unwrap().1.to_string()),
+                    redirect_uri: Some(a.redirect_uri.clone()),
+                    code_verifier: Some("a".repeat(43)),
+                    refresh_token: None,
+                    scope: None,
+                    client_secret: None,
+                },
+                RESOURCE,
+            )
+            .unwrap();
+        // Access tokens stay short-lived; only the grant has no end.
+        assert!(token.expires_in <= 900);
+        let rotated = w
+            .store
+            .exchange_oauth(
+                &TokenRequest {
+                    grant_type: "refresh_token".into(),
+                    client_id: a.client_id.clone(),
+                    resource: RESOURCE.into(),
+                    code: None,
+                    redirect_uri: None,
+                    code_verifier: None,
+                    refresh_token: token.refresh_token.clone(),
+                    scope: None,
+                    client_secret: None,
+                },
+                RESOURCE,
+            )
+            .unwrap();
+        assert!(rotated.refresh_token.is_some());
+        // The used refresh token is remembered for the grant's whole life:
+        // with no end date, for ever. Ninety-one days later (every dated
+        // memory would have lapsed; the time shift below does that to any
+        // such row) its reuse still revokes the grant, and the current
+        // tokens stop working.
+        let remembered: i64 = w
+            .store
+            .conn()
+            .query_row("SELECT MAX(expires_at) FROM external_oauth_refresh_history", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(remembered, external_clients::NO_EXPIRY);
+        w.store
+            .conn()
+            .execute(
+                "UPDATE external_oauth_refresh_history SET expires_at=expires_at-91*86400 WHERE expires_at<?1",
+                [external_clients::NO_EXPIRY],
+            )
+            .unwrap();
+        let reused = w
+            .store
+            .exchange_oauth(
+                &TokenRequest {
+                    grant_type: "refresh_token".into(),
+                    client_id: a.client_id.clone(),
+                    resource: RESOURCE.into(),
+                    code: None,
+                    redirect_uri: None,
+                    code_verifier: None,
+                    refresh_token: token.refresh_token.clone(),
+                    scope: None,
+                    client_secret: None,
+                },
+                RESOURCE,
+            )
+            .err()
+            .expect("an old refresh token is refused");
+        assert_eq!(reused.to_string(), "invalid_grant");
+        assert!(
+            w.store
+                .authenticate_external_resource(&rotated.access_token, RESOURCE)
+                .unwrap()
+                .is_none(),
+            "reuse of an old refresh token revokes the grant"
+        );
+        assert_eq!(
+            w.store
+                .exchange_oauth(
+                    &TokenRequest {
+                        grant_type: "refresh_token".into(),
+                        client_id: a.client_id.clone(),
+                        resource: RESOURCE.into(),
+                        code: None,
+                        redirect_uri: None,
+                        code_verifier: None,
+                        refresh_token: rotated.refresh_token.clone(),
+                        scope: None,
+                        client_secret: None,
+                    },
+                    RESOURCE,
+                )
+                .err()
+                .expect("the current refresh token is refused")
+                .to_string(),
+            "invalid_grant"
+        );
+        // The revoked grant keeps no history: the rows go with it.
+        let left: i64 = w
+            .store
+            .conn()
+            .query_row(
+                "SELECT count(*) FROM external_oauth_refresh_history WHERE grant_id=?1",
+                [&grant.client_id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(left, 0);
+    }
     #[test]
     fn current_hat_root_checks_apply_at_consent_and_existing_access_requires_opt_in() {
         let w = World::new();

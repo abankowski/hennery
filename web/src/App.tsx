@@ -13,7 +13,7 @@ import { completeLogout } from './pwa/logout'
 import NotificationNavigation from './components/NotificationNavigation'
 import { AppActionsProvider } from './app-actions'
 const CommandHost = lazy(() => import('./components/CommandHost'))
-const ExternalMcp = lazy(() => import('./screens/ExternalMcp'))
+const Consent = lazy(() => import('./screens/Consent'))
 
 interface Waiting {
   resolve: () => void
@@ -63,8 +63,8 @@ export default function App({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           or clicked. */}
       <div className="page" inert={waiting !== null} style={{ display: 'contents' }}>
         {route.name === 'setup' ? <Setup /> : route.name === 'login' ? <Login />
-          : route.name === 'external_mcp' || route.name === 'external_mcp_consent'
-            ? <Suspense fallback={<p role="status">Loading…</p>}><ExternalMcp consent={route.name === 'external_mcp_consent'} /></Suspense>
+          : route.name === 'external_mcp_consent'
+            ? <Suspense fallback={<p role="status">Loading…</p>}><Consent /></Suspense>
             : <Shell route={route} />}
       </div>
       {waiting && <StepUpDialog returnTo={focusBeforeStepUp.current} onDone={() => close('done')} onCancel={() => close('cancelled')} />}

@@ -53,6 +53,7 @@ async fn protocol_logs_correlate_rejections_without_client_content() {
             read_metadata: true,
             read_events: true,
             expires_in_days: 1,
+            never_expires: false,
             ..Default::default()
         })
         .unwrap();

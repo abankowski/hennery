@@ -71,9 +71,10 @@ describe('SessionRow', () => {
     const link = screen.getByRole('link')
     expect(link).toHaveAttribute('href', '/sessions/a%20b%2Fc')
     expect(link).toHaveAttribute('aria-current', 'page')
-    expect(within(link).getByText('Claude')).toBeInTheDocument()
     expect(within(link).getByText('fix/x')).toBeInTheDocument()
-    expect(within(link).getByText('laptop')).toBeInTheDocument()
+    const row = link.closest<HTMLElement>('.srow')!
+    expect(within(row).getByText('Claude')).toBeInTheDocument()
+    expect(within(row).getByText('laptop')).toBeInTheDocument()
   })
 
   it('shows the agent it is given, not a fixed one', () => {
@@ -99,9 +100,10 @@ describe('SessionRow', () => {
     expect(screen.getByRole('img', { name: 'Running' })).toHaveClass('led-run')
   })
 
-  it('offers Resume on a parked row, inside its link', () => {
-    render(<SessionRow now={NOW} session={summary({ lifecycle: 'parked', activity: undefined })} selected={false} />)
-    expect(within(screen.getByRole('link')).getByText('Resume')).toBeInTheDocument()
+  it('offers Resume on a parked row, in its doing cell', () => {
+    const { container } = render(<SessionRow now={NOW} session={summary({ lifecycle: 'parked', activity: undefined })} selected={false} />)
+    expect(within(container.querySelector<HTMLElement>('.s-d')!).getByText('Resume')).toBeInTheDocument()
+    expect(screen.getByText('Parked, resumes when you write')).toBeInTheDocument()
   })
 
   it('says a presumed-parked host is offline', () => {
@@ -140,8 +142,9 @@ it('uses a compact child count and an indented clickable child without family li
 })
 
 it('shortens model ids and retains complete host/model tooltips', () => {
-  render(<table><tbody><SessionRow now={NOW} session={summary({ model: 'claude-haiku-4-5-20251001' })} selected={false} hostName="a-very-long-development-hostname" table /></tbody></table>)
-  expect(screen.getByTitle('claude-haiku-4-5-20251001')).toHaveTextContent('Claude · Haiku 4.5')
+  render(<SessionRow now={NOW} session={summary({ model: 'claude-haiku-4-5-20251001' })} selected={false} hostName="a-very-long-development-hostname" />)
+  expect(screen.getByTitle('claude-haiku-4-5-20251001')).toHaveTextContent('Claude')
+  expect(screen.getByText('Haiku 4.5')).toBeInTheDocument()
   expect(screen.getByTitle('a-very-long-development-hostname')).toHaveClass('sess-cell-truncate')
 })
 

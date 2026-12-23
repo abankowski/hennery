@@ -2,6 +2,7 @@ import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, describe, expect, it } from 'vitest'
 import { Link, match } from './router'
+import { movedTo } from './routes'
 
 afterEach(() => history.replaceState(null, '', '/'))
 
@@ -15,7 +16,8 @@ describe('match', () => {
     ['/new', 'new'],
     ['/needs-you', 'needs-you'],
     ['/more', 'more'],
-    ['/defaults', 'defaults'],
+    ['/defaults', 'agents'],
+    ['/settings/agents/codex', 'agents'],
     ['/hosts', 'hosts'],
     ['/mcp', 'mcp'],
     ['/hats', 'hats'],
@@ -27,9 +29,23 @@ describe('match', () => {
     expect(match(path).name).toBe(name)
   })
 
+  it('moves the old Defaults address to the agent page, keeping the hat and the way back', () => {
+    expect(movedTo('/defaults', '?agent=codex&hat=x&cwd=%2Fp&return=new')).toBe('/settings/agents/codex?hat=x&return=new')
+    expect(movedTo('/settings/defaults', '')).toBe('/settings/agents/claude')
+    expect(movedTo('/hosts', '?add=1')).toBe('/settings/hosts?add=1')
+    expect(movedTo('/settings/hosts', '')).toBeNull()
+  })
+
   it('decodes a session id', () => {
     expect(match('/sessions/s%2F1')).toEqual({ name: 'session', id: 's/1' })
     expect(match('/sessions/%E0%A4%A')).toEqual({ name: 'not_found' })
+  })
+
+  it('names one MCP server or one skill under Settings', () => {
+    expect(match('/settings/mcp/conn-1')).toEqual({ name: 'mcp', id: 'conn-1' })
+    expect(match('/settings/skills/s%2F1')).toEqual({ name: 'skills', id: 's/1' })
+    expect(match('/settings/mcp/%E0%A4%A')).toEqual({ name: 'not_found' })
+    expect(match('/settings/mcp/a/b').name).toBe('not_found')
   })
 })
 

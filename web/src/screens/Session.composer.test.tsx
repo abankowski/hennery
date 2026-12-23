@@ -87,10 +87,10 @@ describe('SessionView: the composer', () => {
     expect(screen.getByRole('button', { name: 'Attach files' })).toBeInTheDocument()
   })
 
-  it('offers Send beside Cancel while the session runs a turn', async () => {
+  it('offers Send beside Stop while the session runs a turn', async () => {
     const s = sessionServer({ detail: { activity: 'running' } })
     render(view('s1'), { wrapper: s.wrapper })
-    await screen.findByRole('button', { name: 'Cancel' }, WAIT)
+    await screen.findByRole('button', { name: 'Stop' }, WAIT)
     type('next prompt')
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
   })
@@ -140,15 +140,15 @@ describe('SessionView: the composer', () => {
     expect(s.posted('/prompt')).toHaveLength(1)
   })
 
-  it('hides the composer of a deleted session and drops its draft and images', async () => {
+  it('hides the composer of a gone session and drops its images; the draft is kept', async () => {
     sessionStorage.setItem('hennery.draft.s1', 'unsent [Image #1] ')
     hold('s1', { attachments: [{ n: 1, file: png('a.png') }], nextN: 2 })
-    const s = sessionServer({ page: () => json({ code: 'not_found', message: 'gone' }, 404) })
+    const s = sessionServer({ page: () => json({ code: 'not_found', message: 'gone' }, 404), detail: () => json({ code: 'not_found', message: 'no' }, 404) })
     render(view('s1'), { wrapper: s.wrapper })
-    await screen.findByText('This session was deleted', {}, WAIT)
+    await screen.findByText('No session at this address', {}, WAIT)
     expect(screen.queryByLabelText('Prompt')).toBeNull()
-    await waitFor(() => expect(sessionStorage.getItem('hennery.draft.s1')).toBeNull(), WAIT)
-    expect(heldFor('s1').attachments).toEqual([])
+    await waitFor(() => expect(heldFor('s1').attachments).toEqual([]), WAIT)
+    expect(sessionStorage.getItem('hennery.draft.s1')).toBe('unsent [Image #1] ')
   })
 })
 

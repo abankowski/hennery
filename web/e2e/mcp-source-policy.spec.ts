@@ -45,16 +45,20 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
       expect(rows[0].mcp_source_policies.claude).toContain('managed_only')
       hostId = rows[0].host_id; hatId = rows[0].default_hat_id
     }).toPass({ timeout: 30_000 })
-    await page.goto('/hats')
-    const personal = page.getByRole('listitem', { name: 'Personal', exact: true })
-    await expect(personal).toContainText('Existing / adapter defaults')
-    await personal.getByRole('button', { name: 'Edit', exact: true }).click()
-    await personal.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('managed_only')
-    await expect(personal.getByRole('combobox', { name: 'Codex MCP sources', exact: true })).toHaveValue('legacy')
+    await page.goto(`/settings/hats/${hatId}`)
+    const agents = page.getByRole('region', { name: 'Agents in this hat', exact: true })
+    await expect(agents.getByText('Same as all hats', { exact: true }).first()).toBeVisible()
+    await expect(agents.getByText(/^Set here/)).toHaveCount(0)
+    await page.goto(`/settings/hats/${hatId}/edit`)
+    const sources = page.getByRole('form', { name: 'MCP sources', exact: true })
+    await sources.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('managed_only')
+    await expect(sources.getByRole('combobox', { name: 'Codex MCP sources', exact: true })).toHaveValue('legacy')
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
     await page.screenshot({ path: testInfo.outputPath('per-acp-hat-form.png'), fullPage: true })
-    await personal.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(personal).toContainText('Only MCP configured in Hennery')
+    await sources.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(sources.getByRole('status')).toHaveText('Saved.')
+    await page.goto(`/settings/hats/${hatId}`)
+    await expect(agents.getByText('Set here: Only MCP configured in Hennery', { exact: true })).toBeVisible()
     const created = await page.request.post('/api/sessions', { headers, data: { host_id: hostId, agent: 'claude', cwd: project } })
     expect(created.status()).toBe(202)
     const { session_id: id } = await created.json()
@@ -69,11 +73,12 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     await page.goto(`/sessions/${id}`)
     await expect(await report(page, width)).toContainText('Last confirmed attach: Only MCP configured in Hennery')
 
-    await page.goto('/hats')
-    await personal.getByRole('button', { name: 'Edit', exact: true }).click()
-    await personal.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('managed_plus_native')
-    await personal.getByRole('button', { name: 'Save', exact: true }).click()
-    await expect(personal).toContainText('Hennery and runtime-native MCP')
+    await page.goto(`/settings/hats/${hatId}/edit`)
+    await sources.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('managed_plus_native')
+    await sources.getByRole('button', { name: 'Save', exact: true }).click()
+    await expect(sources.getByRole('status')).toHaveText('Saved.')
+    await page.goto(`/settings/hats/${hatId}`)
+    await expect(agents.getByText('Set here: Hennery and runtime-native MCP', { exact: true })).toBeVisible()
     await page.goto(`/sessions/${id}`)
     const pending = await report(page, width)
     await expect(pending).toContainText('Hat setting: Hennery and runtime-native MCP')
@@ -97,16 +102,21 @@ for (const width of [1280, 390]) test(`MCP source setting and confirmed attach s
     expect(resumed.params.mcpServers.map((server: { name: string }) => server.name).sort()).toEqual(managed)
 
     // Same host, another hat, different source permission while the first runs.
-    await page.goto('/hats')
-    await page.getByRole('button', { name: '+ New hat', exact: true }).click()
-    await page.getByRole('textbox', { name: 'Name', exact: true }).fill('Restricted')
-    await expect(page.getByRole('combobox', { name: 'Claude MCP sources', exact: true })).toHaveValue('managed_only')
-    await expect(page.getByRole('combobox', { name: 'Codex MCP sources', exact: true })).toHaveValue('legacy')
-    // Build an equal-revision destination through public API transitions below.
-    if (width === 390) await page.getByRole('combobox', { name: 'Claude MCP sources', exact: true }).selectOption('legacy')
-    const creation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/hats')
-    await page.getByRole('button', { name: 'Create', exact: true }).click()
-    expect((await creation).status()).toBe(201)
+    // A new hat starts Claude on "Only MCP configured in Hennery"; the
+    // dialog itself offers no source choice (the hat's page does).
+    await page.goto(`/settings/hats/${hatId}`)
+    if (width === 390) {
+      // An equal-revision destination: made on "legacy" by the API (the
+      // dialog offers no choice), then moved once, as the first hat was twice.
+      expect((await page.request.post('/api/hats', { headers, data: { name: 'Restricted', colour: '#295eca', mcp_source_overrides: { claude: 'legacy' } } })).status()).toBe(201)
+    } else {
+      await page.getByRole('button', { name: 'New hat', exact: true }).first().click()
+      const dialog = page.getByRole('dialog', { name: 'New hat', exact: true })
+      await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Restricted')
+      const creation = page.waitForResponse(response => response.request().method() === 'POST' && new URL(response.url()).pathname === '/api/hats')
+      await dialog.getByRole('button', { name: 'Create hat', exact: true }).click()
+      expect((await creation).status()).toBe(201)
+    }
     const hats = await (await page.request.get('/api/hats')).json()
     let restricted = hats.find((hat: { name: string }) => hat.name === 'Restricted')
     expect(restricted.mcp_source_policy).toBe('legacy')

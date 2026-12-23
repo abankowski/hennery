@@ -1,5 +1,6 @@
 // What the Hosts and Hats screens decide from the server's answers. Each
 // function is a classifier with one outcome per case the screen shows.
+import { visible } from './text'
 import type { HatItem, HostItem, PurgePreview } from '../generated/protocol'
 
 export type HostState = 'online' | 'offline' | 'revoked'
@@ -43,6 +44,23 @@ export function safeColour(colour: string): string | undefined {
 }
 
 /** `n thing`, or `n things`. */
+/** "linux-x64" → "Linux": the platform as a person says it. */
+export function platformLabel(platform: string): string {
+  const p = platform.toLowerCase()
+  if (p.startsWith('linux')) return 'Linux'
+  if (p.startsWith('darwin') || p.startsWith('mac')) return 'macOS'
+  if (p.startsWith('win')) return 'Windows'
+  return platform
+}
+
+/** "3 Oct" this year, "3 Oct 2025" another, "17:20" today. */
+export function whenLabel(at: string, now = new Date()): string {
+  const d = new Date(at)
+  if (Number.isNaN(d.getTime())) return visible(at)
+  if (d.toDateString() === now.toDateString()) return d.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' })
+  return d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(d.getFullYear() === now.getFullYear() ? {} : { year: 'numeric' }) })
+}
+
 export function count(n: number, one: string, many = `${one}s`): string {
   return `${n} ${n === 1 ? one : many}`
 }

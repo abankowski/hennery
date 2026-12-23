@@ -66,6 +66,18 @@ fn kinds(frames: &[HostFrame]) -> Vec<String> {
                 SessionBody::AnswerResult { delivered, .. } => format!("answer_result:{delivered}"),
                 SessionBody::GitState { .. } => "git_state".to_string(),
                 SessionBody::ProjectRoot { .. } => "project_root".to_string(),
+                SessionBody::QuotaStatus { report } => format!(
+                    "quota_status:{}:{}",
+                    report.account.as_ref().map(|a| a.label.as_str()).unwrap_or("-"),
+                    report
+                        .pools
+                        .iter()
+                        .flat_map(|p| p.meters.iter())
+                        .filter_map(|m| m.used_percent)
+                        .map(|p| p.to_string())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                ),
             },
             other => format!("{other:?}"),
         })
@@ -349,6 +361,103 @@ async fn prompt_usage_survives_the_adapter_transport_and_outbox() {
     assert_eq!(usage.tokens.cache_read_tokens, Some(80));
     assert_eq!(usage.tokens.cache_write_tokens, Some(5));
     assert!(usage.models.is_empty());
+}
+
+/// Redesign 2026-12 §11.8: with an adapter that advertises `quota` and
+/// `auth.status`, the start is followed by one `quota_status` naming the
+/// account and the limits; a turn whose adapter pushes a changed limit is
+/// followed by another; the read after the turn, which says the same as
+/// the push, adds none; and an adapter without either sends none.
+#[tokio::test]
+async fn quota_status_follows_the_start_and_a_changed_limit() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let pools = |percent: f64| {
+        json!({"pools":[{"poolId":"plan","label":"Plan usage","meters":[
+            {"meterId":"five_hour","label":"5-hour limit","usedPercent":percent,"window":"PT5H","resetsAt":"2026-12-22T17:55:00Z"}
+        ]}]})
+    };
+    let script = FakeScript {
+        quota_status: Some(pools(62.0)),
+        quota_update: Some(pools(71.5)),
+        auth_status: Some(json!({"state":"authenticated","accounts":[
+            {"label":"Claude Max","email":"me@example.com","active":true,"_meta":{"claudeCode":{"kind":"claude_ai","plan":"max"}}}
+        ]})),
+        ..Default::default()
+    };
+    let (uplink, _replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let actor = session::start(
+        uplink.clone(),
+        "r".into(),
+        "s".into(),
+        fake_with(&script),
+        std::env::temp_dir(),
+    );
+    let frames = wait_until(&uplink, |f| kinds(f).iter().any(|k| k.starts_with("quota_status"))).await;
+    let listed = kinds(&frames);
+    assert_eq!(listed[0], "session_started");
+    assert!(listed.contains(&"quota_status:Claude Max:62".to_string()), "{listed:?}");
+    let report = frames
+        .iter()
+        .find_map(|f| match f {
+            HostFrame::Session {
+                body: SessionBody::QuotaStatus { report },
+                ..
+            } => Some(report.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let account = report.account.unwrap();
+    assert_eq!(account.email.as_deref(), Some("me@example.com"));
+    assert_eq!(account.plan.as_deref(), Some("max"));
+    assert_eq!(
+        report.pools[0].meters[0].resets_at.as_deref(),
+        Some("2026-12-22T17:55:00Z")
+    );
+    assert!(report.observed_at.ends_with('Z'));
+
+    actor.send(SessionCmd::Prompt {
+        plugin_context: None,
+        request_id: "p".into(),
+        turn_id: "t".into(),
+        content: vec![json!({"type":"text","text":"test"})],
+    });
+    let frames = wait_until(&uplink, |f| {
+        kinds(f).contains(&"turn_ended".to_string()) && kinds(f).contains(&"quota_status:Claude Max:71.5".to_string())
+    })
+    .await;
+    // The fake answers the read after the turn with 62 again, which differs
+    // from the pushed 71.5, so it is sent; a read that says what the last
+    // report said would not be (`quota::Snapshot`).
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let listed = kinds(&uplink.pending().unwrap());
+    let reports: Vec<&String> = listed.iter().filter(|k| k.starts_with("quota_status")).collect();
+    assert_eq!(
+        reports,
+        [
+            "quota_status:Claude Max:62",
+            "quota_status:Claude Max:71.5",
+            "quota_status:Claude Max:62"
+        ],
+        "{listed:?}"
+    );
+    drop(frames);
+
+    let (uplink, _replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let _actor = session::start(
+        uplink.clone(),
+        "r".into(),
+        "s2".into(),
+        fake_with(&FakeScript::default()),
+        std::env::temp_dir(),
+    );
+    wait_until(&uplink, |f| kinds(f).contains(&"session_started".to_string())).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !kinds(&uplink.pending().unwrap())
+            .iter()
+            .any(|k| k.starts_with("quota_status")),
+        "an adapter without the methods reports nothing"
+    );
 }
 
 /// The fake adapter, but with SIGTERM ignored (`trap '' TERM` survives the

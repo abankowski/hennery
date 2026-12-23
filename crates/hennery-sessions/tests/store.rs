@@ -2433,6 +2433,103 @@ fn git(branch: Option<&str>, dirty: bool, base: Option<&str>) -> SessionBody {
     }
 }
 
+fn quota_status(label: &str, percent: f64) -> SessionBody {
+    SessionBody::QuotaStatus {
+        report: hennery_proto::usage::QuotaReport {
+            account: Some(hennery_proto::usage::AgentAccount {
+                label: label.into(),
+                email: Some("Me@Example.com".into()),
+                ..Default::default()
+            }),
+            pools: vec![hennery_proto::usage::QuotaPool {
+                pool_id: "plan".into(),
+                label: Some("Plan usage".into()),
+                state: None,
+                meters: vec![hennery_proto::usage::QuotaMeter {
+                    meter_id: "five_hour".into(),
+                    used_percent: Some(percent),
+                    ..Default::default()
+                }],
+            }],
+            observed_at: "2026-12-22T10:00:00Z".into(),
+        },
+    }
+}
+
+/// Redesign 2026-12 §11.8: a `quota_status` is stored as the session's
+/// latest report, whole, and replaced by the next; it is not listed and
+/// does not move the session up the list; a malformed one is kept as the
+/// idempotency key only; a closed session's changes nothing.
+#[test]
+fn a_quota_status_keeps_the_sessions_latest_report_and_is_not_listed() {
+    let store = Store::open_in_memory().unwrap();
+    started(&store);
+    let recency = store.find_session("s1").unwrap().unwrap().last_event_id;
+    assert!(
+        store
+            .ingest("s1", 2, &quota_status("Claude Max", 62.0))
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(store.find_session("s1").unwrap().unwrap().last_event_id, recency);
+    assert_eq!(listed(&store, "s1"), ["session_started"]);
+    let rows = store.quota_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(
+        (
+            rows[0].session_id.as_str(),
+            rows[0].hat_id.as_str(),
+            rows[0].host_id.as_str(),
+            rows[0].agent.as_str()
+        ),
+        ("s1", "hat-1", "h1", "fake")
+    );
+    assert_eq!(rows[0].account_key.as_deref(), Some("fake:me@example.com"));
+    assert_eq!(rows[0].report.pools[0].meters[0].used_percent, Some(62.0));
+    assert!(!rows[0].reported_at.is_empty());
+
+    store.ingest("s1", 3, &quota_status("Claude Max", 71.5)).unwrap();
+    let rows = store.quota_rows().unwrap();
+    assert_eq!(rows.len(), 1, "replaced, not added");
+    assert_eq!(rows[0].report.pools[0].meters[0].used_percent, Some(71.5));
+
+    // A duplicate seq with the same body is discarded; a malformed report
+    // is stored as the key only.
+    assert!(
+        store
+            .ingest("s1", 3, &quota_status("Claude Max", 71.5))
+            .unwrap()
+            .is_empty()
+    );
+    let mut malformed = quota_status("Claude Max", 1.0);
+    if let SessionBody::QuotaStatus { report } = &mut malformed {
+        report.pools.push(report.pools[0].clone());
+    }
+    assert!(store.ingest("s1", 4, &malformed).unwrap().is_empty());
+    assert_eq!(
+        store.quota_rows().unwrap()[0].report.pools[0].meters[0].used_percent,
+        Some(71.5)
+    );
+
+    // No account: the row says so.
+    let none = SessionBody::QuotaStatus {
+        report: hennery_proto::usage::QuotaReport {
+            observed_at: "2026-12-22T10:01:00Z".into(),
+            ..Default::default()
+        },
+    };
+    store.ingest("s1", 5, &none).unwrap();
+    assert_eq!(store.quota_rows().unwrap()[0].account_key, None);
+
+    store.close_now("s1").unwrap();
+    store.ingest("s1", 6, &quota_status("Claude Max", 99.0)).unwrap();
+    assert_eq!(
+        store.quota_rows().unwrap()[0].account_key,
+        None,
+        "a closed session's report changes nothing"
+    );
+}
+
 /// Decision 11: a `git_state` fills the git columns, the branch on one
 /// line and capped like the title; `base_commit` is recorded once; one
 /// that changes nothing is stored but not listed (the review's O1), and
@@ -3128,6 +3225,11 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
     }
     // Give the surviving control session an authoritative Events fact too.
     store.ingest("s2", 7, &ended("t9")).unwrap();
+    // Both report an account (redesign 2026-12 §11.8): the deleted one's
+    // report goes, the other's stays.
+    for (session, seq) in [("s1", 10), ("s2", 8)] {
+        store.ingest(session, seq, &quota_status("Claude Max", 50.0)).unwrap();
+    }
     for id in ["s1", "s2"] {
         let checked = hennery_sessions::content::check(vec![json!({"type":"text","text":"receipt fixture"})]).unwrap();
         let key = hennery_sessions::prompt_receipts::PromptRequestKey::new("delete-receipt", &checked).unwrap();
@@ -3330,12 +3432,12 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
     ] {
         assert!(walked.contains(&table), "{table} not walked: {walked:?}");
     }
-    // `host_forgets` is written by the delete itself (plan 9d decision 2):
-    // empty before it.
+    // `host_forgets` and `deleted_workspaces` are written by the delete
+    // itself (plan 9d decision 2; redesign 2026-12 §11.5): empty before it.
     assert!(
         before
             .iter()
-            .all(|(t, n)| *n > 0 || t == "host_forgets" || t == "file_cache_cleanup"),
+            .all(|(t, n)| *n > 0 || t == "host_forgets" || t == "file_cache_cleanup" || t == "deleted_workspaces"),
         "nothing to delete somewhere: {before:?}"
     );
     let s2_before = {
@@ -3383,6 +3485,9 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
             // s2 still uses the agent session s1 had (`a0`): nothing is
             // left to remove on the host for it (plan 9d B8).
             "host_forgets" => 0,
+            // The tombstone remembers the shared worktree it worked in
+            // (redesign 2026-12 §11.5): "What is left" names its branch.
+            "deleted_workspaces" => 1,
             _ => 0,
         };
         assert_eq!(*n, left, "{table}: {after:?}");

@@ -42,6 +42,8 @@ export interface SessionScopeValue {
   list: SessionList
   /** The hats, or `null` until (or unless) they load. */
   hats: HatItem[] | null
+  /** Reads the hats and hosts again: a Settings page changed them. */
+  reloadHats: () => void
   /** The selected hat's id, `''` for every hat. */
   hat: string
   chooseHat: (hat: string) => void
@@ -60,6 +62,9 @@ export interface SessionScopeValue {
   setSort: (sort: SessionSort) => void
   hideClosed: boolean
   setHideClosed: (on: boolean) => void
+  /** Only rows with unseen activity (the Filters popover's switch). */
+  onlyUnread: boolean
+  setOnlyUnread: (on: boolean) => void
   /** One lifecycle, or `''` for any. */
   lifecycle: string
   setLifecycle: (lifecycle: string) => void
@@ -121,6 +126,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
     try { localStorage.setItem('hennery.sort', next) } catch { /* In-memory choice still works. */ }
   }, [])
   const [hideClosed, setHideClosed] = usePersistentToggle(HIDE_CLOSED_KEY, true)
+  const [onlyUnread, setOnlyUnread] = useState(false)
   const [lifecycle, setLifecycle] = useState('')
   const [query, setQuery] = useState('')
   const q = useDebounced(query, SEARCH_DEBOUNCE_MS)
@@ -161,6 +167,7 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
   // host), even for the other one (the rail shows the hats on both). No
   // event refetches them, and nothing here refetches the list (F-4).
   const [reads, setReads] = useState(0)
+  const reloadHats = useCallback(() => setReads((n) => n + 1), [])
   const routeBefore = useRef(route.name)
   useEffect(() => {
     const before = routeBefore.current
@@ -229,22 +236,25 @@ export default function SessionScope({ route, children, onReconnect }: { route: 
   const value = useMemo<SessionScopeValue>(
     () => ({
       recentSessions,
-      list: { ...list, counts: { waiting: visibleWaiting } },
+      list: { ...list, counts: { ...list.counts, waiting: visibleWaiting } },
       attentionRows, isAttentionDismissed, reportAttentionKey,
       hats,
+      reloadHats,
       hat,
       chooseHat,
       hostNames,
       hosts, host, setHost, status, setStatus, group, setGroup, subgroup, setSubgroup, sort, setSort,
       hideClosed,
       setHideClosed,
+      onlyUnread,
+      setOnlyUnread,
       lifecycle,
       setLifecycle,
       query,
       setQuery,
       selectedId,
     }),
-    [list, recentSessions, visibleWaiting, attentionRows, isAttentionDismissed, reportAttentionKey, hats, hat, chooseHat, hostNames, hosts, host, status, group, setGroup, subgroup, setSubgroup, sort, setSort, hideClosed, setHideClosed, lifecycle, query, selectedId],
+    [list, recentSessions, visibleWaiting, attentionRows, isAttentionDismissed, reportAttentionKey, hats, reloadHats, hat, chooseHat, hostNames, hosts, host, status, group, setGroup, subgroup, setSubgroup, sort, setSort, hideClosed, setHideClosed, onlyUnread, lifecycle, query, selectedId],
   )
   const targets = recentSessionTargets(recentSessions)
   return <ScopeContext.Provider value={value}>

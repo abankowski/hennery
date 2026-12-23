@@ -6,10 +6,10 @@ import { heldFor, hold } from './lib/attachments'
 import { sendingFor, track } from './lib/sending'
 import { FULL, GATEWAY, json, stubServer } from './test-server'
 import { useActionSnapshot } from './app-actions'
-vi.mock('./screens/Defaults', () => ({ default: () => <h1>Defaults entry point</h1> }))
+vi.mock('./screens/settings/Agent', () => ({ default: ({ agent }: { agent: string }) => <h1>{agent} entry point</h1> }))
 vi.mock('./components/CommandHost', () => ({ default: () => {
   const actions = useActionSnapshot()
-  return <output aria-label="Defaults action availability">{String(actions?.get('open-defaults')?.enabled ?? false)}</output>
+  return <output aria-label="Claude action availability">{String(actions?.get('open-claude')?.enabled ?? false)}</output>
 } }))
 
 function at(path: string) {
@@ -31,8 +31,16 @@ describe('the shell', () => {
       .getAllByRole('link')
       .filter(a => a.classList.contains('nav-item'))
       .map((a) => a.textContent?.trim())
-    expect(names).toEqual(['Needs you', 'All sessions', 'New session', 'Defaults', 'Hosts', 'MCP', 'Hats', 'Settings'])
-    expect(within(rail).getByRole('link', { name: 'Hosts' })).toHaveAttribute('aria-current', 'page')
+    expect(names).toEqual(['Needs you', 'Sessions', 'New session', 'Settings'])
+    expect(within(rail).getByRole('link', { name: 'Settings' })).toHaveAttribute('aria-current', 'page')
+    expect(within(rail).getByRole('link', { name: 'Back to sessions' })).toHaveAttribute('href', '/sessions')
+    // The old address lands on the page under Settings, whose menu marks it.
+    await waitFor(() => expect(location.pathname).toBe('/settings/hosts'))
+    const menu = screen.getByRole('navigation', { name: 'Settings' })
+    // No hat answered: the Hats group holds only New hat, a button.
+    expect(within(menu).getAllByRole('link').map((a) => a.textContent?.trim())).toEqual(['Account', 'This browser', 'Claude', 'Codex', 'Usage', 'Hosts', 'MCP servers', 'Connected apps', 'Session limits', 'Worktrees', 'Collector'])
+    expect(within(menu).getByRole('button', { name: 'New hat' })).toBeInTheDocument()
+    expect(within(menu).getByRole('link', { name: 'Hosts' })).toHaveAttribute('aria-current', 'page')
     const tabs = screen.getByRole('navigation', { name: 'Primary navigation' })
     expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['Needs you', 'Sessions', 'New', 'Hosts', 'More'])
   })
@@ -42,9 +50,10 @@ describe('the shell', () => {
     const server = stubServer({ 'GET /api/capabilities': json(200, GATEWAY) })
     render(<App fetchImpl={server.fetch} />)
     const rail = await screen.findByRole('complementary', { name: 'Views' })
-    expect(within(rail).getAllByRole('link').map((a) => a.textContent?.trim())).toEqual(['MCP', 'Settings'])
+    expect(within(rail).getAllByRole('link').filter(a => a.classList.contains('nav-item')).map((a) => a.textContent?.trim())).toEqual(['MCP servers', 'Settings'])
+    expect(within(rail).queryByRole('link', { name: 'Back to sessions' })).toBeNull()
     const tabs = screen.getByRole('navigation', { name: 'Primary navigation' })
-    expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['MCP', 'More'])
+    expect(within(tabs).getAllByRole('link').map((a) => a.textContent)).toEqual(['MCP servers', 'More'])
     expect(screen.getByText('This view is not part of this deployment.')).toBeInTheDocument()
   })
 
@@ -52,7 +61,7 @@ describe('the shell', () => {
     at('/settings')
     const server = stubServer({ 'GET /api/capabilities': json(200, { mode: 'full', features: ['from_the_future'] }) })
     render(<App fetchImpl={server.fetch} />)
-    expect(await screen.findByRole('heading', { name: 'Settings' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Account' })).toBeInTheDocument()
   })
 
   it('moves between views without reloading, and follows the back button', async () => {
@@ -60,9 +69,15 @@ describe('the shell', () => {
     const server = stubServer({ 'GET /api/capabilities': json(200, FULL) })
     render(<App fetchImpl={server.fetch} />)
     const rail = await screen.findByRole('complementary', { name: 'Views' })
-    await userEvent.click(within(rail).getByRole('link', { name: 'Hats' }))
-    expect(location.pathname).toBe('/hats')
-    expect(await screen.findByRole('heading', { name: 'Hats' })).toBeInTheDocument()
+    await userEvent.click(within(rail).getByRole('link', { name: 'Settings' }))
+    expect(location.pathname).toBe('/settings')
+    await userEvent.click(within(await screen.findByRole('navigation', { name: 'Settings' })).getByRole('link', { name: 'Session limits' }))
+    expect(location.pathname).toBe('/settings/limits')
+    expect(await screen.findByRole('heading', { name: 'Session limits' })).toBeInTheDocument()
+    act(() => {
+      history.back()
+    })
+    await waitFor(() => expect(location.pathname).toBe('/settings'))
     act(() => {
       history.back()
     })
@@ -75,12 +90,12 @@ describe('the shell', () => {
     at('/sessions/%3Cb%3Ex%3C%2Fb%3E')
     const server = stubServer({ 'GET /api/capabilities': json(200, FULL) })
     render(<App fetchImpl={server.fetch} />)
-    // The view shows the id while it loads, and with the deleted notice
-    // (this stub has no session): text either way.
+    // The view shows the id while it loads, and on the page of an address
+    // no session has (this stub has none): text either way.
     await waitFor(() => expect(screen.getByText('<b>x</b>')).toBeInTheDocument())
     expect(document.querySelector('b')).toBeNull()
     // The session view, not a placeholder: this stub knows no session.
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No session at this address' })).toBeInTheDocument()
   })
 
   it('goes from / to /sessions', async () => {
@@ -94,7 +109,9 @@ describe('the shell', () => {
     at('/no/such/page')
     const server = stubServer({ 'GET /api/capabilities': json(200, FULL) })
     render(<App fetchImpl={server.fetch} />)
-    expect(await screen.findByRole('heading', { name: 'Not found' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'No page here' })).toBeInTheDocument()
+    expect(screen.getByText('/no/such/page')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'All sessions' })).toHaveAttribute('href', '/sessions')
   })
 
   it('sends a signed-out browser to sign in, to come back afterwards', async () => {
@@ -104,12 +121,12 @@ describe('the shell', () => {
       'POST /api/auth/passkeys/login/start': json(409, { code: 'no_passkeys', message: 'm' }),
     })
     render(<App fetchImpl={server.fetch} />)
-    expect(await screen.findByRole('heading', { name: 'Sign in' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Sign in to Hennery' })).toBeInTheDocument()
     expect(location.pathname + location.search).toBe('/login?next=%2Fhosts%3Fx%3D1')
   })
 
   it('signs out, forgetting the images held for every draft', async () => {
-    at('/settings')
+    at('/more')
     hold('s1', { attachments: [{ n: 1, file: new File(['x'], 'a.png', { type: 'image/png' }) }], nextN: 2 })
     const server = stubServer({
       'GET /api/capabilities': json(200, FULL),
@@ -124,7 +141,7 @@ describe('the shell', () => {
   })
 
   it('signs out, letting go of a send still in flight', async () => {
-    at('/settings')
+    at('/more')
     track('s1', () => new Promise<never>(() => {}), String)
     const server = stubServer({
       'GET /api/capabilities': json(200, FULL),
@@ -139,7 +156,7 @@ describe('the shell', () => {
   })
 
   it('signs out, forgetting every draft’s text and keeping the rest of sessionStorage', async () => {
-    at('/settings')
+    at('/more')
     sessionStorage.setItem('hennery.draft.s1', 'the token is in here')
     sessionStorage.setItem('hennery.draft.s2', 'and another')
     sessionStorage.setItem('hennery.hideClosed', '1')
@@ -169,7 +186,8 @@ it('More contains every configured destination and sign out', async () => {
   const server = stubServer({ 'GET /api/capabilities': json(200, { ...FULL, features: ['session_defaults'] }) })
   render(<App fetchImpl={server.fetch} />)
   const nav = await screen.findByRole('navigation', { name: 'More navigation' })
-  expect(within(nav).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(['/mcp', '/hats', '/defaults', '/settings'])
+  expect(within(nav).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(['/settings', '/settings/browser', '/settings/agents/claude', '/settings/agents/codex', '/settings/usage', '/settings/hosts', '/settings/mcp', '/settings/apps', '/settings/limits', '/settings/worktrees', '/settings/collector'])
+  expect(within(nav).getByRole('button', { name: 'New hat' })).toBeInTheDocument()
   expect(screen.getByRole('button', { name: 'Sign out' })).toBeInTheDocument()
 })
 it('More lists Skills when the collector serves them', async () => {
@@ -177,7 +195,7 @@ it('More lists Skills when the collector serves them', async () => {
   const server = stubServer({ 'GET /api/capabilities': json(200, { ...FULL, features: ['session_defaults', 'skills'] }) })
   render(<App fetchImpl={server.fetch} />)
   const nav = await screen.findByRole('navigation', { name: 'More navigation' })
-  expect(within(nav).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(['/mcp', '/skills', '/hats', '/defaults', '/settings'])
+  expect(within(nav).getAllByRole('link').map(link => link.getAttribute('href'))).toEqual(['/settings', '/settings/browser', '/settings/agents/claude', '/settings/agents/codex', '/settings/usage', '/settings/hosts', '/settings/mcp', '/settings/skills', '/settings/apps', '/settings/limits', '/settings/worktrees', '/settings/collector'])
 })
 
 it('disables the command entry until this deployment has an enabled provider', async () => {
@@ -187,13 +205,14 @@ it('disables the command entry until this deployment has an enabled provider', a
   expect(within(rail).getByRole('button', { name: 'Jump to' })).toBeDisabled()
 })
 
-it.each([false, true])('mounts the Defaults entry point only with its backend capability: %s', async enabled => {
-  at('/defaults')
+it.each([false, true])('mounts an agent page only with its backend capability, and the old Defaults address lands on Claude: %s', async enabled => {
+  at('/defaults?agent=codex&hat=hat-a')
   render(<App fetchImpl={stubServer({ 'GET /api/capabilities': json(200, { ...FULL, features: enabled ? ['session_defaults'] : [] }), 'GET /api/hats': json(200, []), 'GET /api/hosts': json(200, []) }).fetch} />)
-  if (enabled) expect(await screen.findByRole('heading', { name: 'Defaults entry point' })).toBeInTheDocument()
+  if (enabled) expect(await screen.findByRole('heading', { name: 'codex entry point' })).toBeInTheDocument()
   else {
-    expect(await screen.findByRole('heading', { name: 'Defaults' })).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Defaults entry point' })).toBeNull()
+    expect(await screen.findByRole('heading', { name: 'Codex' })).toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'codex entry point' })).toBeNull()
   }
-  await waitFor(() => expect(screen.getByRole('status', { name: 'Defaults action availability' })).toHaveTextContent(String(enabled)))
+  expect(location.pathname + location.search).toBe('/settings/agents/codex?hat=hat-a')
+  await waitFor(() => expect(screen.getByRole('status', { name: 'Claude action availability' })).toHaveTextContent(String(enabled)))
 })

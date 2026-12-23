@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { AppActions } from '../app-actions'
-import { isEditing, recentSessions, registeredCommands, shortcutAction } from './commands'
+import { isEditing, matchSpans, recentSessions, registeredCommands, shortcutAction } from './commands'
 import type { SessionSummary } from '../generated/view'
 
 afterEach(() => { document.body.replaceChildren(); vi.restoreAllMocks() })
@@ -10,7 +10,7 @@ it('lists only enabled registered commands and keeps the contextual provider lab
   const actions = new AppActions()
   actions.register('new-session', { label: 'New session', enabled: true, run() {} }, -1)
   actions.register('new-session', { label: 'New session in this project', enabled: true, run() {} })
-  actions.register('open-defaults', { label: 'Defaults', enabled: false, run() {} })
+  actions.register('open-claude', { label: 'Claude', enabled: false, run() {} })
   expect(registeredCommands(actions)).toEqual([{ id: 'new-session', label: 'New session in this project' }])
 })
 it.each([false, true])('uses only the platform modifier (mac=%s)', mac => {
@@ -104,4 +104,11 @@ it.each(['input', 'textarea', 'select', 'div'])('keeps new session shortcuts nat
     vi.spyOn(e, 'composedPath').mockReturnValue([input, document.body, window])
     expect(shortcutAction(e, 'session', true)).toBeNull()
   }
+})
+
+it('marks the first place the query occurs, whatever its case, and nothing for an empty query', () => {
+  expect(matchSpans('Settlements domain placement', 'sett')).toEqual([{ text: 'Sett', hit: true }, { text: 'lements domain placement', hit: false }])
+  expect(matchSpans('Move settlement fixtures', ' SETT ')).toEqual([{ text: 'Move ', hit: false }, { text: 'sett', hit: true }, { text: 'lement fixtures', hit: false }])
+  expect(matchSpans('Parser plan', '')).toEqual([{ text: 'Parser plan', hit: false }])
+  expect(matchSpans('Parser plan', 'srv')).toEqual([{ text: 'Parser plan', hit: false }])
 })

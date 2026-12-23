@@ -21,7 +21,7 @@ export function UsageMeter({ context, away, onClick }: { context?: ContextUsage 
   const percent = percentage(context)
   const tip = context ? `Context ${tokenCount(context.used)} / ${tokenCount(context.size)} (${percent}%). Last reported ${age(context.observed_at)}${away ? ' · host unreachable' : ''}` : 'Context not reported yet. Open Usage.'
   return <button className={'usage-meter-button' + (away || stale(context) ? ' is-stale' : '')} type="button" aria-label={tip} title={tip} onClick={e => onClick(e.currentTarget)}>
-    <span className="usage-mini-track" aria-hidden="true"><span style={{ width: `${Math.min(100, percent ?? 0)}%` }} /></span>
+    <span className="usage-meter-word">Context</span>{' '}
     <span>{percent == null ? '—' : `${percent}%${stale(context) ? ` · ${age(context!.observed_at).replace(' ago', '')}` : ''}`}</span>
   </button>
 }

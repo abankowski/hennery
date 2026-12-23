@@ -3,7 +3,7 @@ import { SourceLink, SourceObservation } from './WorkSource'
 import { useState, type FormEvent } from 'react'
 import { useClient } from '../../app-client'
 import { externalUrl, ticketsApi, when, type Criterion, type Ticket } from '../../api/work'
-import { Button, Input, Select, Textarea } from '../../components/ui'
+import { Button, Icon, Input, Select, Textarea } from '../../components/ui'
 import { useResource } from '../../hooks/useResource'
 
 interface Delivery {
@@ -51,19 +51,24 @@ function ResultRecord({ entry }: { entry: Delivery }) {
     entry.href?.startsWith('/api/sessions/') && entry.kind === 'artifact'
       ? entry.href
       : entry.href && externalUrl(entry.href)
+  const good = ['available', 'observed', 'confirmed'].includes(entry.availability)
   return (
-    <>
-      <p>
-        <strong>{availability[entry.availability]}</strong> · Recorded {when(entry.at)}
-      </p>
-      <WorkMarkdown>{entry.result}</WorkMarkdown>
-      {href && (
-        <a href={href} rel="noreferrer">
-          {entry.kind === 'artifact' ? 'Download revision' : 'Open external result'}
-        </a>
-      )}
+    <div className={'ui-group wk-result' + (good ? ' wk-result-ok' : '')}>
+      <div className="ui-row">
+        <Icon name={good ? 'check-circle' : entry.availability === 'unverified' ? 'question-mark-circle' : 'exclamation-circle'} variant="16/solid" size={16} />
+        <div className="ui-row-text">
+          <span className="ui-row-title"><WorkMarkdown>{entry.result}</WorkMarkdown></span>
+          <span className="ui-row-desc">{availability[entry.availability]} · Recorded {when(entry.at)}{entry.kind === 'artifact' ? ' · Kept with the publishing session' : entry.kind === 'text' ? ' · Stored on this ticket' : ''}</span>
+        </div>
+        {href && (
+          <div className="ui-row-end">
+            <a className="btn btn-secondary btn-sm" href={href} rel="noreferrer">{entry.kind === 'artifact' ? 'Download revision' : 'Open'}</a>
+          </div>
+        )}
+      </div>
+      <div className="wk-result-more">
       {entry.links && entry.links.length > 1 && (
-        <ul className="work-plain">
+        <ul className="wk-plain">
           {entry.links.map((link, i) => {
             const href =
               link.kind === 'artifact' && link.href?.startsWith('/api/sessions/')
@@ -89,21 +94,19 @@ function ResultRecord({ entry }: { entry: Delivery }) {
           <summary>Provider observation · {when(o.at)}</summary>
           <p><SourceLink url={o.url} /></p>
           <SourceObservation url={o.url} text={o.detail} />
-          <p className="work-meta">The collector read this object. External browser access is unverified.</p>
-          <p className="work-meta">{o.revision}</p>
+          <p className="wk-muted">The collector read this object. External browser access is unverified.</p>
+          <p className="wk-muted">{o.revision}</p>
         </details>
       ))}
-      {entry.kind === 'artifact' && <p className="work-meta">Retained with the publishing session.</p>}
-      {entry.kind === 'text' && <p className="work-meta">Stored on this ticket.</p>}
       {entry.check && (
         <>
           <WorkMarkdown>{entry.check.note}</WorkMarkdown>
-          {entry.check.expires_at != null && <p className="work-meta">Expires {when(entry.check.expires_at)}</p>}
+          {entry.check.expires_at != null && <p className="wk-muted">Expires {when(entry.check.expires_at)}</p>}
         </>
       )}
       <details>
         <summary>Completion evidence</summary>
-        <ul className="work-plain">
+        <ul className="wk-plain">
           {entry.criteria.map((c, i) => (
             <li key={i}>
               <WorkMarkdown>{c.text}</WorkMarkdown>
@@ -112,7 +115,8 @@ function ResultRecord({ entry }: { entry: Delivery }) {
           ))}
         </ul>
       </details>
-    </>
+      </div>
+    </div>
   )
 }
 
@@ -165,8 +169,15 @@ export function ResultPanel({
   }
   const [latest, ...older] = page.data?.results ?? []
   return (
-    <section className="work-panel">
-      <h3>{before ? 'Earlier results' : ticket.status === 'done' ? 'Result' : 'Previous result'}</h3>
+    <section className="wk-sec" aria-label="Results">
+      <div className="wk-sec-h">
+        <h3>{before ? 'Earlier results' : ticket.status === 'done' ? 'Results' : 'Previous result'}{page.data && page.data.results.length > 0 && <> <span>{page.data.results.length}</span></>}</h3>
+        <div className="wk-actions">
+          {page.data?.next_before && !before && <button type="button" className="btn btn-link" onClick={() => setBefore(page.data!.next_before)}>Earlier results</button>}
+          {before && <button type="button" className="btn btn-link" onClick={() => setBefore(null)}>Latest result</button>}
+          <button type="button" className="btn btn-link" onClick={page.reload}>Check availability</button>
+        </div>
+      </div>
       {page.error && (
         <p role="alert" className="form-error">
           {page.error}
@@ -177,7 +188,7 @@ export function ResultPanel({
       ) : page.data ? (
         <>
           <WorkMarkdown>{ticket.result}</WorkMarkdown>
-          <p className="work-meta">Availability unverified.</p>
+          <p className="wk-muted">Availability unverified.</p>
         </>
       ) : (
         <p>Loading recorded result…</p>
@@ -185,7 +196,7 @@ export function ResultPanel({
       {older.length > 0 && (
         <details>
           <summary>Earlier records · {older.length}</summary>
-          <ul className="work-plain">
+          <ul className="wk-plain">
             {older.map((d) => (
               <li key={d.version}>
                 <ResultRecord entry={d} />
@@ -194,20 +205,7 @@ export function ResultPanel({
           </ul>
         </details>
       )}
-      <div className="work-actions">
-        <Button small onClick={page.reload}>
-          Check availability
-        </Button>
-        {page.data?.next_before && (
-          <Button small onClick={() => setBefore(page.data!.next_before)}>
-            Older records
-          </Button>
-        )}
-        {before && (
-          <Button small onClick={() => setBefore(null)}>
-            Latest result
-          </Button>
-        )}
+      <div className="wk-actions">
         {!before && ticket.status === 'done' && !draft && (
           <Button
             small
@@ -223,7 +221,7 @@ export function ResultPanel({
         )}
       </div>
       {draft && (
-        <form className="work-editor" onSubmit={save}>
+        <form className="wk-inline-form" onSubmit={save}>
           <Textarea
             label="Recovered result or current link"
             required
@@ -251,9 +249,9 @@ export function ResultPanel({
             </>
           )}
           {draft.version !== ticket.version && (
-            <p className="work-warning">The ticket changed. Cancel and review the current result.</p>
+            <p className="ui-callout ui-callout-warn">The ticket changed. Cancel and review the current result.</p>
           )}
-          <div className="work-actions">
+          <div className="wk-actions">
             <Button type="submit" disabled={busy || draft.version !== ticket.version}>
               Save result record
             </Button>

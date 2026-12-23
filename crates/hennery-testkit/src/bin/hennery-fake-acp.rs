@@ -75,6 +75,8 @@ async fn main() -> agent_client_protocol::Result<()> {
 
     let steering = script.steering_outcome.is_some();
     let prompt_queueing = script.prompt_queueing;
+    let quota = script.quota_status.is_some();
+    let auth_status = script.auth_status.is_some();
     let load_session = !script.no_load_session;
     let images = !script.no_images;
     let catalogue: Catalogue = Arc::new(Mutex::new(
@@ -137,6 +139,13 @@ async fn main() -> agent_client_protocol::Result<()> {
                             }))
                             .agent_capabilities(
                                 AgentCapabilities::new()
+                                    .quota(quota.then(agent_client_protocol::v1::schema::QuotaCapabilities::new))
+                                    .auth(
+                                        agent_client_protocol::v1::schema::AgentAuthCapabilities::new().status(
+                                            auth_status
+                                                .then(agent_client_protocol::v1::schema::AuthStatusCapabilities::new),
+                                        ),
+                                    )
                                     .meta(prompt_queueing.then(|| {
                                         [("promptQueueing".into(), serde_json::json!(true))]
                                             .into_iter()
@@ -578,6 +587,9 @@ async fn main() -> agent_client_protocol::Result<()> {
                                 serde_json::from_value(update)?,
                             ))?;
                         }
+                        if let Some(update) = script.quota_update.clone() {
+                            cx2.send_notification(UntypedMessage::new("quota/status_update", update)?)?;
+                        }
                         let mut response = PromptResponse::new(StopReason::EndTurn);
                         response.usage = script.prompt_usage.clone().and_then(|v| serde_json::from_value(v).ok());
                         responder.respond(response)
@@ -590,6 +602,18 @@ async fn main() -> agent_client_protocol::Result<()> {
             async move |req: UntypedMessage, responder, cx| {
                 if let Some(hooks) = &script.codex_hooks
                     && let Some(answer) = codex_hooks(hooks, req.method(), req.params())
+                {
+                    log_session(&script, req.method(), req.params());
+                    return responder.respond(answer);
+                }
+                if req.method() == "quota/status"
+                    && let Some(answer) = script.quota_status.clone()
+                {
+                    log_session(&script, req.method(), req.params());
+                    return responder.respond(answer);
+                }
+                if req.method() == "auth/status"
+                    && let Some(answer) = script.auth_status.clone()
                 {
                     log_session(&script, req.method(), req.params());
                     return responder.respond(answer);

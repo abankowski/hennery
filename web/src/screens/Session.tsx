@@ -39,10 +39,14 @@ import '../styles/session.css'
 //   (SessionFooter: Resume, the start's spinner, why it failed); the header
 //   carries its menu (SessionMenu: Park, Close, Delete). The composer stays
 //   whatever the lifecycle, so a draft put there is never lost.
-// - A deleted session (deleted from here, `session_removed`, or a 404) says
-//   so, nothing more is fetched, its draft and images are dropped, and it
-//   leaves the session list (`onRemoved`). Deleted from here, it also says
-//   what the delete left of the agent's transcript on the host.
+// - A session that is gone leaves the session list (`onRemoved`), nothing
+//   more is read of it, and its images are dropped; its draft is kept
+//   (redesign 2026-12 §5). Deleted from here with nothing left, the view
+//   goes back to the list with a toast; with something left (the agent's
+//   transcript on the host, a kept branch, an unsent draft) it shows "What
+//   is left" (GoneLeft). Found gone otherwise (`session_removed`, a 404),
+//   `GET /api/sessions/{id}` tells a tombstone (410, then its leftovers)
+//   from an address no session has (GoneLink).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { hatList, hostList, namesOf } from '../api/names'
 import { resume, prompt } from '../api/turns'
@@ -56,7 +60,7 @@ import { Composer, type ComposerHandle } from '../components/Composer'
 import { ANSWER_LABEL, answerAsMessage } from '../components/composerWords'
 import SessionFooter from '../components/SessionFooter'
 import WorkConfigProposals from '../components/WorkConfigProposals'
-import SessionHeader, { type HeaderInfo } from '../components/SessionHeader'
+import SessionHeader, { titleOf, type HeaderInfo } from '../components/SessionHeader'
 import UnseenObserver from '../components/UnseenObserver'
 import FamilyPanel from '../components/FamilyPanel'
 import SessionFiles, { ArtifactVersions } from '../components/SessionFiles'
@@ -65,17 +69,20 @@ import { useSessionScope } from '../components/SessionScope'
 import { useRegisterAction, useRegisterContext } from '../app-actions'
 import { saveTheme, useAccentStyle } from '../lib/theme'
 import { themeOf } from '../lib/hats'
-import { takeOver } from '../api/view'
+import { sessionDetail, sessionLeftovers, takeOver } from '../api/view'
+import { ApiFailure } from '../api/errors'
+import { GoneLeft, GoneLink, leftoversOf } from '../components/SessionGone'
+import { showToast } from '../lib/toasts'
+import { loadDraft } from '../lib/drafts'
 import { QuestionPresentationContext } from '../components/QuestionActions'
 import { Text } from '../lib/text'
 import { useMcpDelivery } from '../hooks/useMcpDelivery'
 import { sourcePolicyFor } from '../lib/mcpSourcePolicy'
 import { useSessionConfig } from '../hooks/useSessionConfig'
 import SessionMenu from '../components/SessionMenu'
-import { deleteNotes } from '../components/sessionWords'
 import Transcript from '../components/Transcript'
 import type { ItemEnv } from '../components/items/types'
-import type { Capabilities, DeleteResult, HatItem, SessionDetail } from '../generated/protocol'
+import type { Capabilities, DeleteResult, HatItem, SessionDetail, SessionLeftovers } from '../generated/protocol'
 import type { FamilyPage, SessionSummary } from '../generated/view'
 import type { Item } from '../generated/view'
 import { useAnnouncement } from '../hooks/useAnnouncement'
@@ -83,8 +90,7 @@ import { isAnswerable } from '../lib/delivery'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { agentLabel } from '../lib/agent'
 import { forgetAttachments } from '../lib/attachments'
-import { saveDraft } from '../lib/drafts'
-import { readStartNotice, startNoticeText } from '../lib/start'
+import { newSessionHref, readStartNotice, startNoticeText } from '../lib/start'
 import { Icon } from '../lib/ui'
 import { Link, navigate, useLocation } from '../router'
 import { useAnswering, useHostAway } from '../store/useAnswer'
@@ -258,8 +264,8 @@ export default function SessionView(props: Props) {
 function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL, timing, onRemoved }: Props) {
   const client = useClient()
   const scope = useSessionScope()
-  const wide = useMediaQuery('(min-width: 1024px)')
-  const [detailsOpen, setDetailsOpen] = useState(wide)
+  // Closed until asked for (redesign SPEC §4.3): the transcript has the width.
+  const [detailsOpen, setDetailsOpen] = useState(false)
   const [detailsTab, setDetailsTab] = useState<SessionDetailsTab>('Family')
   const detailsTrigger = useRef<HTMLButtonElement>(null)
   const detailsReturn = useRef<HTMLButtonElement>(null)
@@ -438,16 +444,18 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     return answer
   }, [client, id, mcp.refresh])
 
-  // A delete made here: what it left on the host, shown with the deleted
-  // state. The answer may come after the stream's `session_removed`.
-  const [deleted, setDeleted] = useState<{ id: string; result?: DeleteResult } | null>(null)
+  // How the session went: deleted from here (with the delete's answer),
+  // found deleted elsewhere (with what the server still knows), or an
+  // address no session has. The answer may come after the stream's
+  // `session_removed`.
+  const [gone, setGone] = useState<{ own: true; result?: DeleteResult } | { own: false; leftovers?: SessionLeftovers } | { own: false; unknown: true } | null>(null)
   const { markRemoved } = s
   const onDeleted = useCallback(
     (result: DeleteResult | undefined) => {
-      setDeleted({ id, result })
+      setGone({ own: true, result })
       markRemoved()
     },
-    [id, markRemoved],
+    [markRemoved],
   )
   const back = useRef<HTMLAnchorElement>(null)
   const capabilities = capabilitiesOf(hostItems, info?.host_id)
@@ -473,43 +481,62 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     [id, info?.agent, hats, answers, family?.questions, onSendAgain, onAnswerAsMessage, composerEmpty],
   )
 
-  // A deleted session's draft and images can never be sent: drop them, and
-  // the session leaves the list.
+  // A gone session's images can never be sent: drop them, and the session
+  // leaves the list. Its draft is kept: "What is left" shows it.
   useEffect(() => {
     if (!s.removed) return
-    saveDraft(id, '')
     forgetAttachments(id)
     onRemoved?.(id)
   }, [id, s.removed, onRemoved])
+  // Found gone, not deleted from here: a tombstone (410) has leftovers to
+  // list; anything else is an address no session has.
+  useEffect(() => {
+    if (!s.removed || gone !== null) return
+    let live = true
+    sessionDetail(client, id).then(
+      () => { if (live) setGone({ own: false, unknown: true }) },
+      (err: unknown) => {
+        if (!live) return
+        if (err instanceof ApiFailure && err.status === 410) {
+          sessionLeftovers(client, id).then(
+            leftovers => { if (live) setGone({ own: false, leftovers }) },
+            () => { if (live) setGone({ own: false }) },
+          )
+        } else setGone({ own: false, unknown: true })
+      },
+    )
+    return () => { live = false }
+  }, [client, id, s.removed, gone])
+  // The header's last word on the session, kept for the gone page.
+  const lastInfo = useRef<HeaderInfo | undefined>(undefined)
+  if (info) lastInfo.current = info
+  const known = info ?? lastInfo.current
+  const left = useMemo(() => !s.removed || gone === null || 'unknown' in gone ? [] : leftoversOf({
+    agent: known?.agent,
+    hostId: known?.host_id,
+    hostName: hostId => (hostId && hosts.get(hostId)) || hostId || 'its host',
+    hostConnected: hostId => connectedOf(hostItems, hostId),
+    result: gone.own ? gone.result : undefined,
+    leftovers: gone.own ? undefined : gone.leftovers,
+    draft: loadDraft(id),
+  }), [s.removed, gone, known?.agent, known?.host_id, hosts, hostItems, id])
+  // Deleted from here with nothing left: back to the list, with a toast.
+  const toasted = useRef(false)
+  useEffect(() => {
+    if (!s.removed || !gone?.own || left.length > 0 || toasted.current) return
+    toasted.current = true
+    showToast(`${titleOf(known, id)} was deleted.`)
+    navigate('/sessions')
+    requestAnimationFrame(() => document.querySelector<HTMLElement>('.phone-head h1[tabindex]')?.focus())
+  }, [s.removed, gone, left, known, id])
 
   if (s.removed) {
-    const notes = deleted?.id === id ? deleteNotes(deleted.result) : []
-    const hostNotes = deleted?.id === id ? (deleted.result?.host_transcript?.notes ?? []) : []
+    if (gone === null || (gone.own && left.length === 0)) return <div className="session" />
     return (
-      <div className="session">
-        <div className="welcome" role="status">
-          <h1>This session was deleted</h1>
-          <p>
-            <bdi>{id}</bdi>
-          </p>
-          {notes.map((note) => (
-            <p key={note} className="delete-note">
-              {note}
-            </p>
-          ))}
-          {hostNotes.length > 0 && (
-            <ul className="delete-note">
-              {hostNotes.map((note, i) => (
-                <li key={i}>
-                  <bdi>{String(note)}</bdi>
-                </li>
-              ))}
-            </ul>
-          )}
-          <Link to="/sessions" className="btn btn-ghost" ref={back}>
-            Back to sessions
-          </Link>
-        </div>
+      <div className="session hn-accent-scope" style={accent}>
+        {'unknown' in gone
+          ? <GoneLink id={id} focusRef={back} />
+          : <GoneLeft title={titleOf(known, id)} left={left} newHref={known ? newSessionHref(known.host_id, known.cwd) : undefined} focusRef={back} />}
       </div>
     )
   }
@@ -592,8 +619,9 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
         </p>
       )}
       {work && info?.hat_id && <WorkConfigProposals key={info.hat_id} sessionId={id} hatId={info.hat_id} hatName={actualHat?.name ?? info.hat_id} />}
-      {info?.lifecycle === 'parked' && sessionFooter}
+      {sessionFooter}
       <Composer
+        placeholder={info?.lifecycle === 'parked' ? 'Write to continue' : hostAway && info?.lifecycle === 'active' ? `Write now, it is sent when ${hosts.get(info.host_id) ?? 'the host'} is back` : openPending ? 'Or write what to do instead' : undefined}
         usageMeter={<UsageMeter context={usage.data?.context} away={hostAway || !!info?.presumed_parked || connectedOf(hostItems, info?.host_id) === false} onClick={openUsage} />}
         onSent={info?.review ? () => void acknowledgeResult() : undefined}
         handle={composer}
@@ -613,7 +641,6 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
           void s.loadQuestion(openPending)
         } : undefined}
       />
-      {info?.lifecycle !== 'parked' && sessionFooter}
       </div>
       <SessionDetails files={<SessionFiles key={id} sessionId={id} active={detailsOpen} />} usageFocus={usageFocus} usage={<>
         {compactError && <p className="error" role="alert">{compactError}</p>}

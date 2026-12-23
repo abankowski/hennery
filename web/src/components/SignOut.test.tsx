@@ -12,7 +12,7 @@ afterEach(() => {
 })
 
 function signedIn(logout: Response | (() => Response | Promise<Response>)) {
-  history.replaceState(null, '', '/mcp')
+  history.replaceState(null, '', '/more')
   const server = stubServer({
     'GET /api/capabilities': json(200, FULL),
     'POST /api/auth/logout': logout,
@@ -23,19 +23,6 @@ function signedIn(logout: Response | (() => Response | Promise<Response>)) {
 }
 
 describe('signing out', () => {
-  it('uses an accessible icon-only footer button when the rail is collapsed', async () => {
-    signedIn(new Response(null, { status: 204 }))
-    await userEvent.click(await screen.findByRole('button', { name: 'Collapse navigation' }))
-    const button = screen.getByRole('button', { name: 'Sign out' })
-    expect(button.textContent).toBe('')
-    expect(button).toHaveAttribute('title', 'Sign out')
-    expect(button.querySelector('svg')).not.toBeNull()
-    const appearance = screen.getByRole('button', { name: /^Appearance:/ })
-    expect(appearance.textContent).toBe('')
-    expect(appearance).toHaveAttribute('title', appearance.getAttribute('aria-label'))
-    await userEvent.click(button)
-    await waitFor(() => expect(location.pathname).toBe('/login'))
-  })
   it('goes to the login screen once the server has ended the session', async () => {
     signedIn(new Response(null, { status: 204 }))
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
@@ -48,7 +35,7 @@ describe('signing out', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Not signed out: this browser is still signed in. The public URL must be the address this page is open at.',
     )
-    expect(location.pathname).toBe('/mcp')
+    expect(location.pathname).toBe('/more')
     expect(screen.getByRole('button', { name: 'Sign out' })).toBeEnabled()
   })
 
@@ -77,6 +64,6 @@ describe('signing out', () => {
     })
     await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Not signed out: this browser is still signed in.')
-    expect(location.pathname).toBe('/mcp')
+    expect(location.pathname).toBe('/more')
   })
 })

@@ -16,7 +16,7 @@ export function notificationTarget(value: unknown): string {
     const parsed = new URL(value, 'https://hennery.invalid')
     if (parsed.origin !== 'https://hennery.invalid' || parsed.pathname + parsed.search !== value) return '/sessions'
   } catch { return '/sessions' }
-  if (value === '/mcp' || value === '/sessions') return value
+  if (value === '/mcp' || value === '/settings/mcp' || value === '/sessions') return value
   const ticket = /^\/work\?hat=([^?&]+)&ticket=([^?&]+)$/.exec(value)
   if (ticket) return idPart(ticket[1]) && idPart(ticket[2]) ? value : '/sessions'
   const match = /^\/sessions\/([^/?]+)(?:\?pending=([^&?]+))?$/.exec(value)

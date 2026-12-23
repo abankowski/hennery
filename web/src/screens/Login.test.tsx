@@ -36,8 +36,10 @@ describe('login', () => {
     const passkey = await screen.findByRole('button', { name: 'Sign in with passkey' })
     const buttons = screen.getAllByRole('button').map((b) => b.textContent)
     expect(buttons.indexOf('Sign in with passkey')).toBeLessThan(buttons.indexOf('Sign in'))
+    expect(screen.getByRole('heading', { name: 'Sign in to Hennery' })).toBeInTheDocument()
+    expect(screen.getByRole('group', { name: 'Theme' })).toBeInTheDocument()
     await userEvent.click(passkey)
-    await waitFor(() => expect(location.pathname).toBe('/hats'))
+    await waitFor(() => expect(location.pathname).toBe('/settings/hats'))
     expect(get).toHaveBeenCalledTimes(1)
     const finish = server.sent.find((s) => s.path === '/api/auth/passkeys/login/finish')
     expect(finish?.body).toEqual({ ceremony_id: 'c-1', credential: { id: 'cred' } })
@@ -116,8 +118,24 @@ describe('login', () => {
     render(<App fetchImpl={server.fetch} />)
     await userEvent.type(screen.getByLabelText('Password'), 'not the password')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-    expect(await screen.findByText('You can try again in 30 s.')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Too many wrong passwords\.\s*Try again in 30 seconds\.$/)
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
+    expect(screen.getByLabelText('Password')).toBeEnabled()
+  })
+
+  it('says the passkey still works while the password waits, and keeps its button enabled', async () => {
+    withPasskeys()
+    const server = stubServer({
+      'POST /api/auth/passkeys/login/start': json(200, CEREMONY),
+      'POST /api/auth/login': json(429, { code: 'rate_limited', message: 'm' }, { 'Retry-After': '48' }),
+    })
+    render(<App fetchImpl={server.fetch} />)
+    await screen.findByRole('button', { name: 'Sign in with passkey' })
+    await userEvent.type(screen.getByLabelText('Password'), 'not the password')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again in 48 seconds. A passkey still works.')
+    expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: 'Sign in with passkey' })).toBeEnabled()
   })
 
   it.each([
@@ -130,7 +148,7 @@ describe('login', () => {
     render(<App fetchImpl={server.fetch} />)
     await userEvent.type(screen.getByLabelText('Password'), 'not the password')
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
-    expect(await screen.findByText('You can try again in 60 s.')).toBeInTheDocument()
+    expect(await screen.findByRole('alert')).toHaveTextContent('Try again in 60 seconds.')
     expect(screen.getByRole('button', { name: 'Sign in' })).toBeDisabled()
   })
 

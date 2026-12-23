@@ -51,23 +51,25 @@ export default function Mounts({ connection, hosts, onChanged, compact = false, 
     <fieldset className={`mounts${compact ? ' mounts-compact' : ''}`} disabled={hosts === null} aria-busy={busy}>
       <legend>Hosts whose sessions get it</legend>
       {hosts !== null && live.length === 0 && <p className="hint">No host is paired yet.</p>}
+      <div className="mounts-ticks">
+        {live.map((host) => (
+          <label key={host.host_id} className="check">
+            <input
+              type="checkbox"
+              checked={connection.mounts.includes(host.host_id)}
+              onChange={(e) => toggle(host.host_id, e.target.checked)}
+            />
+            <Text>{host.name}</Text>
+          </label>
+        ))}
+      </div>
       {live.map((host) => (
-        <div key={host.host_id}>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={connection.mounts.includes(host.host_id)}
-            onChange={(e) => toggle(host.host_id, e.target.checked)}
-          />
-          <Text>{host.name}</Text>
-        </label>
-        <details className="mount-predictions" open={!compact || undefined}><summary>Delivery details for <Text>{host.name}</Text></summary>
+        <details key={host.host_id} className="mount-predictions" open={!compact || undefined}><summary>Delivery details for <Text>{host.name}</Text></summary>
         {Object.keys(host.mcp_delivery ?? {}).length === 0
           ? <p className="hint">MCP delivery is unknown for this host’s agents.</p>
           : Object.keys(host.mcp_delivery ?? {}).map((agent) => (
             <McpPrediction key={agent} host={host} agent={agent} hatId={connection.hat_id} hat={hat} policy={policy} />
           ))}</details>
-        </div>
       ))}
       {error && (
         <p className="form-error" role="alert">

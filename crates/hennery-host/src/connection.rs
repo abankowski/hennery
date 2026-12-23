@@ -432,6 +432,8 @@ async fn handshake(
                 Capability::PluginContext,
                 Capability::Skills,
                 Capability::HookSets,
+                Capability::UnstableQuota,
+                Capability::WorkspacePrepare,
             ]),
             mcp_isolation: announce.mcp_isolation,
             runtime_profiles: announce.runtime_profiles,

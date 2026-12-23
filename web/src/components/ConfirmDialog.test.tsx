@@ -1,8 +1,9 @@
-import { render, screen } from '@testing-library/react'
+import { act, render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ConfirmDialog from './ConfirmDialog'
+import { BUSY_LIMIT_MS, OVERDUE } from './ui/useOverdue'
 
 describe('the confirmation', () => {
   it('keeps Tab among its own controls, whatever kind they are', async () => {
@@ -116,4 +117,28 @@ it('keeps background controls inert for the confirmation lifetime', async () => 
   expect(background.inert).toBe(true)
   unmount()
   expect(background.inert).toBe(false)
+})
+
+describe('an action that never answers', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('lets the confirmation close after a while, saying the outcome is unknown, and ignores the late answer', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let release!: () => void
+    const onClose = vi.fn()
+    render(<ConfirmDialog title="Remove it?" confirm="Remove" action={() => new Promise<void>(resolve => { release = resolve })} onClose={onClose}><p>Gone for good.</p></ConfirmDialog>)
+    await userEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeDisabled()
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    await act(() => vi.advanceTimersByTimeAsync(BUSY_LIMIT_MS))
+    expect(screen.getByRole('status')).toHaveTextContent(OVERDUE)
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).toHaveBeenCalledTimes(1)
+    // Closed by its owner meanwhile; the answer comes late and closes nothing twice.
+    release()
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(onClose).toHaveBeenCalledTimes(1)
+  })
 })

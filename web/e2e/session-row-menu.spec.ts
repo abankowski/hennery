@@ -6,10 +6,10 @@ import { defaultHostDir, fakeAgent, testHost, type TestHost } from './host'
 
 async function setup(page: Page, collector: Collector, host: TestHost) {
   await page.goto(collector.setupLink)
-  await page.getByLabel(/^Password at least/).fill('correct horse battery staple')
+  await page.getByLabel('Password', { exact: true }).fill('correct horse battery staple')
   await page.getByLabel('Password again', { exact: true }).fill('correct horse battery staple')
   await page.getByRole('button', { name: 'Set up', exact: true }).click()
-  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip for now', exact: true }).click()
   const request = page.context().request, headers = { origin: collector.origin }
   const code = await (await request.post('/api/hosts/pairing-codes', { headers })).json()
   expect(await host.join(`hennery host join ${collector.origin} ${code.code}`, ['--name', 'Menu host', '--no-runtime'])).toBe(0)
@@ -46,7 +46,7 @@ for (const width of [390, 1280]) {
       await page.getByRole('button', { name: 'Session actions', exact: true }).click()
       const names = await page.locator('.session-menu-list button').evaluateAll(buttons => buttons.map(button => button.getAttribute('aria-label') || button.textContent))
       await page.goto('/sessions')
-      const row = page.locator(`tr[data-session-id="${sessionId}"]`)
+      const row = page.locator(`[data-session-id="${sessionId}"]`)
       const trigger = row.getByRole('button', { name: 'Session actions', exact: true })
       await trigger.focus(); await page.keyboard.press('Enter')
       const menu = page.locator('.session-row-menu')
@@ -55,7 +55,7 @@ for (const width of [390, 1280]) {
       await expect(menu.getByRole('button', { name: 'Rename', exact: true })).toBeFocused()
       expect(await menu.evaluate(element => element.parentElement === document.body)).toBe(true)
       await page.keyboard.press('Escape'); await expect(trigger).toBeFocused()
-      await row.locator('.sess-item').click({ button: 'right' }); await expect(menu).toBeVisible()
+      await row.click({ button: 'right', position: { x: 4, y: 4 } }); await expect(menu).toBeVisible()
       await menu.getByRole('button', { name: 'Rename', exact: true }).click()
       const rename = page.getByRole('dialog', { name: 'Rename session', exact: true })
       await expect(rename.getByRole('textbox', { name: 'Session name', exact: true })).toBeFocused()
@@ -142,9 +142,10 @@ for (const width of [390, 1280]) {
       await expect(dialog).toBeVisible()
       releaseDelete()
       await expect(dialog).toHaveCount(0)
-      await expect(page.getByRole('status').filter({ hasText: 'This session was deleted.' })).toBeVisible()
+      await expect(page.getByRole('status').filter({ hasText: /was deleted\./ })).toBeVisible()
       await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeFocused()
-      expect((await request.get(path)).status()).toBe(404)
+      // A deleted session is told from an unknown one.
+      expect((await request.get(path)).status()).toBe(410)
       expect(errors).toEqual([])
     } finally { releaseDelete(); await context.close(); await host.stop(); await collector.stop() }
   })

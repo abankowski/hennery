@@ -15,7 +15,7 @@ async function load(url: string) {
 }
 
 async function fill() {
-  await userEvent.type(screen.getByLabelText(/^Password at least/), PASSWORD)
+  await userEvent.type(screen.getByLabelText('Password'), PASSWORD)
   await userEvent.type(screen.getByLabelText('Password again'), PASSWORD)
 }
 
@@ -42,11 +42,12 @@ describe('setup', () => {
     const App = await load('/setup#tok-123')
     const server = stubServer({ 'POST /api/setup': json(201, { public_url: location.origin }) })
     render(<App fetchImpl={server.fetch} />)
-    expect(screen.getByLabelText(/^Public URL/)).toHaveValue(location.origin)
-    expect(screen.getByLabelText(/^Default hat/)).toHaveValue('Personal')
+    expect(screen.getByLabelText('Address')).toHaveValue(location.origin)
+    expect(screen.getByLabelText('First hat')).toHaveValue('Personal')
+    expect(screen.getByLabelText('Password')).toHaveAccessibleDescription('At least 12 characters.')
     await fill()
     await userEvent.click(screen.getByRole('button', { name: 'Set up' }))
-    expect(await screen.findByRole('heading', { name: 'hennery is set up' })).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'Hennery is ready' })).toBeInTheDocument()
     expect(server.sent).toEqual([
       {
         method: 'POST',
@@ -77,7 +78,7 @@ describe('setup', () => {
     const label = await screen.findByLabelText('Passkey name')
     await userEvent.clear(label)
     await userEvent.type(label, 'Laptop')
-    await userEvent.click(screen.getByRole('button', { name: 'Add a passkey' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Add passkey' }))
     expect(await screen.findByText(/Your passkey is added/)).toBeInTheDocument()
     expect(server.sent.map((s) => s.path)).toEqual([
       '/api/setup',
@@ -97,7 +98,9 @@ describe('setup', () => {
     render(<App fetchImpl={server.fetch} />)
     await fill()
     await userEvent.click(screen.getByRole('button', { name: 'Set up' }))
-    expect(await screen.findByRole('alert')).toHaveTextContent('hennery admin setup-url')
+    expect(await screen.findByRole('alert')).toHaveTextContent('This setup link is used or expired.')
+    expect(screen.getByRole('heading', { name: 'This page needs the setup link' })).toBeInTheDocument()
+    expect(screen.getByText('hennery admin setup-url')).toBeInTheDocument()
     expect(location.pathname).toBe('/setup')
     expect((await import('../setup-token')).setupToken()).toBeNull()
     // The form goes with the token: a second try has nothing to send.
@@ -122,7 +125,7 @@ describe('setup', () => {
     const App = await load('/setup#tok')
     const server = stubServer({})
     render(<App fetchImpl={server.fetch} />)
-    await userEvent.type(screen.getByLabelText(/^Password at least/), PASSWORD)
+    await userEvent.type(screen.getByLabelText('Password'), PASSWORD)
     await userEvent.type(screen.getByLabelText('Password again'), PASSWORD + 'x')
     await userEvent.click(screen.getByRole('button', { name: 'Set up' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('The two passwords differ.')
@@ -133,7 +136,10 @@ describe('setup', () => {
     const App = await load('/setup')
     const server = stubServer({})
     render(<App fetchImpl={server.fetch} />)
-    expect(screen.getByRole('alert')).toHaveTextContent('hennery admin setup-url')
+    expect(screen.getByRole('heading', { name: 'This page needs the setup link' })).toBeInTheDocument()
+    expect(screen.getByText('hennery admin setup-url')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login')
+    expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Set up' })).toBeNull()
     expect(server.sent).toHaveLength(0)
   })

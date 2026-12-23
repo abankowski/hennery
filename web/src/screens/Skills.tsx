@@ -1,37 +1,57 @@
-// Skills: the Agent Skills directories the collector keeps and the hosts
-// that link them for Claude Code and Codex. An upload, a replacement and a
-// deletion need a fresh step-up, which the client asks for when refused.
-import { useId, useRef, useState } from 'react'
+// Skills and hooks (redesign 2026-12 §9): the Agent Skills directories the
+// collector keeps and the hosts that link them for Claude Code and Codex,
+// and, behind their feature, the hook sets. One skill has its own page
+// (`SkillPage`). An upload, a replacement and a deletion need a fresh
+// step-up, which the client asks for when refused.
+import { useEffect, useRef, useState } from 'react'
 import { messageOf } from '../api/errors'
+import { listHookSets } from '../api/hookSets'
 import { hats as listHats, hosts as listHosts } from '../api/manage'
-import { createSkill, deleteSkill, listSkills, replaceSkillArchive, skill as readSkill } from '../api/skills'
+import { createSkill, deleteSkill, listSkills, replaceSkillArchive } from '../api/skills'
 import { useClient } from '../app-client'
-import ConfirmDialog from '../components/ConfirmDialog'
 import HookSetsPanel from '../components/HookSetsPanel'
-import Markdown from '../components/Markdown'
-import SkillHosts from '../components/SkillHosts'
-import type { SkillItem } from '../generated/protocol'
+import { Icon } from '../components/ui'
+import type { HostItem } from '../generated/protocol'
 import { useResource } from '../hooks/useResource'
 import { fileToBase64 } from '../lib/image'
-import { Text } from '../lib/text'
+import { Text, visible } from '../lib/text'
+import { Link, navigate } from '../router'
+import SkillPage from './settings/SkillPage'
+import { Outcome, SettingsPage } from './settings/shared'
+import '../styles/connections.css'
 import '../manage.css'
 
-function SkillsTab() {
+type Tab = 'skills' | 'hooks'
+
+/** The hosts' names, or that there is none. */
+export function hostNames(ids: string[], hosts: HostItem[] | null): string {
+  const names = (hosts ?? []).filter((h) => ids.includes(h.host_id) && !h.revoked_at).map((h) => visible(h.name))
+  return names.length > 0 ? names.join(', ') : 'On no host yet'
+}
+
+export default function Skills({ hookSets = false, id }: { hookSets?: boolean; id?: string }) {
   const client = useClient()
   const list = useResource(() => listSkills(client))
+  const hookList = useResource(() => (hookSets ? listHookSets(client) : Promise.resolve(null)), [hookSets])
   const hats = useResource(() => listHats(client))
   const hosts = useResource(() => listHosts(client))
-  const [selected, setSelected] = useState<string | null>(null)
-  const detail = useResource(() => (selected ? readSkill(client, selected) : Promise.resolve(null)), [selected])
+  const [tab, setTab] = useState<Tab>('skills')
+  const [creatingHook, setCreatingHook] = useState(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const [deleting, setDeleting] = useState<SkillItem | null>(null)
   // Counts archive replacements, so the host states are read again.
   const [replaced, setReplaced] = useState(0)
   // Refs, not state: two presses in one frame both see the first.
   const working = useRef(false)
   const uploadRef = useRef<HTMLInputElement>(null)
-  const replaceRef = useRef<HTMLInputElement>(null)
+  // The page whose title takes focus once it is shown: the list after a
+  // deletion, the new skill's page after an upload.
+  const [focusAt, setFocusAt] = useState<string | null>(null)
+  useEffect(() => {
+    if (focusAt === null || (id ?? '') !== focusAt) return
+    document.querySelector<HTMLElement>('.sp h1')?.focus()
+    setFocusAt(null)
+  }, [focusAt, id, list.data])
 
   const send = async (file: File | undefined, run: (data: string) => Promise<void>) => {
     if (!file || working.current) return
@@ -52,189 +72,109 @@ function SkillsTab() {
     send(file, async (data) => {
       const item = await createSkill(client, data)
       list.set((prev) => [...(prev ?? []).filter((s) => s.id !== item.id), item])
-      setSelected(item.id)
+      navigate(`/settings/skills/${encodeURIComponent(item.id)}`)
+      setFocusAt(item.id)
     })
 
-  const replace = (item: SkillItem, file: File | undefined) =>
+  const replace = (skillId: string, file: File | undefined) =>
     send(file, async (data) => {
-      const next = await replaceSkillArchive(client, item.id, data)
+      const next = await replaceSkillArchive(client, skillId, data)
       list.set((prev) => (prev ?? []).map((s) => (s.id === next.id ? next : s)))
-      detail.reload()
       // The hosts' states were for the old archive: read them again.
       setReplaced((n) => n + 1)
     })
 
-  // The list holds the host count: read it again after a host change.
+  const remove = async (skillId: string) => {
+    await deleteSkill(client, skillId)
+    list.set((prev) => (prev ?? []).filter((s) => s.id !== skillId))
+    navigate('/settings/skills')
+    setFocusAt('')
+  }
+
+  // The list holds the host ids: read it again after a host change.
   const hostsChanged = () => {
     void listSkills(client).then(list.set, () => {})
   }
 
-  const current = list.data?.find((s) => s.id === selected) ?? null
+  const errors = <Outcome error={error ?? list.error ?? hats.error ?? hosts.error ?? hookList.error} />
 
-  return (
+  if (id !== undefined) {
+    return (
+      <SkillPage
+        skill={list.data?.find((s) => s.id === id) ?? null}
+        loaded={list.data !== null}
+        hats={hats.data}
+        hosts={hosts.data}
+        replaced={replaced}
+        busy={busy}
+        onReplace={(file) => void replace(id, file)}
+        onDelete={() => remove(id)}
+        onHostsChanged={hostsChanged}
+        errors={errors}
+      />
+    )
+  }
+
+  const active: Tab = hookSets ? tab : 'skills'
+  const uploadButton = (
     <>
-      <header className="manage-head">
-        <h1 id="skills-heading" tabIndex={-1}>Skills</h1>
-        <input
-          ref={uploadRef}
-          type="file"
-          accept=".tar.gz,.tgz"
-          hidden
-          aria-hidden="true"
-          tabIndex={-1}
-          data-testid="skill-input"
-          onChange={(e) => {
-            const file = e.target.files?.[0]
-            e.target.value = ''
-            void upload(file)
-          }}
-        />
-        <button
-          type="button"
-          className="btn btn-primary btn-sm"
-          onClick={() => uploadRef.current?.click()}
-          aria-disabled={busy}
-        >
-          Upload skill
-        </button>
-      </header>
-      <p className="manage-subtitle">Skill directories your hosts link for Claude Code and Codex.</p>
-      {[list.error, hats.error, hosts.error, error].map(
-        (shown, i) =>
-          shown && (
-            <p key={i} className="form-error" role="alert">
-              <Text>{shown}</Text>
-            </p>
-          ),
-      )}
-      {list.data && list.data.length === 0 && <p className="empty">No skill yet.</p>}
-      <ul className="cards" aria-label="Skills" aria-busy={busy}>
-        {(list.data ?? []).map((s) => (
-          <li key={s.id} className="card" aria-labelledby={`skill-${s.id}`}>
-            <h2 className="card-title" id={`skill-${s.id}`}>
-              <button
-                type="button"
-                className="btn btn-ghost btn-sm"
-                aria-pressed={selected === s.id}
-                onClick={() => setSelected(selected === s.id ? null : s.id)}
-              >
-                <Text>{s.name}</Text>
-              </button>
-            </h2>
-            <p><Text>{s.description}</Text></p>
-            <p className="hint">
-              <code>{s.content_hash.slice(0, 12)}</code> · Hosts: {s.host_ids.length}
-            </p>
-          </li>
-        ))}
-      </ul>
-      {current && (
-        <section className="card" aria-label="Skill details">
-          <h2 className="section-heading"><Text>{current.name}</Text></h2>
-          {detail.error && (
-            <p className="form-error" role="alert"><Text>{detail.error}</Text></p>
-          )}
-          {detail.data && <Markdown>{detail.data.skill_md}</Markdown>}
-          <SkillHosts
-            key={current.id}
-            skillId={current.id}
-            hosts={hosts.data}
-            hats={hats.data}
-            refresh={replaced}
-            onChanged={hostsChanged}
-          />
-          <input
-            ref={replaceRef}
-            type="file"
-            accept=".tar.gz,.tgz"
-            hidden
-            aria-hidden="true"
-            tabIndex={-1}
-            data-testid="skill-replace-input"
-            onChange={(e) => {
-              const file = e.target.files?.[0]
-              e.target.value = ''
-              void replace(current, file)
-            }}
-          />
-          <div className="card-actions">
-            <button type="button" className="btn btn-ghost btn-sm" onClick={() => replaceRef.current?.click()} aria-disabled={busy}>
-              Replace archive
-            </button>
-            <span className="spacer" />
-            <button type="button" className="btn btn-danger btn-sm" onClick={() => setDeleting(current)}>
-              Delete
-            </button>
-          </div>
-        </section>
-      )}
-      {deleting && (
-        <ConfirmDialog
-          title="Delete this skill?"
-          confirm="Delete"
-          danger
-          action={async () => {
-            await deleteSkill(client, deleting.id)
-            list.set((prev) => (prev ?? []).filter((s) => s.id !== deleting.id))
-            setSelected(null)
-          }}
-          onClose={() => setDeleting(null)}
-          returnFocus={() => document.getElementById('skills-heading')}
-        >
-          <p>
-            <Text>{deleting.name}</Text> goes from the catalogue, and hosts unlink it.
-          </p>
-        </ConfirmDialog>
-      )}
+      <input
+        ref={uploadRef}
+        type="file"
+        accept=".tar.gz,.tgz"
+        hidden
+        aria-hidden="true"
+        tabIndex={-1}
+        data-testid="skill-input"
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = ''
+          void upload(file)
+        }}
+      />
+      <button type="button" className="btn btn-primary" onClick={() => uploadRef.current?.click()} aria-disabled={busy}><Icon name="plus" size={16} />Upload skill</button>
     </>
   )
-}
+  const newHookButton = <button type="button" className="btn btn-primary" onClick={() => setCreatingHook(true)} aria-disabled={creatingHook}><Icon name="plus" size={16} />New hook set</button>
 
-const TABS = ['Skills', 'Hook sets'] as const
-
-export default function Skills({ hookSets = false }: { hookSets?: boolean }) {
-  const [tab, setTab] = useState<(typeof TABS)[number]>('Skills')
-  const base = useId()
-  const active = hookSets ? tab : 'Skills'
   return (
-    <div className="manage skills-screen">
+    <SettingsPage
+      title="Skills and hooks"
+      lead="Instructions your agents load when a task needs them. For Claude and Codex."
+      action={active === 'skills' ? uploadButton : newHookButton}
+    >
+      {errors}
       {hookSets && (
-        <div className="agent-tabs" role="tablist" aria-label="Catalogue">
-          {TABS.map((name, index) => (
-            <button
-              key={name}
-              role="tab"
-              type="button"
-              id={`${base}-${index}`}
-              aria-selected={active === name}
-              aria-controls={`${base}-panel`}
-              tabIndex={active === name ? 0 : -1}
-              onClick={() => setTab(name)}
-              onKeyDown={(event) => {
-                const next =
-                  event.key === 'Home' ? 0
-                  : event.key === 'End' ? TABS.length - 1
-                  : event.key === 'ArrowRight' ? (index + 1) % TABS.length
-                  : event.key === 'ArrowLeft' ? (index + TABS.length - 1) % TABS.length
-                  : -1
-                if (next < 0) return
-                event.preventDefault()
-                setTab(TABS[next])
-                document.getElementById(`${base}-${next}`)?.focus()
-              }}
-            >
-              {name}
+        <div className="ui-tabs" role="tablist" aria-label="Catalogue">
+          {([['skills', 'Skills', list.data?.length], ['hooks', 'Hooks', hookList.data?.length]] as const).map(([key, label, n]) => (
+            <button key={key} type="button" role="tab" className="ui-tab" aria-selected={active === key} aria-pressed={active === key} onClick={() => setTab(key)}>
+              {label}{n !== undefined && <span className="ui-count" aria-hidden="true">{n}</span>}
             </button>
           ))}
         </div>
       )}
-      <div
-        id={`${base}-panel`}
-        role={hookSets ? 'tabpanel' : undefined}
-        aria-labelledby={hookSets ? `${base}-${TABS.indexOf(active)}` : undefined}
-      >
-        {active === 'Skills' ? <SkillsTab /> : <HookSetsPanel />}
-      </div>
-    </div>
+      {active === 'skills' && (
+        <>
+          {list.data && list.data.length === 0 && <p className="sp-empty">No skill yet.</p>}
+          {list.data && list.data.length > 0 && (
+            <ul className="hlist" aria-label="Skills" aria-busy={busy}>
+              {list.data.map((s) => (
+                <li key={s.id} className="krow" aria-labelledby={`skill-${s.id}`}>
+                  <div className="hr-id">
+                    <h2 id={`skill-${s.id}`}><Text>{s.name}</Text></h2>
+                    <small><Text>{s.description}</Text></small>
+                  </div>
+                  <span className="kr-hosts">{hostNames(s.host_ids, hosts.data)}</span>
+                  <Link className="btn btn-secondary btn-sm" to={`/settings/skills/${encodeURIComponent(s.id)}`} aria-label={`Open ${visible(s.name)}`}>Open</Link>
+                </li>
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+      {active === 'hooks' && (
+        <HookSetsPanel list={hookList} hats={hats.data} hosts={hosts.data} creating={creatingHook} onCreatingChange={setCreatingHook} />
+      )}
+    </SettingsPage>
   )
 }

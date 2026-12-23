@@ -46,30 +46,20 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
         await page.screenshot({ path: resolve(captures, `${name}-${width}-${theme}.png`) })
       }
       await page.goto('/sessions')
+      // The version lives in Settings › Collector (and More on a phone); the rail shows none.
       if (width === 1280) {
-        const footer = page.locator('.rail-foot .version-info')
-        await expect(footer).toHaveText(label)
-        await expect(footer).toHaveCSS('font-family', /Roboto/)
-        await expect(footer).toHaveCSS('font-size', '11px')
-        expect(await footer.evaluate(el => {
-          const sample = document.createElement('span')
-          sample.style.color = 'var(--hn-fg-3)'
-          el.append(sample)
-          const matches = getComputedStyle(el).color === getComputedStyle(sample).color
-          sample.remove()
-          return matches
-        })).toBe(true)
+        await expect(page.locator('.rail-foot .version-info')).toHaveCount(0)
         await capture('sidebar')
         await page.getByRole('navigation', { name: 'Main navigation', exact: true }).getByRole('link', { name: 'Settings', exact: true }).click()
+        await page.getByRole('navigation', { name: 'Settings', exact: true }).getByRole('link', { name: 'Collector', exact: true }).click()
       } else {
         await page.getByRole('navigation', { name: 'Primary navigation', exact: true }).getByRole('link', { name: 'More', exact: true }).click()
         await expect(page.locator('.more-version')).toHaveText(label)
         expect((await page.locator('.more-version').boundingBox())!.y).toBeGreaterThan(844 * 0.7)
         await capture('more')
-        await page.getByRole('navigation', { name: 'More navigation', exact: true }).getByRole('link', { name: 'Settings', exact: true }).click()
+        await page.getByRole('navigation', { name: 'More navigation', exact: true }).getByRole('link', { name: /^Collector/ }).click()
       }
-      const about = page.getByRole('region', { name: 'About', exact: true })
-      expect(await about.evaluate(el => el.parentElement?.lastElementChild === el)).toBe(true)
+      const about = page.getByRole('region', { name: 'Server', exact: true })
       await about.scrollIntoViewIfNeeded()
       await expect(about.getByText(label, { exact: true })).toBeVisible()
       await expect(about.locator('.version-hint')).toHaveCount(0)
@@ -81,7 +71,6 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
       await context.route('**/api/capabilities', route => route.fulfill({ contentType: 'application/json', body: JSON.stringify({ ...caps, collector_version: '99.0.0' }) }))
       await page.evaluate(() => window.dispatchEvent(new Event('focus')))
       await expect(about.locator('.version-hint')).toHaveText(`page ${release} · server 99.0.0`)
-      if (width === 1280) await expect(page.locator('.rail-foot .version-hint')).toHaveText(`page ${release} · server 99.0.0`)
     } finally {
       await context.close()
       await collector.stop()

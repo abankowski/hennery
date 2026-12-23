@@ -74,7 +74,7 @@ for (const width of [1280, 390]) {
     })
 
     test('a host pairs with the command the page shows, and the code goes', async () => {
-      await page.goto('/hosts')
+      await page.goto('/settings/hosts')
       await expect(page.getByRole('button', { name: 'Add host', exact: true })).toBeVisible()
       await expect(page.locator('.command-entry')).toBeEnabled()
       const mod = await page.evaluate(() => /Mac|iPhone|iPad/.test(navigator.platform) ? 'Meta' : 'Control')
@@ -102,57 +102,46 @@ for (const width of [1280, 390]) {
     test('the path tester asks the host, and a saved rule changes its answer', async () => {
       const project = realpathSync(host.dir)
       mkdirSync(join(project, 'work'), { recursive: true })
-      await page.goto('/hats')
-      await page.getByRole('button', { name: '+ New hat', exact: true }).click()
-      await page.getByRole('textbox', { name: 'Name' }).fill('Work')
-      await page.getByRole('button', { name: 'Create' }).click()
-      await expect(page.getByRole('listitem', { name: 'Work' })).toBeVisible()
-      await page.getByText('Manage path rules', { exact: true }).click()
+      // New hat is in the Settings menu; on a phone the menu is More.
+      await page.goto(width === 390 ? '/more' : '/settings/hats')
+      await page.getByRole('button', { name: 'New hat', exact: true }).first().click()
+      const creation = page.getByRole('dialog', { name: 'New hat', exact: true })
+      await creation.getByRole('textbox', { name: 'Name' }).fill('Work')
+      await creation.getByRole('button', { name: 'Create hat' }).click()
+      await expect(page.getByRole('heading', { level: 1, name: 'Work' })).toBeVisible()
+      await page.getByRole('link', { name: 'Name, colour and folders', exact: true }).click()
       const tester = page.getByLabel('Test a path', { exact: true })
       await tester.fill(join(project, 'work'))
-      const resolution = page.getByLabel('Resolution', { exact: true })
+      const resolution = page.getByRole('region', { name: 'Try a folder', exact: true }).getByRole('status')
       await expect(resolution).toContainText(join(project, 'work'))
       await expect(resolution).toContainText('Personal')
-      await expect(resolution).toContainText('the host’s default hat')
+      await expect(resolution).toContainText("the host's default hat")
       await captureManagement(page, 'hats', 'Desktop hats; mobile adaptation')
-      await page.getByRole('button', { name: 'Add rule' }).click()
-      await page.getByLabel('Path 1', { exact: true }).fill(join(project, 'work'))
-      // The label holds the select, so its name is "Hat 1" and the options'
-      // names: anchored, and never "Hat 10".
-      await page.getByLabel(/^Hat 1(?!\d)/).selectOption({ label: 'Work' })
-      await page.getByRole('button', { name: 'Save rules' }).click()
-      // By role and exact text: the resolution hint ("…under the rules as
-      // saved.") also contains "saved.", and getByText matches substrings.
-      await expect(page.getByRole('status').filter({ hasText: /^Saved\.$/ })).toBeVisible()
+      const adding = page.getByRole('form', { name: 'Add folder', exact: true })
+      await adding.getByLabel('Folder', { exact: true }).fill(join(project, 'work'))
+      await adding.getByRole('button', { name: 'Add folder' }).click()
+      await expect(page.getByRole('button', { name: `Remove ${join(project, 'work')}`, exact: true })).toBeVisible()
       await tester.fill(join(project, 'work', 'app'))
       await expect(resolution).toContainText(join(project, 'work', 'app'))
       await expect(resolution).toContainText('Work')
-      await expect(resolution).toContainText('a path rule')
+      await expect(resolution).toContainText('because of a folder rule')
       await expect(resolution).toContainText('does not exist')
     })
 
-    test('Hats and Settings read saved defaults without changing them', async () => {
+    test('a hat’s page reads saved defaults without changing them', async () => {
       const allHats = await (await page.request.get('/api/hats')).json() as { id: string; name: string }[]
       const work = allHats.find(hat => hat.name === 'Work')!
-      const path = `/api/hats/${work.id}/session-defaults?agent=custom-agent`
+      const path = `/api/hats/${work.id}/session-defaults?agent=claude`
       const toolsPath = `/api/hats/${work.id}/session-tools`
       const toolsBefore = await (await page.request.get(toolsPath)).json()
       const saved = await page.request.put(path, { headers: { Origin: collector.origin }, data: { revision: 0, config: { model: 'saved-custom-model', axes: { fast: false } } } })
       expect(saved.status()).toBe(200)
       const record = await saved.json()
-      for (const route of ['/hats', '/settings']) {
-        await page.goto(route)
-        const summary = route === '/hats' ? page.getByRole('listitem', { name: 'Work', exact: true }) : page.getByRole('region', { name: 'Session defaults', exact: true })
-        if (route === '/settings') await summary.getByRole('combobox', { name: 'Defaults hat', exact: true }).selectOption(work.id)
-        if (route === '/hats') await summary.getByText('Choose defaults agent', { exact: true }).click()
-        await summary.getByText('Other configured agent', { exact: true }).click()
-        await summary.getByRole('textbox', { name: 'Configured agent name', exact: true }).fill('custom-agent')
-        await summary.getByRole('button', { name: 'Load saved defaults', exact: true }).click()
-        await expect(summary.getByText('saved-custom-model', { exact: true })).toBeVisible()
-        await expect(summary.getByText('Off', { exact: true })).toBeVisible()
-        await expect(summary.getByRole('link', { name: 'Session defaults', exact: true })).toHaveAttribute('href', `/defaults?hat=${work.id}&agent=custom-agent`)
-        await captureManagement(page, route === '/hats' ? 'hats-defaults-integrated' : 'settings-defaults-integrated', 'R4 integration / saved overrides')
-      }
+      await page.goto(`/settings/hats/${work.id}`)
+      const agents = page.getByRole('region', { name: 'Agents in this hat', exact: true })
+      await expect(agents.getByText(/^Set here: Model: saved-custom-model, fast: Off/)).toBeVisible()
+      await expect(agents.getByRole('link', { name: 'Open Claude', exact: true })).toHaveAttribute('href', `/settings/agents/claude?hat=${work.id}`)
+      await captureManagement(page, 'hats-defaults-integrated', 'R4 integration / saved overrides')
       expect(await (await page.request.get(path)).json()).toEqual(record)
       expect(await (await page.request.get(toolsPath)).json()).toEqual(toolsBefore)
     })
@@ -162,28 +151,36 @@ for (const width of [1280, 390]) {
       await cdp.send('WebAuthn.enable')
       await cdp.send('WebAuthn.addVirtualAuthenticator', { options: { protocol: 'ctap2', transport: 'internal', hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } })
       await page.goto('/settings')
-      await page.getByLabel('Passkey label', { exact: true }).fill('Test passkey')
-      await page.getByRole('button', { name: 'Add passkey', exact: true }).click()
-      const keys = page.getByRole('list', { name: 'Passkeys', exact: true })
-      await expect(keys.getByRole('heading', { name: 'Test passkey', exact: true })).toBeVisible()
+      const keys = page.getByRole('region', { name: 'Sign-in', exact: true })
+      await keys.getByRole('button', { name: 'Add passkey', exact: true }).click()
+      const adding = page.getByRole('dialog', { name: 'Add a passkey', exact: true })
+      await adding.getByLabel('Passkey label', { exact: true }).fill('Test passkey')
+      await adding.getByRole('button', { name: 'Add passkey', exact: true }).click()
+      await expect(keys.getByText('Test passkey', { exact: true })).toBeVisible()
       await captureManagement(page, 'settings-passkeys', 'Desktop settings / sign-in; mobile adaptation')
-      const privacy = page.getByRole('group', { name: 'Work', exact: true })
-      await privacy.getByLabel('Use a generic title', { exact: true }).check()
-      await privacy.getByRole('button', { name: 'Save policy', exact: true }).click()
+      const allHats = await (await page.request.get('/api/hats')).json() as { id: string; name: string }[]
+      const work = allHats.find(hat => hat.name === 'Work')!
+      await page.goto(`/settings/hats/${work.id}`)
+      const privacy = page.getByRole('region', { name: 'Notifications for Work', exact: true })
+      const title = privacy.getByRole('switch', { name: 'Show the project name', exact: true })
+      await expect(title).toBeChecked()
+      await title.click()
+      await expect(title).not.toBeChecked()
       await page.reload()
-      await expect(privacy.getByLabel('Use a generic title', { exact: true })).toBeChecked()
+      await expect(privacy.getByRole('switch', { name: 'Show the project name', exact: true })).not.toBeChecked()
+      await page.goto('/settings')
       await keys.getByRole('button', { name: 'Remove Test passkey', exact: true }).click()
       const removal = page.getByRole('dialog', { name: 'Remove this passkey?', exact: true })
       await captureManagement(page, 'settings-passkey-remove', 'Design System confirmation; no prototype frame')
       await removal.getByRole('button', { name: 'Remove passkey', exact: true }).click()
-      await expect(keys.getByRole('heading', { name: 'Test passkey', exact: true })).toHaveCount(0)
+      await expect(keys.getByText('Test passkey', { exact: true })).toHaveCount(0)
       const listed = await page.request.get('/api/auth/passkeys')
       expect(await listed.json()).toEqual([])
       await cdp.detach()
     })
 
     test('a revoke asks for a fresh confirmation, then goes through', async () => {
-      await page.goto('/hosts')
+      await page.goto('/settings/hosts')
       // The session is still stepped up from setup; the server's refusal is
       // what the browser would get five minutes on. The first DELETE is
       // answered so, and the retry reaches the server. That the server
@@ -203,29 +200,30 @@ for (const width of [1280, 390]) {
       })
       const card = page.getByRole('listitem', { name: 'e2e host' })
       await captureManagement(page, 'hosts', 'Desktop hosts; mobile adaptation')
-      await card.getByRole('button', { name: 'Revoke' }).click()
+      await card.getByRole('button', { name: 'More for e2e host: rename, revoke', exact: true }).click()
+      await card.getByRole('menuitem', { name: 'Revoke', exact: true }).click()
       await captureManagement(page, 'hosts-revoke', 'Design System confirmation; no prototype frame')
-      const confirm = page.getByRole('dialog', { name: 'Revoke this host?' })
+      const confirm = page.getByRole('dialog', { name: 'Revoke e2e host?', exact: true })
       await expect(confirm).toContainText('stop only when it next connects')
       await confirm.getByRole('button', { name: 'Revoke' }).click()
-      const stepUp = page.getByRole('dialog', { name: 'This needs a fresh confirmation' })
+      const stepUp = page.getByRole('dialog', { name: 'Confirm it is you' })
       await expect(stepUp).toBeVisible()
       // The page under it is inert while it is open: the confirmation
       // beneath can take no focus, by script or by keyboard.
       expect(await page.locator('.page').getAttribute('inert')).not.toBeNull()
-      await expect(stepUp.getByLabel('Your password', { exact: true })).toBeFocused()
+      await expect(stepUp.getByLabel('Password', { exact: true })).toBeFocused()
       // The confirmation itself, not its buttons: they are disabled while
       // its action waits, and a disabled button takes no focus anyway.
       await confirm.evaluate((d: HTMLElement) => d.focus())
-      await expect(stepUp.getByLabel('Your password', { exact: true })).toBeFocused()
+      await expect(stepUp.getByLabel('Password', { exact: true })).toBeFocused()
       // Shift+Tab from the dialog's first field would land on the page
       // before it, were the page not inert. The password is its first
       // field only while no passkey is offered.
-      await expect(stepUp.getByRole('button', { name: 'Confirm with passkey' })).toHaveCount(0)
+      await expect(stepUp.getByRole('button', { name: 'Use passkey' })).toHaveCount(0)
       await page.keyboard.press('Shift+Tab')
       expect(await page.evaluate(() => !!document.activeElement?.closest('.page'))).toBe(false)
-      await stepUp.getByLabel('Your password', { exact: true }).focus()
-      await stepUp.getByLabel('Your password', { exact: true }).fill(PASSWORD)
+      await stepUp.getByLabel('Password', { exact: true }).focus()
+      await stepUp.getByLabel('Password', { exact: true }).fill(PASSWORD)
       await stepUp.getByRole('button', { name: 'Confirm', exact: true }).click()
       await expect(card.getByText('Revoked', { exact: true })).toBeVisible()
       expect(refused).toBe(1)

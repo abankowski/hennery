@@ -7,10 +7,10 @@ import type { SessionSummary } from '../src/generated/view'
 
 async function setup(page: Page, collector: Collector, host: TestHost) {
   await page.goto(collector.setupLink)
-  await page.getByLabel(/^Password at least/).fill('correct horse battery staple')
+  await page.getByLabel('Password', { exact: true }).fill('correct horse battery staple')
   await page.getByLabel('Password again', { exact: true }).fill('correct horse battery staple')
   await page.getByRole('button', { name: 'Set up', exact: true }).click()
-  await page.getByRole('button', { name: 'Skip', exact: true }).click()
+  await page.getByRole('button', { name: 'Skip for now', exact: true }).click()
   const request = page.context().request, headers = { origin: collector.origin }
   const code = await (await request.post('/api/hosts/pairing-codes', { headers })).json()
   expect(await host.join(`hennery host join ${collector.origin} ${code.code}`, ['--name', 'Bulk host', '--no-runtime'])).toBe(0)
@@ -71,12 +71,11 @@ for (const width of [390, 1280]) test(`bulk Close exact IDs, resync, partial ret
     expect(await box('Parent').evaluate(node => !node.closest('a'))).toBe(true)
     expect(await box('Parent').locator('..').evaluate(node => node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44)
     await expect(page.getByRole('button', { name: 'Session actions', exact: true })).toHaveCount(0)
-    if (width === 390) await page.getByRole('button', { name: 'Filters', exact: true }).click()
+    if (width === 390) await page.getByRole('button', { name: 'Find sessions', exact: true }).click()
     const search = page.getByRole('searchbox', { name: 'Search sessions', exact: true })
     await search.fill('Parent')
     await expect(page.getByRole('group', { name: 'Selected session actions', exact: true })).toContainText('0 selected')
     await search.clear()
-    if (width === 390) await page.getByRole('button', { name: 'Close filters', exact: true }).click()
     await box('Parent').check()
     const expand = page.getByRole('button', { name: '↳ 1 child', exact: true })
     await expand.click(); await box('Child').check(); await expand.click()

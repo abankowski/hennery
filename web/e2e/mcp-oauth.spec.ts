@@ -10,15 +10,18 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
   test.describe.configure({ mode: 'serial' })
   let collector: Collector, vendor: Vendor, page: Page
   let host: TestHost, mountedHost: string
-  const card = (name = 'OAuth docs') => page.getByRole('listitem', { name, exact: true })
+  // The server's own page, where its sign-in, hosts and report are.
+  const card = (name = 'OAuth docs') => page.getByRole('region', { name, exact: true })
   const listed = async (slug = 'oauth-docs') => {
     const response = await page.request.get('/api/mcp/connections'); expect(response.status()).toBe(200)
     const text = await response.text(); expect(text).not.toContain(SECRET)
     return JSON.parse(text).find((c: { slug: string }) => c.slug === slug)
   }
+  // Starts from the list: a test may have left the page on a server's own page.
   async function add(name: string, slug: string, kind = 'oauth_dcr') {
-    await page.getByRole('button', { name: 'Add connection', exact: true }).click()
-    const form = page.getByRole('region', { name: 'Add a connection', exact: true })
+    await page.goto('/settings/mcp')
+    await page.getByRole('button', { name: 'Add server', exact: true }).click()
+    const form = page.getByRole('dialog', { name: 'Add a server', exact: true })
     await form.getByRole('textbox', { name: 'Name', exact: true }).fill(name)
     await form.getByRole('textbox', { name: 'Slug', exact: true }).fill(slug)
     await form.getByRole('textbox', { name: 'Server URL', exact: true }).fill(vendor.mcpUrl)
@@ -26,7 +29,12 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     await form.getByRole('checkbox', { name: 'Internal network', exact: true }).check()
     await form.getByRole('button', { name: 'Create', exact: true }).click()
     await expect(card(name)).toBeVisible()
-    await card(name).locator('.connection-settings > summary').click()
+  }
+  // Opens a server's own page from the list.
+  async function open(name = 'OAuth docs') {
+    await page.goto('/settings/mcp')
+    await page.getByRole('listitem', { name, exact: true }).getByRole('link', { name: `Open ${name}`, exact: true }).click()
+    await expect(card(name)).toBeVisible()
   }
   async function popup(name = 'OAuth docs', button = 'Reconnect') {
     const opened = page.context().waitForEvent('page')
@@ -57,7 +65,7 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     const context = await browser.newContext({ baseURL: collector.origin, viewport: { width, height: 844 } })
     page = await context.newPage()
     const setup = await page.request.post('/api/setup', { headers: { Origin: collector.origin }, data: { token: new URL(collector.setupLink).hash.slice(1), password: PASSWORD, public_url: collector.origin } })
-    expect(setup.status()).toBe(201); await page.goto('/mcp')
+    expect(setup.status()).toBe(201); await page.goto('/settings/mcp')
   })
   test.afterAll(async () => { try { await page?.context().close() } finally { try { await host?.stop() } finally { try { await collector?.stop() } finally { await vendor?.stop() } } } })
   test('creates DCR and completes real consent/cookie/PKCE exchange', async () => {
@@ -72,12 +80,11 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
   })
   test('mounts the OAuth grant on a real paired host before reconnecting', async () => {
-    await page.goto('/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
+    await page.goto('/settings/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
     const command = (await page.getByLabel('Pairing command', { exact: true }).textContent())!
     expect(await host.join(command, ['--name', 'OAuth test host', '--no-runtime'])).toBe(0)
     await expect(page.getByText('Paired: OAuth test host', { exact: true })).toBeVisible({ timeout: 15000 })
-    await page.goto('/mcp')
-    await card().locator('.connection-settings > summary').click()
+    await open()
     const mounted = card().getByRole('checkbox', { name: 'OAuth test host', exact: true })
     await mounted.click(); await expect(mounted).toBeChecked()
     const mounts = (await listed()).mounts; expect(mounts).toHaveLength(1); mountedHost = mounts[0]
@@ -122,9 +129,9 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
       requests++; if (requests === 1) await route.fulfill({ status: 403, contentType: 'application/json', body: JSON.stringify({ code: 'step_up_required' }) }); else await route.continue()
     })
     const opened = page.context().waitForEvent('page'); await card().getByRole('button', { name: 'Reconnect', exact: true }).click(); const blank = await opened
-    const dialog = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true }); await expect(dialog).toBeVisible()
+    const dialog = page.getByRole('dialog', { name: 'Confirm it is you', exact: true }); await expect(dialog).toBeVisible()
     expect(blank.isClosed()).toBe(true)
-    await dialog.getByLabel('Your password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+    await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
     await expect(card().getByText('Confirmed. Click Reconnect again to open sign-in.', { exact: true })).toBeVisible(); expect(requests).toBe(1)
     await allow(await popup()); expect(requests).toBe(2); await page.unroute('**/api/mcp/connections/*/authorize')
   })
@@ -143,10 +150,10 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
       }
       await editor.getByRole('button', { name: 'Save client', exact: true }).click()
       if (id === 'confidential') {
-        const dialog = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true }); await expect(dialog).toBeVisible()
+        const dialog = page.getByRole('dialog', { name: 'Confirm it is you', exact: true }); await expect(dialog).toBeVisible()
         await expect(editor.getByLabel('Client secret', { exact: true })).toHaveValue('')
         expect(await page.locator('input, textarea').evaluateAll((fields, secret) => fields.some(field => (field as HTMLInputElement | HTMLTextAreaElement).value.includes(secret)), SECRET)).toBe(false)
-        await dialog.getByLabel('Your password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
+        await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD); await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
         await page.unroute('**/api/mcp/connections/*/oauth-client')
       }
       await expect(editor.getByRole('status')).toHaveText('Client saved. Connect to authorize it.')
@@ -167,7 +174,7 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     vendor.config.resourcePath = '/mcp'
   })
   test('probe refreshes real access, then revocation yields needs_auth with an attention badge', async () => {
-    vendor.expire(); await card().getByRole('button', { name: 'Probe now', exact: true }).click()
+    await open(); vendor.expire(); await card().getByRole('button', { name: 'Probe now', exact: true }).click()
     await expect(card().getByText('Probe answered. The card shows the gateway’s report.', { exact: true })).toBeVisible()
     expect(vendor.counts.refreshes).toBe(1); expect((await listed()).status).toBe('ok')
     vendor.revoke(); await page.waitForTimeout(10500)
@@ -178,7 +185,7 @@ for (const width of [1280, 390]) test.describe(`OAuth at ${width} px`, () => {
     if (width === 390) expect((await page.locator('.mtopbar .mcp-attention-link').boundingBox())!.height).toBeGreaterThanOrEqual(44)
   })
   test('issuer changes require a deliberate client save and keep the old grant until consent', async () => {
-    vendor.config.issuerPath = '/tenant'
+    await open('Public docs'); vendor.config.issuerPath = '/tenant'
     await card('Public docs').getByRole('button', { name: 'Reconnect', exact: true }).click()
     await expect(card('Public docs').getByText('The authorization server changed. Review and save the vendor client again before connecting.', { exact: true })).toBeVisible()
     const editor = card('Public docs').getByRole('region', { name: 'Pre-registered OAuth client', exact: true })

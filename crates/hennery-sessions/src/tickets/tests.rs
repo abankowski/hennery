@@ -610,3 +610,45 @@ fn work_category_proposal_requires_the_same_catalog_and_project() {
     assert_eq!(now, json!({"labels":["Backend"],"milestones":[]}));
     assert!(store.categories_config_in(&tx, &hat, "main", &was, &change).is_err());
 }
+
+#[test]
+fn list_counts_links_beyond_the_origin_source_without_storing_the_count() {
+    let (s, h) = setup();
+    let origin = "https://github.com/acme/demo/issues/7";
+    let t = s
+        .create_ticket(
+            &h,
+            "operator",
+            &input(
+                "linked",
+                json!({"source":{"url":origin,"provider":"github","external_id":"7"}}),
+            ),
+        )
+        .unwrap();
+    let plain = s.create_ticket(&h, "operator", &input("plain", json!({}))).unwrap();
+    {
+        let c = s.conn();
+        for url in [
+            origin,
+            "https://github.com/acme/demo/pull/42",
+            "https://example.net/feed/9",
+        ] {
+            c.execute(
+                "INSERT INTO native_work_links(owner_id,hat_id,ticket_id,url,owns_object) VALUES(?1,?2,?3,?4,0)",
+                params![s.owner_id(), h, t.id, url],
+            )
+            .unwrap();
+        }
+    }
+    let page = s.ticket_page(&h, "", 50).unwrap();
+    let listed = |id: &str| page.tickets.iter().find(|x| x.id == id).unwrap();
+    assert_eq!(listed(&t.id).linked_sources, 2);
+    assert_eq!(listed(&plain.id).linked_sources, 0);
+    assert_eq!(s.get_ticket(&h, &t.id).unwrap().linked_sources, 0);
+    let body: String = s
+        .conn()
+        .query_row("SELECT body FROM work_tickets WHERE id=?1", [&t.id], |r| r.get(0))
+        .unwrap();
+    assert!(!body.contains("linked_sources"));
+    assert!(!serde_json::to_string(&plain).unwrap().contains("linked_sources"));
+}

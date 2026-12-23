@@ -1,5 +1,65 @@
 {
   "$defs": {
+    "AccountHat": {
+      "description": "A hat that uses an account, on which hosts (redesign 2026-12 §8).",
+      "properties": {
+        "hat_id": {
+          "type": "string"
+        },
+        "host_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "hat_id",
+        "host_ids"
+      ],
+      "type": "object"
+    },
+    "AccountUsage": {
+      "description": "One account of one agent, as `GET /api/usage/accounts` lists it: the\nlatest report of the sessions that bill it, and the hats that use it.",
+      "properties": {
+        "account": {
+          "$ref": "#/$defs/AgentAccount"
+        },
+        "agent": {
+          "description": "The adapter profile: `claude`, `codex`.",
+          "type": "string"
+        },
+        "hats": {
+          "items": {
+            "$ref": "#/$defs/AccountHat"
+          },
+          "type": "array"
+        },
+        "id": {
+          "description": "`<agent>:<key>`; the key is the lowercased email, else the label.",
+          "type": "string"
+        },
+        "pools": {
+          "items": {
+            "$ref": "#/$defs/QuotaPool"
+          },
+          "type": "array"
+        },
+        "reported_at": {
+          "description": "When the latest report was taken, RFC 3339.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "agent",
+        "account",
+        "pools",
+        "reported_at",
+        "hats"
+      ],
+      "type": "object"
+    },
     "AcpProtocolPreference": {
       "description": "Requested ACP wire protocol. Existing records remain on v1.",
       "enum": [
@@ -8,6 +68,38 @@
         "v2-v1"
       ],
       "type": "string"
+    },
+    "AgentAccount": {
+      "description": "The account an adapter's traffic bills, from the agent's `auth/status`\n(ACP unstable; redesign 2026-12 §8). The host sends what the adapter\nsaid; nothing here is verified by the collector beyond its shape.",
+      "properties": {
+        "email": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "label": {
+          "description": "The adapter's own name for the account, e.g. \"Claude Max\" or\n\"ChatGPT Plus\".",
+          "type": "string"
+        },
+        "organization": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "plan": {
+          "description": "The raw plan name when the adapter gives one (`max`, `team`, `plus`).",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "label"
+      ],
+      "type": "object"
     },
     "AgentHome": {
       "description": "Where an agent keeps its own data for a session, as its host resolved\nit from the adapter's environment (plan 9d decision 1): `root` is\nClaude's `CLAUDE_CONFIG_DIR` or `~/.claude`, Codex's `CODEX_HOME` or\n`~/.codex`; `sqlite_root` is Codex's `CODEX_SQLITE_HOME` if set.\nCanonical, its bytes as the filesystem gave them (O11). A host's report\nis not verified by the collector beyond its shape (`is_well_formed`).",
@@ -602,6 +694,16 @@
         {
           "const": "hook_sets",
           "description": "Per-session hook delivery: `hooks` on start/resume/delegated attach, acknowledged in `Indexed.hook_sets_applied` (skills spec §8).",
+          "type": "string"
+        },
+        {
+          "const": "unstable_quota",
+          "description": "Account limits: `quota_status` session frames from the adapters'\nunstable `quota/status` and `auth/status` (redesign 2026-12 §11.8).",
+          "type": "string"
+        },
+        {
+          "const": "workspace_prepare",
+          "description": "A kept worktree whose preparation failed can be prepared again: the\n`prepare` workspace operation (redesign 2026-12 §6).",
           "type": "string"
         }
       ]
@@ -2181,10 +2283,21 @@
       "type": "object"
     },
     "DeleteResult": {
-      "description": "`DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7).",
+      "description": "`DELETE /api/sessions/{id}` (ACP core §4.10; plan 9d decision 7): what\nthe delete left behind, for the \"What is left\" page (redesign 2026-12\n§5, §11.5).",
       "properties": {
         "host_transcript": {
           "$ref": "#/$defs/TranscriptRemoval"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceLeftover"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The managed worktree the session worked in, when it had one: kept,\nwith its branch, until no session uses it."
         }
       },
       "required": [
@@ -2619,6 +2732,44 @@
       "required": [
         "kind",
         "count"
+      ],
+      "type": "object"
+    },
+    "HatAccount": {
+      "description": "Which account a hat's sessions of one agent use on one host (redesign\n2026-12 §8): read from the latest session of that hat, host and agent.",
+      "properties": {
+        "account_id": {
+          "description": "An `AccountUsage.id`; absent when that session reported no account.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent": {
+          "type": "string"
+        },
+        "hat_id": {
+          "type": "string"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "observed_at": {
+          "description": "When that session last reported, RFC 3339; absent when it never did.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "session_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "hat_id",
+        "host_id",
+        "agent",
+        "session_id"
       ],
       "type": "object"
     },
@@ -6455,6 +6606,143 @@
       ],
       "type": "object"
     },
+    "QuotaMeter": {
+      "description": "One window or balance of a quota pool (ACP unstable `QuotaMeter`).\nNumbers are the adapter's; `used_percent` is a whole or tenth percent.",
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "limit": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "meter_id": {
+          "type": "string"
+        },
+        "remaining": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "resets_at": {
+          "description": "RFC 3339.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "status": {
+          "description": "`ok`, `warning`, `exceeded`, or a word this version does not know.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "used": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "used_percent": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "window": {
+          "description": "An ISO 8601 duration, e.g. `PT5H` or `P7D`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "meter_id"
+      ],
+      "type": "object"
+    },
+    "QuotaPool": {
+      "description": "A limit the account shares across its sessions (ACP unstable\n`QuotaPool`): a plan's windows, a model's weekly window, credits.",
+      "properties": {
+        "label": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "meters": {
+          "default": [],
+          "items": {
+            "$ref": "#/$defs/QuotaMeter"
+          },
+          "type": "array"
+        },
+        "pool_id": {
+          "type": "string"
+        },
+        "state": {
+          "description": "`available`, `exhausted`, `unavailable`, or unknown.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "pool_id"
+      ],
+      "type": "object"
+    },
+    "QuotaReport": {
+      "description": "What a session's adapter last said about its account and its limits\n(redesign 2026-12 §8, §11.8): the whole snapshot each time, so the\ncollector keeps the latest per session and nothing is merged.",
+      "properties": {
+        "account": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentAccount"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Absent while the adapter has not answered `auth/status`, or is not\nsigned in."
+        },
+        "observed_at": {
+          "description": "When the host took this snapshot, RFC 3339.",
+          "type": "string"
+        },
+        "pools": {
+          "default": [],
+          "description": "Empty until the adapter has read a limit; a Claude adapter has none\nbefore its first turn.",
+          "items": {
+            "$ref": "#/$defs/QuotaPool"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "observed_at"
+      ],
+      "type": "object"
+    },
     "RecentProject": {
       "description": "A directory a session started or resumed in on the host (kernel spec\n§5.3).",
       "properties": {
@@ -7185,6 +7473,23 @@
             "project_root"
           ],
           "type": "object"
+        },
+        {
+          "description": "The account the session bills and its limits, as the adapter last\nreported them (redesign 2026-12 §8, §11.8): after the start, after\neach turn, and when the adapter pushes a change. A whole snapshot:\nthe collector keeps the latest per session.",
+          "properties": {
+            "kind": {
+              "const": "quota_status",
+              "type": "string"
+            },
+            "report": {
+              "$ref": "#/$defs/QuotaReport"
+            }
+          },
+          "required": [
+            "kind",
+            "report"
+          ],
+          "type": "object"
         }
       ]
     },
@@ -7649,6 +7954,32 @@
         "presumed_parked",
         "created_at",
         "last_event_at"
+      ],
+      "type": "object"
+    },
+    "SessionLeftovers": {
+      "description": "`GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a\ndelete left of a session that is a tombstone now. 404 for an id that\nwas never a session here.",
+      "properties": {
+        "host_transcript": {
+          "description": "The agent's own transcript on the host: each record the delete\nwrote, pending or final.",
+          "items": {
+            "$ref": "#/$defs/HostRemovalItem"
+          },
+          "type": "array"
+        },
+        "workspace": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/WorkspaceLeftover"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "host_transcript"
       ],
       "type": "object"
     },
@@ -8782,6 +9113,40 @@
       },
       "type": "object"
     },
+    "UsageAccounts": {
+      "description": "`GET /api/usage/accounts` (redesign 2026-12 §11.8).",
+      "properties": {
+        "accounts": {
+          "items": {
+            "$ref": "#/$defs/AccountUsage"
+          },
+          "type": "array"
+        },
+        "generated_at": {
+          "type": "string"
+        },
+        "hats": {
+          "items": {
+            "$ref": "#/$defs/HatAccount"
+          },
+          "type": "array"
+        },
+        "hosts_without_quota": {
+          "description": "Hosts whose version reports no account limits (no `unstable_quota`\ncapability), by id.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "accounts",
+        "hats",
+        "hosts_without_quota",
+        "generated_at"
+      ],
+      "type": "object"
+    },
     "UsageTotals": {
       "properties": {
         "cost": {
@@ -8989,6 +9354,86 @@
           "type": "object"
         }
       ]
+    },
+    "WorkspaceLeftover": {
+      "description": "A managed worktree a deleted session worked in (redesign 2026-12\n§11.5): the row of `session_workspaces` it belonged to, which outlives\nthe session.",
+      "properties": {
+        "branch": {
+          "description": "The branch checked out there.",
+          "type": "string"
+        },
+        "host_id": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "root": {
+          "description": "The worktree's directory on the host.",
+          "type": "string"
+        },
+        "state": {
+          "description": "The workspace's state (`ready`, `cleanup_pending`, `blocked`, …).",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "host_id",
+        "root",
+        "branch",
+        "state"
+      ],
+      "type": "object"
+    },
+    "WorkspacePreparationFailure": {
+      "description": "A worktree whose preparation failed on a session start (409\n`workspace_prep_failed`, as the error's `workspace`): it is kept, with\nwhat the command said, until it is started in, prepared again or removed.",
+      "properties": {
+        "branch": {
+          "type": "string"
+        },
+        "command": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "cwd": {
+          "description": "The session's directory inside the worktree.",
+          "type": "string"
+        },
+        "error": {
+          "type": "string"
+        },
+        "exit_code": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "output": {
+          "description": "The command's last output (stdout, then stderr), when it ran.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "root": {
+          "type": "string"
+        },
+        "workspace_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "workspace_id",
+        "root",
+        "branch",
+        "cwd",
+        "error"
+      ],
+      "type": "object"
     }
   },
   "$schema": "https://json-schema.org/draft/2020-12/schema",

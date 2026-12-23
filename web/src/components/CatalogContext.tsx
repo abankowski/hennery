@@ -3,7 +3,7 @@ import { useClient } from '../app-client'
 import { runtimeCatalog } from '../api/delegation'
 import { sessionDefaults } from '../api/defaults'
 import { catalogError } from '../api/errors'
-import type { HatSessionDefaults, HostCatalog, HostItem } from '../generated/protocol'
+import type { HatSessionDefaults, HostCatalog } from '../generated/protocol'
 import { usableCatalog } from '../lib/defaults'
 
 export interface LaunchContext {
@@ -44,13 +44,4 @@ export function useLaunchContext(host: string, agent: string, cwd: string, hat: 
     return () => { live = false; abort.abort() }
   }, [client, host, hostName, agent, cwd, hat, key, request, serial])
   return { ...(result?.request === request ? result : { key, state: 'loading' as const, catalog: null }), defaults: saved?.request === request ? saved.defaults : null, refresh: complete ? refresh : undefined, refreshing: complete && serial > 0 && (result?.request !== request || result.serial !== serial) }
-}
-export default function CatalogContext({ hosts, host, cwd, onHost, onCwd, onPreview, busy }: {
-  hosts: HostItem[]; host: string; cwd: string; onHost: (value: string) => void; onCwd: (value: string) => void; onPreview: () => void; busy: boolean
-}) {
-  return <section className="catalog-context" aria-label="Settings preview context"><div><h2>Preview on a host</h2><p className="hint">Agent defaults are read-only. A hat’s saved choices can differ on another host.</p></div>
-    <label>Host<select value={host} onChange={e => onHost(e.target.value)}><option value="">Choose a host</option>{hosts.map(h => <option key={h.host_id} value={h.host_id} disabled={!h.connected}>{h.name}{!h.connected ? ' · offline' : ''}</option>)}</select></label>
-    <label>Project path<input value={cwd} onChange={e => onCwd(e.target.value)} placeholder="Absolute project path" /></label>
-    <button className="btn btn-secondary" type="button" disabled={busy || !host || !cwd.trim()} onClick={onPreview}>{busy ? 'Loading preview…' : 'Preview settings'}</button>
-  </section>
 }

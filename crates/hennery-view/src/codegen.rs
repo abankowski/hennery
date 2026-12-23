@@ -7,9 +7,9 @@
 //! from its module, and the schema carries them among its `$defs`.
 
 use crate::api::{
-    ChildCounts, FamilyChild, FamilyLink, FamilyOperation, FamilyPage, FamilyQuestion, FamilySummary, ItemPage,
-    ItemRemoved, ReviewResult, SessionRemoved, SessionSummary, SummaryPage, TurnContent, UnseenActivity,
-    WaitingChanged,
+    ChildCounts, FamilyChild, FamilyLink, FamilyOperation, FamilyPage, FamilyQuestion, FamilySummary, HatWaiting,
+    ItemPage, ItemRemoved, ListCounts, ReviewResult, SessionRemoved, SessionSummary, SummaryPage, TurnContent,
+    UnseenActivity, WaitingChanged,
 };
 use crate::item::{
     Body, Field, FieldKind, FieldOption, Item, Location, Marker, MarkerKind, NativeSubagent, NativeSubagentState,
@@ -96,6 +96,8 @@ pub fn render_schema() -> String {
         SessionRemoved,
         TurnContent,
         WaitingChanged,
+        ListCounts,
+        HatWaiting,
         FamilyLink,
         ChildCounts,
         FamilySummary,
@@ -174,6 +176,8 @@ pub fn render_ts() -> String {
         SessionRemoved,
         TurnContent,
         WaitingChanged,
+        ListCounts,
+        HatWaiting,
         FamilyLink,
         ChildCounts,
         FamilySummary,

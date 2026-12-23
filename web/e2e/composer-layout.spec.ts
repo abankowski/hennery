@@ -43,6 +43,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       if (path.endsWith('/config')) { configRequest = route; return }
       if (path.endsWith('/prompt')) { promptCalls++; return json({ queue_id: 'next' }, 202) }
       if (path.endsWith('/cancel')) return json({ outcome: 'cancelled' }, 202)
+      if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
       if (path === '/api/delegation/attention') return json([])
       throw new Error(`Unmatched composer route: ${path}`)
     })
@@ -54,7 +55,7 @@ for (const viewport of [{ width: 320, height: 568 }, { width: 390, height: 844 }
       const composer = page.locator('.composer')
       const box = page.locator('.composer-box')
       const send = composer.getByRole('button', { name: 'Send', exact: true })
-      const stop = composer.getByRole('button', { name: 'Cancel', exact: true })
+      const stop = composer.getByRole('button', { name: 'Stop', exact: true })
       const settings = composer.getByRole('button', { name: 'Session settings', exact: true })
       await expect(stop).toBeVisible()
       const geometry = await box.evaluate(element => {

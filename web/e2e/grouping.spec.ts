@@ -29,6 +29,7 @@ for (const width of [1280, 1024, 390]) for (const theme of ['light', 'dark'] as 
     if (path === '/api/hats') return json([{ id: 'personal', name: 'Personal', colour: '#8050d0', created_at: ts, purging: false, default_for_new_hosts: false }])
     if (path === '/api/view/sessions') return json({ sessions: rows, epoch: 'list', revision: 1, waiting: 1 })
     if (path.startsWith('/api/stream/')) { streams.push(route); return }
+    if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
     if (path === '/api/delegation/attention' || path === '/api/push/subscriptions') return json([])
     const session = rows.find(row => path === `/api/sessions/${row.session_id}`)
     if (session) return json({ ...session, pending: [] })
@@ -47,66 +48,54 @@ for (const width of [1280, 1024, 390]) for (const theme of ['light', 'dark'] as 
     await page.goto(collector.origin + '/sessions')
     await expect(page.getByRole('heading', { name: 'Sessions', exact: true })).toBeVisible()
     await expect(page.locator('.project-toggle')).toHaveCount(2)
-    await expect(page.locator('.overview-counter')).toHaveText('12 sessions · 4 hosts')
     await expect(page.locator('.grp-path[title="/srv/projects/parser"]')).toHaveCount(1)
-    await expect(page.locator('.project-waiting')).toHaveAttribute('aria-label', '1 session needs you')
+    // The waiting worker sits in the "Needs you" box, out of its project.
+    await expect(page.locator('.s-ny [data-session-id="worker"]')).toHaveCount(1)
+    await expect(page.locator('.project-waiting')).toHaveCount(0)
     await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
     if (width >= 768) {
       await expect(page.locator('.attention-preview .preview-note')).toHaveCount(0)
       await expect(page.locator('.attention-preview .preview-error')).toHaveCount(0)
     }
     await capture(page, 'sessions', width, theme)
+    // Desktop: a popover; phone: a sheet with the sort inside.
+    const filters = async () => { await page.getByRole('button', { name: 'Filters', exact: true }).click(); await expect(page.getByRole('dialog', { name: width >= 768 ? 'Filters' : 'Session filters', exact: true })).toBeVisible() }
+    const closeFilters = async () => { if (width >= 768) await page.keyboard.press('Escape'); else await page.getByRole('button', { name: 'Close filters', exact: true }).click(); await expect(page.getByRole('dialog')).toHaveCount(0) }
     if (width >= 768) {
       expect((await page.getByRole('searchbox', { name: 'Search sessions', exact: true }).boundingBox())!.width).toBeGreaterThanOrEqual(120)
+      await filters()
       expect((await page.getByRole('combobox', { name: 'Host', exact: true }).boundingBox())!.width).toBeGreaterThanOrEqual(110)
       expect((await page.getByRole('combobox', { name: 'Lifecycle', exact: true }).boundingBox())!.width).toBeGreaterThanOrEqual(140)
       for (const label of ['Host', 'Lifecycle']) expect(await page.getByRole('combobox', { name: label, exact: true }).evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-      await expect(page.locator('.session-columns')).toHaveCount(1)
-      const columns = await page.locator('.session-columns').boundingBox(), firstGroup = await page.locator('.grp').first().boundingBox()
-      expect(Math.abs(columns!.x - firstGroup!.x)).toBeLessThanOrEqual(1)
-      const nameEdges = await page.evaluate(() => {
-        const range = document.createRange(); range.selectNodeContents(document.querySelector('.session-columns th')!)
-        return [range.getBoundingClientRect().left, document.querySelector('.session-table:not(.session-columns) .sess-name')!.getBoundingClientRect().left]
-      })
-      expect(Math.abs(nameEdges[0] - nameEdges[1])).toBeLessThanOrEqual(2)
-      // Rows under a project heading are indented: status under the folder icon, name under the project name.
+      await closeFilters()
+      // The folder icon sits over the status icons; the names start close to each other, as in the mockup.
       const indent = await page.evaluate(() => {
         const left = (selector: string) => document.querySelector(selector)!.getBoundingClientRect().left
-        return [left('.project-toggle > svg'), left('.project-rows .sess-led'), left('.project-toggle .project-name'), left('.project-rows .sess-name')]
+        return [left('.project-toggle > svg'), left('.project-group .srow .sess-led'), left('.project-toggle .project-name'), left('.project-group .srow .sess-name')]
       })
-      expect(Math.abs(indent[0] - indent[1])).toBeLessThanOrEqual(2); expect(Math.abs(indent[2] - indent[3])).toBeLessThanOrEqual(2)
-      const metrics = await page.locator('.overview-head').first().evaluate(header => {
-        const parts = [header.querySelector('h1')!, header.querySelector('.overview-counter')!, header.querySelector('.grouping-controls')!, header.querySelector('.btn-primary')!]
-        return { centers: parts.map(el => { const rect = el.getBoundingClientRect(); return rect.top + rect.height / 2 }), height: header.getBoundingClientRect().height, overflow: header.scrollWidth > header.clientWidth }
-      })
-      expect(Math.max(...metrics.centers) - Math.min(...metrics.centers)).toBeLessThanOrEqual(1)
-      expect(metrics.height).toBe(52); expect(metrics.overflow).toBe(false)
-      if (width === 1024) expect((await page.locator('.rail').boundingBox())!.width).toBe(240)
-      const counter = page.locator('.overview-counter')
-      await expect(counter).toHaveCSS('text-overflow', 'ellipsis')
-      // Stress the same counter with a larger inventory; its siblings retain one line.
-      await counter.evaluate(el => { el.textContent = '123456 sessions · 4321 hosts '.repeat(4) })
-      expect(await counter.evaluate(el => el.scrollWidth > el.clientWidth)).toBe(true)
-      expect(await page.locator('.overview-head').first().evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true)
-      await capture(page, 'counter-ellipsis', width, theme)
-      await counter.evaluate(el => { el.textContent = '12 sessions · 4 hosts' })
+      expect(Math.abs(indent[0] - indent[1])).toBeLessThanOrEqual(2); expect(Math.abs(indent[2] - indent[3])).toBeLessThanOrEqual(8)
+      if (width === 1024) expect((await page.locator('.rail').boundingBox())!.width).toBe(224)
     } else {
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width)
-      for (const label of ['Hat', 'Host', 'Project', 'Nothing']) expect((await page.getByRole('radio', { name: label, exact: true }).locator('..').boundingBox())!.height).toBeGreaterThanOrEqual(44)
-      await page.getByRole('button', { name: 'Filters', exact: true }).click()
-      await expect(page.getByRole('dialog', { name: 'Session filters', exact: true })).toBeVisible()
+      await filters()
+      for (const label of ['Sort', 'Host', 'Lifecycle', 'Group', 'Group by']) expect((await page.getByRole('combobox', { name: label, exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
       await capture(page, 'filters', width, theme)
+      await closeFilters()
     }
-    await expect(page.locator('.grp-count')).toHaveText('1 need you · 4 running · 12 total')
+    await expect(page.locator('.grp-count')).toHaveText('4 running · 11 total')
     await expect(page.locator('.project-summary').filter({ hasText: /^\d+ running · \d+ sessions$/ })).toHaveCount(2)
-    await page.getByRole('radio', { name: 'Started', exact: true }).check()
-    await page.getByRole('radio', { name: 'Host', exact: true }).check()
-    await page.getByRole('radio', { name: 'Nothing', exact: true }).check()
+    const prefer = async (sort: string, group: string, subgroup: string) => {
+      if (width < 768) await filters()
+      await page.getByRole('combobox', { name: 'Sort', exact: true }).selectOption(sort)
+      if (width >= 768) await filters()
+      await page.getByRole('combobox', { name: 'Group', exact: true }).selectOption(group)
+      await page.getByRole('combobox', { name: 'Group by', exact: true }).selectOption(subgroup)
+      await closeFilters()
+    }
+    await prefer('started', 'host', 'none')
     await expect(page.locator('.project-toggle')).toHaveCount(0)
     expect(await page.evaluate(() => ['hennery.group', 'hennery.subgroup', 'hennery.sort'].map(key => localStorage.getItem(key)))).toEqual(['host', 'none', 'started'])
-    await page.getByRole('radio', { name: 'Hat', exact: true }).check()
-    await page.getByRole('radio', { name: 'Project', exact: true }).check()
-    if (width === 390) await page.getByRole('button', { name: 'Close filters', exact: true }).click()
+    await prefer('started', 'hat', 'project')
     const parser = page.locator('.project-toggle').filter({ has: page.locator('.grp-path[title="/srv/projects/parser"]') })
     await parser.click()
     await expect(parser).toHaveAttribute('aria-expanded', 'false')
@@ -120,10 +109,11 @@ for (const width of [1280, 1024, 390]) for (const theme of ['light', 'dark'] as 
     await expect(page.locator('[data-session-id="coordinator"]')).toHaveCount(1)
     // Remount uses the persisted preferences, without another scope or list stream.
     await page.reload()
-    await expect(page.getByRole('radio', { name: 'Hat', exact: true })).toBeChecked()
-    await expect(page.getByRole('radio', { name: 'Project', exact: true })).toBeChecked()
-    if (width === 390) await page.getByRole('button', { name: 'Filters', exact: true }).click()
-    await expect(page.getByRole('radio', { name: 'Started', exact: true })).toBeChecked()
+    if (width < 768) await filters()
+    await expect(page.getByRole('combobox', { name: 'Sort', exact: true })).toHaveValue('started')
+    if (width >= 768) await filters()
+    await expect(page.getByRole('combobox', { name: 'Group', exact: true })).toHaveValue('hat')
+    await expect(page.getByRole('combobox', { name: 'Group by', exact: true })).toHaveValue('project')
     expect(unmatched).toEqual([])
   } finally { for (const stream of streams) await stream.abort().catch(() => {}); await context.close() }
 })

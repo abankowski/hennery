@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { useClient } from '../app-client'
 import { json, stubServer, FULL } from '../test-server'
+import { BUSY_LIMIT_MS, OVERDUE } from './ui/useOverdue'
 
 const STEP_UP = { code: 'step_up_required', message: 'm' }
 
@@ -51,8 +52,8 @@ describe('the step-up dialog', () => {
     })
     const dialog = await open(server)
     expect(dialog).toHaveAttribute('aria-modal', 'true')
-    expect(screen.getByLabelText('Your password')).toHaveFocus()
-    await userEvent.type(screen.getByLabelText('Your password'), 'correct horse battery')
+    expect(screen.getByLabelText('Password')).toHaveFocus()
+    await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('done'))
     expect(screen.queryByRole('dialog')).toBeNull()
@@ -69,7 +70,7 @@ describe('the step-up dialog', () => {
       'POST /api/auth/step-up/password': json(401, { code: 'invalid_password', message: 'm' }),
     })
     await open(server)
-    await userEvent.type(screen.getByLabelText('Your password'), 'wrong')
+    await userEvent.type(screen.getByLabelText('Password'), 'wrong')
     await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
     expect(await screen.findByRole('alert')).toHaveTextContent('Wrong password.')
     expect(screen.getByRole('dialog')).toBeInTheDocument()
@@ -115,6 +116,28 @@ describe('the step-up dialog', () => {
     await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('StepUpCancelled'))
   })
 
+  it('ignores Escape and the close button while the confirmation runs', async () => {
+    let release!: () => void
+    const server = stubServer({
+      'GET /api/capabilities': json(200, FULL),
+      'POST /api/hosts/pairing-codes': [json(403, STEP_UP), json(201, { code: 'x' })],
+      'POST /api/auth/step-up/password': () => new Promise<Response>(resolve => { release = () => resolve(new Response(null, { status: 204 })) }),
+    })
+    await open(server)
+    await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(release).toBeDefined())
+    await userEvent.keyboard('{Escape}')
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+    await userEvent.click(screen.getByRole('button', { name: 'Close' }))
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('')
+    release()
+    await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('done'))
+    expect(screen.queryByRole('dialog')).toBeNull()
+  })
+
   it('offers the passkey first when there is one, and confirms with it', async () => {
     vi.stubGlobal('PublicKeyCredential', function PublicKeyCredential() {})
     const get = vi.fn(async () => ({ toJSON: () => ({ id: 'cred' }) }))
@@ -129,7 +152,7 @@ describe('the step-up dialog', () => {
       'POST /api/auth/step-up/passkey/finish': new Response(null, { status: 204 }),
     })
     await open(server)
-    await userEvent.click(await screen.findByRole('button', { name: 'Confirm with passkey' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Use passkey' }))
     await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('done'))
     expect(server.sent.find((s) => s.path === '/api/auth/step-up/passkey/finish')?.body).toEqual({
       ceremony_id: 's-1',
@@ -147,17 +170,50 @@ describe('step-up focus containment', () => {
       'POST /api/hosts/pairing-codes': json(403, STEP_UP),
     })
     const dialog = await open(server)
-    const password = screen.getByLabelText('Your password')
+    const password = screen.getByLabelText('Password')
     await userEvent.type(password, 'password')
     const confirm = screen.getByRole('button', { name: 'Confirm' })
+    const close = within(dialog).getByRole('button', { name: 'Close' })
     confirm.focus()
     await userEvent.tab()
-    expect(password).toHaveFocus()
+    expect(close).toHaveFocus()
     await userEvent.tab({ shift: true })
     expect(confirm).toHaveFocus()
     await userEvent.click(dialog.parentElement!)
     expect(dialog).toHaveFocus()
     await userEvent.tab()
+    expect(close).toHaveFocus()
+    await userEvent.tab()
     expect(password).toHaveFocus()
+  })
+})
+
+describe('a confirmation that never answers', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('says after a while that the outcome is unknown and lets itself close; the late answer changes nothing', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let release!: () => void
+    const server = stubServer({
+      'GET /api/capabilities': json(200, FULL),
+      'POST /api/hosts/pairing-codes': [json(403, STEP_UP), json(201, { code: 'x' })],
+      'POST /api/auth/step-up/password': () => new Promise<Response>(resolve => { release = () => resolve(new Response(null, { status: 204 })) }),
+    })
+    await open(server)
+    await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(release).toBeDefined())
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+    await act(() => vi.advanceTimersByTimeAsync(BUSY_LIMIT_MS))
+    expect(within(screen.getByRole('dialog')).getByText(OVERDUE, { exact: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('StepUpCancelled'))
+    // The answer comes late: nothing is confirmed, and the request is not sent again.
+    release()
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('StepUpCancelled')
+    expect(server.sent.filter(s => s.path === '/api/hosts/pairing-codes')).toHaveLength(1)
   })
 })

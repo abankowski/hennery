@@ -14,12 +14,19 @@ export function SettingsSummary({ trigger, summary, expanded, open, warning = fa
 export default function ComposerSettings({ trigger, close, children }: { trigger: RefObject<HTMLButtonElement | null>; close: () => void; children: ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   const desktop = useMediaQuery('(min-width: 768px)')
-  const [position, setPosition] = useState<{ left: number; bottom: number }>()
+  const [position, setPosition] = useState<{ left: number; top?: number; bottom?: number; maxHeight: number }>()
   const { trap } = useModalLayer(ref)
   useLayoutEffect(() => {
     const place = () => {
       const rect = trigger.current?.getBoundingClientRect()
-      if (rect) setPosition({ left: Math.max(12, Math.min(rect.right - 360, innerWidth - 372)), bottom: innerHeight - rect.top + 8 })
+      if (!rect) return
+      // Above the trigger as long as it fits there, otherwise below it: a
+      // fixed panel that overflows the top of the viewport cannot be reached.
+      const left = Math.max(12, Math.min(rect.right - 360, innerWidth - 372))
+      const above = rect.top - 20, below = innerHeight - rect.bottom - 20
+      const wanted = Math.min(innerHeight * 0.7, 640)
+      if (above >= wanted || above >= below) setPosition({ left, bottom: innerHeight - rect.top + 8, maxHeight: Math.min(wanted, above) })
+      else setPosition({ left, top: rect.bottom + 8, maxHeight: Math.min(wanted, below) })
     }
     place(); window.addEventListener('resize', place)
     return () => window.removeEventListener('resize', place)

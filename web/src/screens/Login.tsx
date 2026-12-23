@@ -1,21 +1,24 @@
-import { AppearanceOptions } from '../components/ui/Appearance'
-// Sign in (frontend spec §3, client view spec D6): "Sign in with passkey"
-// first, the password second. The passkey's ceremony is started when the
-// page loads, so the button's click can open the browser's prompt at once;
-// a 409 (`no_passkeys`, `passkeys_unavailable`) hides the button. A 429
-// disables the password for its `Retry-After`.
-import { useCallback, useEffect, useState, type FormEvent } from 'react'
+// Sign in (frontend spec §3, client view spec D6; redesign 2026-12 §2): one
+// card, "Sign in with passkey" first, the password second. The passkey's
+// ceremony is started when the page loads, so the button's click can open the
+// browser's prompt at once; a 409 (`no_passkeys`, `passkeys_unavailable`)
+// hides the button. A 429 disables the password for its `Retry-After`, with
+// a callout counting the wait down; the passkey keeps working meanwhile.
+import { useCallback, useEffect, useId, useState, type FormEvent } from 'react'
 import { finishPasskeyLogin, getOptions, logIn, startPasskeyLogin } from '../api/auth'
 import { ApiFailure, messageOf } from '../api/errors'
 import { safeNext } from '../api/next'
 import { passkeysSupported, wasDismissed } from '../api/webauthn'
 import type { PasskeyCeremony } from '../generated/protocol'
 import { useClient } from '../app-client'
+import { AuthCard } from '../components/AuthCard'
+import { Icon } from '../components/ui'
 import { navigate, useLocation } from '../router'
 
 export default function Login() {
   const client = useClient()
   const { search } = useLocation()
+  const passwordId = useId()
   const [ceremony, setCeremony] = useState<PasskeyCeremony | null>(null)
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -90,53 +93,70 @@ export default function Login() {
       signedIn()
     } catch (err) {
       if (err instanceof ApiFailure && err.code === 'rate_limited') {
+        // The callout below says it, with the wait; no second message.
         const at = Date.now()
         setNow(at)
         setWaitUntil(at + (err.retryAfter ?? 60) * 1000)
-      }
-      setError(messageOf(err))
+      } else setError(messageOf(err))
     } finally {
       setBusy(false)
     }
   }
 
   return (
-    <main className="auth">
-      <div className="auth-card">
-        <div className="brand-name">hennery</div>
-        <h1>Sign in</h1>
-        {ceremony && (
-          <>
-            <button type="button" className="btn btn-primary auth-passkey" onClick={withPasskey} disabled={busy}>
-              Sign in with passkey
-            </button>
-            <p className="auth-or">or with your password</p>
-          </>
-        )}
-        <form onSubmit={withPassword}>
-          <label className="field">
-            <span className="field-label">Password</span>
-            <input
-              className="text-input"
-              type="password"
-              autoComplete="current-password"
-              required
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-            />
-          </label>
-          {error && (
-            <p className="form-error" role="alert">
-              <bdi>{error}</bdi>
+    <AuthCard title="Sign in to Hennery">
+      {waiting > 0 && (
+        <div className="ui-callout ui-callout-fail" role="alert">
+          <Icon name="exclamation-circle" size={18} />
+          <div>
+            <p>
+              <strong>Too many wrong passwords.</strong>
             </p>
-          )}
-          {waiting > 0 && <p role="status">You can try again in {waiting} s.</p>}
-          <button type="submit" className={ceremony ? 'btn btn-ghost' : 'btn btn-primary'} disabled={busy || waiting > 0}>
-            Sign in
+            <p>
+              Try again in {waiting} {waiting === 1 ? 'second' : 'seconds'}.{ceremony ? ' A passkey still works.' : ''}
+            </p>
+          </div>
+        </div>
+      )}
+      {ceremony && (
+        <>
+          <button type="button" className="btn btn-primary auth-b" onClick={withPasskey} disabled={busy}>
+            <Icon name="finger-print" size={18} />
+            Sign in with passkey
           </button>
-        </form>
-        <AppearanceOptions />
-      </div>
-    </main>
+          <div className="auth-or">
+            <span>or</span>
+          </div>
+        </>
+      )}
+      <form onSubmit={withPassword}>
+        <div className="field">
+          <label className="field-label" htmlFor={passwordId}>
+            Password
+          </label>
+          <input
+            id={passwordId}
+            className="text-input"
+            type="password"
+            autoComplete="current-password"
+            required
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </div>
+        {error && (
+          <p className="form-error" role="alert">
+            <bdi>{error}</bdi>
+          </p>
+        )}
+        <button
+          type="submit"
+          className={ceremony ? 'btn btn-secondary auth-b' : 'btn btn-primary auth-b'}
+          disabled={busy || waiting > 0}
+        >
+          Sign in
+        </button>
+      </form>
+    </AuthCard>
   )
 }

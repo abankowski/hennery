@@ -150,6 +150,10 @@ pub(crate) struct Driver {
     fallback: Arc<Mutex<Option<String>>>,
     lifecycle: Arc<Mutex<Lifecycle>>,
     root_session: Arc<Mutex<Option<String>>>,
+    /// The adapter advertised `quota` in `initialize` (ACP unstable
+    /// `quota/status`), and `auth.status` (`auth/status`).
+    quota_advertised: Arc<std::sync::atomic::AtomicBool>,
+    auth_status_advertised: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Driver {
@@ -165,7 +169,18 @@ impl Driver {
             fallback: Arc::new(Mutex::new(None)),
             lifecycle: Arc::default(),
             root_session: Arc::default(),
+            quota_advertised: Arc::default(),
+            auth_status_advertised: Arc::default(),
         }
+    }
+
+    /// Whether the adapter advertised `quota/status` and `auth/status`
+    /// (redesign 2026-12 §11.8); false before `initialize` is answered.
+    pub fn quota_advertised(&self) -> (bool, bool) {
+        (
+            self.quota_advertised.load(Ordering::SeqCst),
+            self.auth_status_advertised.load(Ordering::SeqCst),
+        )
     }
 
     /// Managed profiles retain their existing steering feature across protocol
@@ -496,6 +511,9 @@ impl Driver {
             .get("protocolVersion")
             .and_then(Value::as_u64)
             .ok_or_else(Error::invalid_params)?;
+        let (quota, auth_status) = crate::quota::advertised(&response);
+        self.quota_advertised.store(quota, Ordering::SeqCst);
+        self.auth_status_advertised.store(auth_status, Ordering::SeqCst);
         if !matches!(selected, 1 | 2)
             || (!self.prefer_v2 && selected != 1)
             || (self.prefer_v2 && !self.allow_v1 && selected != 2)

@@ -45,7 +45,7 @@ pub const SILENT_UPDATES: [&str; 8] = [
 
 /// Event kinds that make no item: the session's own state, shown by the
 /// session list and the header.
-pub const SILENT_EVENTS: [&str; 15] = [
+pub const SILENT_EVENTS: [&str; 16] = [
     "session_seen",
     "sidebar_pin_changed",
     "family_changed",
@@ -59,6 +59,7 @@ pub const SILENT_EVENTS: [&str; 15] = [
     "config_applied",
     "git_state",
     "project_root",
+    "quota_status",
     // Its `operator_closed` is the divider.
     "session_closed",
     // Its `session_parked` is the divider.

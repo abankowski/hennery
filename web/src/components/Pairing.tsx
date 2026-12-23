@@ -1,18 +1,21 @@
-// "Add host" (frontend spec §8, kernel spec §4.1): a one-time pairing code,
-// minted behind a step-up, and the exact command that pairs a machine with
-// it, with a countdown to its expiry.
+// "Add a host" (frontend spec §8, kernel spec §4.1, redesign 2026-12
+// `HostPair`): a one-time pairing code, minted behind a step-up, and the
+// exact command that pairs a machine with it, with a countdown to its
+// expiry, in a dialog over the Hosts page.
 //
 // The code is shown once. It lives in the Hosts screen's state and this
-// panel only: never in the address bar, the title, storage or the console.
+// dialog only: never in the address bar, the title, storage or the console.
 // It is dropped from the page when it expires, when a new host pairs, and
-// when the panel closes or unmounts. Expired or paired, the code is spent:
-// the panel tells Hosts, which drops it and offers "Add host" again while
-// the panel still says what happened.
+// when the dialog closes or unmounts. Expired or paired, the code is spent:
+// the dialog tells Hosts, which drops it and offers a new one while the
+// dialog still says what happened.
 import { useEffect, useRef, useState } from 'react'
 import { hosts as listHosts } from '../api/manage'
 import { useClient } from '../app-client'
 import type { HostItem } from '../generated/protocol'
 import { Text } from '../lib/text'
+import Dialog from './Dialog'
+import { Button, Icon } from './ui'
 
 /** A code is dead 600 s after minting (kernel spec §4.1): the countdown
  *  never shows more, whatever the clocks say. */
@@ -36,10 +39,16 @@ interface Props {
   onPaired: () => void
   /** The code expired or a host paired with it: it is of no use now. */
   onSpent: () => void
+  /** A new code is wanted in place of the spent one. */
+  onAgain: () => void
+  /** Whether a new code is being minted. */
+  minting?: boolean
   onClose: () => void
+  /** Where focus goes back to when the dialog closes. */
+  returnTo?: HTMLElement | null
 }
 
-export default function Pairing({ minted, onPaired, onSpent, onClose }: Props) {
+export default function Pairing({ minted, onPaired, onSpent, onAgain, minting = false, onClose, returnTo }: Props) {
   const client = useClient()
   const [stage, setStage] = useState<Stage>({ kind: 'live' })
   // Counted from the answer's arrival, on the monotonic clock: the server's
@@ -105,35 +114,24 @@ export default function Pairing({ minted, onPaired, onSpent, onClose }: Props) {
     }
   }, [client, waiting])
 
+  const command = minted ? `hennery host join ${minted.publicUrl} ${minted.code}` : ''
+  const copy = () => {
+    if (!navigator.clipboard?.writeText) { setCopied('Copy unavailable. Select the command above to copy it.'); return }
+    void navigator.clipboard.writeText(command).then(() => setCopied('Command copied.'), () => setCopied('Copy unavailable. Select the command above to copy it.'))
+  }
+  const footer = stage.kind === 'live'
+    ? <Button variant="ghost" onClick={onClose}>Hide the code</Button>
+    : <><Button variant="ghost" onClick={onClose}>Close</Button>{stage.kind === 'expired' && <Button variant="primary" onClick={onAgain} disabled={minting}>New code</Button>}</>
   return (
-    <section className="card pairing" aria-labelledby="pairing-title">
-      <h2 id="pairing-title" className="card-title">
-        Add a host
-      </h2>
+    <Dialog title="Add a host" onClose={onClose} footer={footer} returnTo={returnTo}>
       {stage.kind === 'live' && minted && (
-        <div className="pairing-live">
-          <div className="pairing-summary">
-            <h3>Pairing code</h3>
-            <p className="pairing-code"><code>{minted.code}</code></p>
-            <p>Valid for <span role="timer" aria-live="off">{formatLeft(left)}</span>, and once only.</p>
-            <p role="status" className="hint">Waiting for the host… Closing this hides the code; it stays valid until it expires.</p>
-          </div>
-          <div className="pairing-instructions">
-          <ol className="pair-steps"><li>Open a terminal on the new machine with hennery installed.</li><li>Run the command below, then start the host service.</li></ol>
-          <pre className="command" aria-label="Pairing command">
-            <code>{`hennery host join ${minted.publicUrl} ${minted.code}`}</code>
-          </pre>
-          <button type="button" className="btn btn-ghost btn-sm" onClick={() => {
-            if (!navigator.clipboard?.writeText) { setCopied('Copy unavailable. Select the command above to copy it.'); return }
-            void navigator.clipboard.writeText(`hennery host join ${minted.publicUrl} ${minted.code}`).then(() => setCopied('Command copied.'), () => setCopied('Copy unavailable. Select the command above to copy it.'))
-          }}>Copy command</button>
-          {copied && <p role="status">{copied}</p>}
-          <p className="hint">
-            Leave the code out and <code>host join</code> asks for it instead, which keeps it out of your shell
-            history.
-          </p>
-          </div>
-        </div>
+        <>
+          <ol className="pair-steps"><li>Open a terminal on the new computer, with Hennery installed.</li><li>Run this command:</li></ol>
+          <div className="cmd"><code aria-label="Pairing command">{command}</code><Button small variant="secondary" aria-label="Copy command" onClick={copy}><Icon name="clipboard-document" size={14} />Copy</Button></div>
+          {copied && <p role="status" className="ns-note">{copied}</p>}
+          <p className="ns-note"><Icon name="clock" size={16} /><span>The code works once, for <span role="timer" aria-live="off">{formatLeft(left)}</span> more. Without the code in the command, Hennery asks for it, so it stays out of your shell history.</span></p>
+          <p className="waitl" role="status"><i aria-hidden="true" />Waiting for the computer to connect</p>
+        </>
       )}
       {stage.kind === 'expired' && <p role="status">The code has expired. Add a host again for a new one.</p>}
       {stage.kind === 'paired' && (
@@ -141,12 +139,7 @@ export default function Pairing({ minted, onPaired, onSpent, onClose }: Props) {
           Paired: <Text>{stage.host.name}</Text>
         </p>
       )}
-      <div className="card-actions">
-        <button type="button" className="btn btn-ghost btn-sm" onClick={onClose}>
-          Close
-        </button>
-      </div>
-    </section>
+    </Dialog>
   )
 }
 

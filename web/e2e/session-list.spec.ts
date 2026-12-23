@@ -36,6 +36,7 @@ for (const width of [1280, 390]) for (const count of [1, 100]) test(`${count} ch
       return json({ summary: parent, children: all.slice(offset, offset + 20).map(summary => ({ summary, operations: [], questions: [], routing: 'active' })), next_cursor: all.length > offset + 20 ? String(offset + 20) : undefined, questions: [] })
     }
     if (path === '/api/stream/view/sessions/parent') { streams.push(route); return }
+    if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
     if (path === '/api/delegation/attention' || path === '/api/push/subscriptions') return json([])
     unmatched.push(path); return route.fulfill({ status: 404, contentType: 'application/json', body: '{"code":"not_found"}' })
   })
@@ -68,27 +69,33 @@ for (const width of [1280, 390]) for (const count of [1, 100]) test(`${count} ch
     visible = [...visible.slice(1), visible[0]]
     await expect(links.locator('.sess-name')).toHaveText(visible)
     expect(await before.evaluate(elements => elements.every(el => el.isConnected))).toBe(true)
+    // Grouping lives in the Filters popover (desktop) or sheet (phone).
+    const filters = async () => { await page.getByRole('button', { name: 'Filters', exact: true }).click(); await expect(page.getByRole('dialog', { name: width === 1280 ? 'Filters' : 'Session filters', exact: true })).toBeVisible() }
+    const closeFilters = async () => { if (width === 1280) await page.keyboard.press('Escape'); else await page.getByRole('button', { name: 'Close filters', exact: true }).click(); await expect(page.getByRole('dialog')).toHaveCount(0) }
+    await filters()
     for (const grouping of ['host', 'hat']) {
-      await page.getByRole('radio', { name: grouping === 'host' ? 'Host' : 'Hat', exact: true }).check()
+      await page.getByRole('combobox', { name: 'Group', exact: true }).selectOption(grouping)
       await expect(links.locator('.sess-name')).toHaveText(visible)
       expect(await page.evaluate(() => localStorage.getItem('hennery.group'))).toBe(grouping)
     }
-    await page.getByRole('radio', { name: 'Project', exact: true }).check()
+    await page.getByRole('combobox', { name: 'Group by', exact: true }).selectOption('project')
     await expect(page.locator('.grp-path')).toHaveAttribute('title', '/srv/project')
     await expect(links.locator('.sess-name')).toHaveText(visible)
-    await page.getByRole('radio', { name: 'Nothing', exact: true }).check()
+    await page.getByRole('combobox', { name: 'Group by', exact: true }).selectOption('none')
     await expect(page.locator('.project-toggle')).toHaveCount(0)
-    const host = page.locator('[data-session-id="parent"] [data-label="Host"] bdi')
-    const model = page.locator('[data-session-id="parent"] [data-label="Agent / model"] bdi')
+    await closeFilters()
+    const host = page.locator('[data-session-id="parent"] .sess-machine > bdi')
+    const model = page.locator('[data-session-id="parent"] .sess-agent > bdi')
     await expect(host).toHaveAttribute('title', hostname)
     await expect(model).toHaveAttribute('title', base.model!)
-    await expect(model).toHaveText('Claude · Haiku 4.5')
+    await expect(model).toHaveText('Claude')
+    await expect(page.locator('[data-session-id="parent"] .sess-agent small')).toHaveText('Haiku 4.5')
     if (width === 1280) expect(await host.evaluate(el => { const css = getComputedStyle(el); return css.whiteSpace === 'nowrap' && css.textOverflow === 'ellipsis' && el.scrollWidth > el.clientWidth })).toBe(true)
-    if (width === 390) await page.getByRole('button', { name: 'Filters', exact: true }).click()
-    await page.getByRole('button', { name: 'Hide closed', exact: true }).click()
+    await filters()
+    await page.getByRole('switch', { name: 'Hide closed', exact: true }).click()
     await expect(page.getByText(`↳ ${count + 1} children`, { exact: true })).toBeVisible()
     await expect(page.locator('[data-session-id="closed"]')).toHaveCount(1)
-    if (width === 390) await page.getByRole('button', { name: 'Close filters', exact: true }).click()
+    await closeFilters()
     await page.getByRole('link', { name: `Show all ${count + 1} children`, exact: true }).click()
     await expect(page).toHaveURL(collector.origin + '/sessions/parent?family=1')
     const family = page.getByRole('region', { name: 'Session family', exact: true })

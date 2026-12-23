@@ -14,6 +14,7 @@
 // `mode` is left at fetch's default, `cors`: with it a same-origin `POST`
 // carries `Origin`, which the server requires, under the page's
 // `Referrer-Policy: no-referrer`.
+import type { WorkspacePreparationFailure } from '../generated/protocol'
 import { ApiFailure, Unauthenticated, retryAfterSeconds } from './errors'
 import { loginHref } from './next'
 import { navigationGate } from '../pwa/navigation'
@@ -142,22 +143,37 @@ export class Client {
 
 async function errorBody(
   response: Response,
-): Promise<{ code?: string; message?: string; session_id?: string } | undefined> {
+): Promise<{ code?: string; message?: string; session_id?: string; workspace?: WorkspacePreparationFailure } | undefined> {
   try {
     const body: unknown = await response.json()
     if (body && typeof body === 'object') {
-      const { code, message, session_id } = body as Record<string, unknown>
+      const { code, message, session_id, workspace } = body as Record<string, unknown>
       return {
         code: typeof code === 'string' ? code : undefined,
         message: typeof message === 'string' ? message : undefined,
         // A start whose delivery is unknown names the session it created.
         session_id: typeof session_id === 'string' ? session_id : undefined,
+        // A start refused `workspace_prep_failed` names the worktree it kept.
+        workspace: keptWorkspace(workspace),
       }
     }
   } catch {
     // Not JSON: the status speaks for itself.
   }
   return undefined
+}
+
+/** The kept worktree of a refused start, if the body carries a whole one. */
+function keptWorkspace(value: unknown): WorkspacePreparationFailure | undefined {
+  if (!value || typeof value !== 'object') return undefined
+  const w = value as Record<string, unknown>
+  if (typeof w.workspace_id !== 'string' || typeof w.root !== 'string' || typeof w.branch !== 'string' || typeof w.cwd !== 'string' || typeof w.error !== 'string') return undefined
+  return {
+    workspace_id: w.workspace_id, root: w.root, branch: w.branch, cwd: w.cwd, error: w.error,
+    command: typeof w.command === 'string' ? w.command : undefined,
+    output: typeof w.output === 'string' ? w.output : undefined,
+    exit_code: typeof w.exit_code === 'number' ? w.exit_code : undefined,
+  }
 }
 
 async function isStepUpRequired(response: Response): Promise<boolean> {

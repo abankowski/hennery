@@ -5,15 +5,30 @@ import type { SessionDetail } from '../generated/protocol'
 import { forgetAllAttachments, heldFor, hold } from '../lib/attachments'
 import { loadDraft, saveDraft } from '../lib/drafts'
 import { json } from '../test-stream'
+import { clearToasts, useToasts } from '../lib/toasts'
+import { navigate } from '../router'
 import SessionView from './Session'
-import { FAST, sessionServer, type Opts } from './test-session'
+import { FAST, detailOf, sessionServer, type Opts } from './test-session'
 
 const WAIT = { timeout: 5000 }
 
 beforeEach(() => {
   sessionStorage.clear()
   forgetAllAttachments()
+  clearToasts()
+  navigate('/sessions/s1')
 })
+
+/** The toasts' texts, for the tests that expect one. */
+function ToastTexts() {
+  const toasts = useToasts()
+  return <ul aria-label="Toasts">{toasts.map(toast => <li key={toast.id}>{toast.text}</li>)}</ul>
+}
+const left = () => [...document.querySelectorAll('.left li')].map(li => [li.querySelector('strong'), li.querySelector('div > span')].map(text).join(' '))
+/** A detail that answers 410 `deleted` once `gone` says so. */
+function tombstone(gone: () => boolean) {
+  return () => gone() ? json({ code: 'deleted', message: 'gone' }, 410) : json(detailOf('s1'))
+}
 
 const PARK_HOST = () => json([{ host_id: 'h1', name: 'build-box', capabilities: ['park'], connected: true }])
 
@@ -166,22 +181,38 @@ describe('SessionView: deleting the session', () => {
     return { dialog, r }
   }
 
-  it('asks first, then deletes; the view says so, the list drops it, and its draft and images go', async () => {
+  it('asks first, then deletes; an unsent draft is what is left: kept, shown, with Copy; the images go', async () => {
     saveDraft('s1', 'half written')
     hold('s1', { attachments: [{ n: 1, file: new File(['x'], 'a.png', { type: 'image/png' }) }], nextN: 2 })
     const r = await show()
     await confirmDelete(r)
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)).toBeInTheDocument()
+    expect(await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)).toBeInTheDocument()
     expect(r.changes()).toEqual(['DELETE /api/sessions/s1'])
     expect(screen.queryByRole('dialog')).toBeNull()
-    expect(document.querySelector('.delete-note')).toBeNull()
+    expect(screen.getByRole('heading', { name: 'What is left' })).toBeInTheDocument()
+    expect(left()).toEqual(['You had not sent a message half written'])
+    expect(screen.getByRole('button', { name: 'Copy' })).toBeInTheDocument()
     await waitFor(() => expect(r.onRemoved).toHaveBeenCalledWith('s1'))
-    expect(loadDraft('s1')).toBe('')
+    expect(loadDraft('s1')).toBe('half written')
     expect(heldFor('s1').attachments).toEqual([])
-    // Nothing more is read of it: its stream is closed.
+    // Nothing more is read of it: its stream is closed, and nothing asks
+    // the server what is left: the delete's own answer said.
     expect(r.streams[0].cancelled).toBe(true)
+    expect(r.of('/api/sessions/s1/leftovers')).toHaveLength(0)
     // The menu that opened the dialog is gone: focus goes to the way back.
-    await waitFor(() => expect(screen.getByRole('link', { name: 'Back to sessions' })).toHaveFocus())
+    await waitFor(() => expect(screen.getByRole('link', { name: 'All sessions' })).toHaveFocus())
+    expect(screen.getByRole('link', { name: 'New session' })).toHaveAttribute('href', '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fproject')
+  })
+
+  it('a delete that left nothing goes back to the list, with a toast', async () => {
+    const r = await show()
+    render(<ToastTexts />)
+    await confirmDelete(r)
+    await waitFor(() => expect(location.pathname).toBe('/sessions'), WAIT)
+    expect(within(screen.getByRole('list', { name: 'Toasts' })).getByRole('listitem')).toHaveTextContent('project was deleted.')
+    expect(screen.queryByRole('heading', { name: /was deleted$/ })).toBeNull()
+    await waitFor(() => expect(r.onRemoved).toHaveBeenCalledWith('s1'))
+    expect(r.streams[0].cancelled).toBe(true)
   })
 
   it('while a delete runs, Delete is disabled: the menu cannot start a second one', async () => {
@@ -219,7 +250,7 @@ describe('SessionView: deleting the session', () => {
       },
     )
     await confirmDelete(r)
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)).toBeInTheDocument()
+    await waitFor(() => expect(location.pathname).toBe('/sessions'), WAIT)
     expect(r.changes()).toEqual(['DELETE /api/sessions/s1', 'DELETE /api/sessions/s1'])
   })
 
@@ -227,28 +258,28 @@ describe('SessionView: deleting the session', () => {
     [
       'partial',
       { state: 'partial', remaining: [{ kind: 'transcript', count: 2, reason: 'denied' }], notes: [] },
-      'The agent’s own transcript on the host was removed only in part: 2 entries are left there.',
+      'Claude’s own transcript was removed only in part on build-box Some of it stays there. The agent’s own transcript on the host was removed only in part: 2 entries are left there.',
     ],
     [
       'pending (host offline)',
       { state: 'pending', pending: 'host_offline', remaining: [], notes: [] },
-      'The agent’s own transcript on the host is not removed yet: the host is offline; it is removed when the host is back.',
+      'Claude’s own transcript is still on build-box Hennery deletes it when the host connects. The agent’s own transcript on the host is not removed yet: the host is offline; it is removed when the host is back.',
     ],
     [
       'pending (attached)',
       { state: 'pending', pending: 'attached', remaining: [], notes: [] },
-      'The agent’s own transcript on the host is not removed yet: the agent still has it open; it is tried again when the host next connects.',
+      'Claude’s own transcript is still on build-box Hennery deletes it when the host connects. The agent’s own transcript on the host is not removed yet: the agent still has it open; it is tried again when the host next connects.',
     ],
     [
       'pending (no reason)',
       { state: 'pending', remaining: [], notes: [] },
-      'The agent’s own transcript on the host is not removed yet: it is tried again when the host next connects.',
+      'Claude’s own transcript is still on build-box Hennery deletes it when the host connects. The agent’s own transcript on the host is not removed yet: it is tried again when the host next connects.',
     ],
-  ])('a delete whose transcript removal is %s says so', async (_, transcript, words) => {
+  ])('a delete whose transcript removal is %s lists it under What is left', async (_, transcript, words) => {
     const r = await show({}, { remove: () => json({ host_transcript: transcript }) })
     await confirmDelete(r)
-    await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)
-    expect([...document.querySelectorAll('p.delete-note')].map(text)).toEqual([words])
+    await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)
+    expect(left()).toEqual([words])
   })
 
   it('shows the notes the host gave, as text', async () => {
@@ -257,23 +288,30 @@ describe('SessionView: deleting the session', () => {
       { remove: () => json({ host_transcript: { state: 'removed', remaining: [], notes: ['<b>logs</b> are kept'] } }) },
     )
     await confirmDelete(r)
-    await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)
-    const notes = document.querySelector('ul.delete-note')
-    expect(text(notes)).toBe('<b>logs</b> are kept')
-    expect(notes?.querySelector('b')).toBeNull()
+    await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)
+    expect(left()).toEqual(['Claude’s own transcript was removed on build-box, with a note <b>logs</b> are kept'])
+    expect(document.querySelector('.left b')).toBeNull()
   })
 
-  it('a server that answers 204 deletes with nothing to say', async () => {
+  it('a kept worktree is what is left: its branch, and the way to the worktrees', async () => {
+    const r = await show({}, { remove: () => json({ host_transcript: { state: 'removed', remaining: [], notes: [] }, workspace: { id: 'w1', host_id: 'h1', root: '/srv/wt/payout', branch: 'payout-retries', state: 'ready' } }) })
+    await confirmDelete(r)
+    await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)
+    expect(left()).toEqual(['The branch payout-retries is kept Its worktree is removed when nobody uses it. See worktrees'])
+    expect(screen.getByRole('link', { name: 'See worktrees' })).toHaveAttribute('href', '/settings/worktrees')
+  })
+
+  it('a server that answers 204 deletes with nothing to say: back to the list', async () => {
     const r = await show({}, { remove: () => new Response(null, { status: 204 }) })
     await confirmDelete(r)
-    await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)
-    expect(document.querySelector('.delete-note')).toBeNull()
+    await waitFor(() => expect(location.pathname).toBe('/sessions'), WAIT)
+    expect(screen.queryByRole('heading', { name: /was deleted/ })).toBeNull()
   })
 
-  it('a session gone already (404) shows as deleted', async () => {
+  it('a session gone already (404) counts as deleted: back to the list', async () => {
     const r = await show({}, { remove: () => json({ code: 'not_found', message: 'no such session' }, 404) })
     await confirmDelete(r)
-    expect(await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)).toBeInTheDocument()
+    await waitFor(() => expect(location.pathname).toBe('/sessions'), WAIT)
     await waitFor(() => expect(r.onRemoved).toHaveBeenCalledWith('s1'))
   })
 
@@ -289,29 +327,56 @@ describe('SessionView: deleting the session', () => {
     const { dialog } = await confirmDelete(r)
     expect(text(await within(dialog).findByRole('alert', {}, WAIT))).toBe(words)
     expect(screen.getByRole('dialog')).toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'This session was deleted' })).toBeNull()
+    expect(screen.queryByRole('heading', { name: /was deleted/ })).toBeNull()
+    expect(location.pathname).toBe('/sessions/s1')
     expect(r.onRemoved).not.toHaveBeenCalled()
   })
 
   it('says what the delete left on the host even when the stream said the session was removed first', async () => {
     let answer: (r: Response) => void = () => {}
-    const r = await show({}, { remove: () => new Promise<Response>((done) => (answer = done)) })
+    let gone = false
+    const r = await show({}, {
+      remove: () => new Promise<Response>((done) => (answer = done)),
+      detail: tombstone(() => gone),
+      leftovers: () => json({ host_transcript: [{ id: 'f1', host_id: 'h1', session_id: 's1', agent: 'claude', state: 'pending', attempts: 1, created_at: '2026-10-02T10:00:00.000Z' }] }),
+    })
     await confirmDelete(r)
     await waitFor(() => expect(r.changes()).toEqual(['DELETE /api/sessions/s1']), WAIT)
+    gone = true
     act(() => r.streams[0].event('session_removed', { session_id: 's1' }))
-    await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)
     await act(async () => answer(json({ host_transcript: { state: 'pending', pending: 'no_reply', remaining: [], notes: [] } })))
+    await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)
     await waitFor(() =>
-      expect([...document.querySelectorAll('p.delete-note')].map(text)).toEqual([
-        'The agent’s own transcript on the host is not removed yet: the host did not answer in time; it is tried again when the host next connects.',
+      expect(left()).toEqual([
+        'Claude’s own transcript is still on build-box Hennery deletes it when the host connects. The agent’s own transcript on the host is not removed yet: the host did not answer in time; it is tried again when the host next connects.',
       ]),
     )
   })
 
-  it('a session the stream says was removed leaves the list too', async () => {
-    const r = await show()
+  it('a session the stream says was removed leaves the list too, and asks the server what is left', async () => {
+    let gone = false
+    const r = await show({}, {
+      detail: tombstone(() => gone),
+      leftovers: () => json({ host_transcript: [{ id: 'f1', host_id: 'h1', session_id: 's1', agent: 'claude', state: 'pending', attempts: 1, created_at: '2026-10-02T10:00:00.000Z' }], workspace: { id: 'w1', host_id: 'h1', root: '/srv/wt', branch: 'wt-branch', state: 'ready' } }),
+    })
+    gone = true
     act(() => r.streams[0].event('session_removed', { session_id: 's1' }))
-    await screen.findByRole('heading', { name: 'This session was deleted' }, WAIT)
+    await screen.findByRole('heading', { name: 'project was deleted' }, WAIT)
+    await waitFor(() => expect(r.onRemoved).toHaveBeenCalledWith('s1'))
+    expect(left()).toEqual([
+      'Claude’s own transcript is still on build-box Hennery deletes it when the host connects.',
+      'The branch wt-branch is kept Its worktree is removed when nobody uses it. See worktrees',
+    ])
+  })
+
+  it('a session the stream says was removed, which the server no longer knows, is no session at this address', async () => {
+    let gone = false
+    const r = await show({}, { detail: () => gone ? json({ code: 'not_found', message: 'no' }, 404) : json(detailOf('s1')) })
+    gone = true
+    act(() => r.streams[0].event('session_removed', { session_id: 's1' }))
+    await screen.findByRole('heading', { name: 'No session at this address' }, WAIT)
+    expect(screen.getByText('s1')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Find a session' })).toHaveAttribute('href', '/sessions?search=1')
     await waitFor(() => expect(r.onRemoved).toHaveBeenCalledWith('s1'))
   })
 })

@@ -1,5 +1,7 @@
 import { useSessionName } from './SessionNames'
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Icon, StatusBadge, type Status } from './ui'
+import { statusOf } from '../lib/status'
 import { acknowledgeAttention, attentionPage, type OperatorAttention } from '../api/attention'
 import { messageOf } from '../api/errors'
 import { questionCard, sessionDetail } from '../api/view'
@@ -19,8 +21,8 @@ function PermissionChoices({ question, book }: { question: Extract<Item, { kind:
   const delivery = deliveryOf(question, local, hostAway)
   const request = question.request
   if (request.type !== 'permission') return null
-  return <div className="preview-choices"><p className="preview-question preview-permission"><bdi>{request.title || 'Permission request'}</bdi></p>
-    {delivery.controls && <div className="q-opts">{request.options.map(option => <button key={option.option_id} type="button" className={'btn btn-sm ' + (option.option_kind === 'allow_once' ? 'btn-primary' : 'btn-secondary')} disabled={delivery.busy} onClick={() => void book.answer(question, { option_id: option.option_id })}>{option.name}</button>)}</div>}
+  return <div className="preview-choices">
+    {delivery.controls && <div className="q-opts">{request.options.map((option, index) => <button key={option.option_id} type="button" className={'btn ' + (option.option_kind === 'allow_once' ? 'btn-primary' : 'btn-secondary')} disabled={delivery.busy} onClick={() => void book.answer(question, { option_id: option.option_id })}>{option.name}{index < 9 && <kbd aria-hidden="true">{index + 1}</kbd>}</button>)}</div>}
     {!delivery.controls && <p role="status">{delivery.text}</p>}
     {delivery.error && <p role="alert" className="form-error"><bdi>{delivery.error}</bdi></p>}
     {local?.phase === 'uncertain' && <button className="btn btn-ghost" type="button" onClick={() => void book.checkAnswer(question)}>Refresh question</button>}
@@ -99,7 +101,62 @@ export function AttentionPreviews({ children }: { children: ReactNode }) {
   }, [])
   return <Context.Provider value={reader}>{children}</Context.Provider>
 }
-export default function AttentionPreview({ session }: { session: SessionSummary }) {
+type Held = { reader: PreviewReader; session: SessionSummary; value?: Preview; error?: string }
+/** What is known of a session's request: read through the visit's reader
+ *  once `active`; `null` outside `AttentionPreviews` or before the read. */
+function usePreview(session: SessionSummary, active: boolean): Held | null {
+  const reader = useContext(Context)
+  const [state, setState] = useState<Held | null>(null)
+  useEffect(() => {
+    if (!reader || !active) return
+    let live = true
+    reader.read(session).then(value => { if (live) setState({ reader, session, value }) }, error => { if (live) setState({ reader, session, error: messageOf(error) }) })
+    return () => { live = false }
+  }, [reader, active, session])
+  return state?.reader === reader && state?.session.session_id === session.session_id ? state : null
+}
+
+export interface RequestKind {
+  /** The card's chip: what the session asks for. */
+  chip: string
+  tone: Status
+  /** One line for a list row: the question, or the reason. */
+  line: string
+  /** The question text or permission title, once read. */
+  text?: string
+}
+/** How a waiting session is described, from its summary and what was read
+ *  of its request (the summary alone before the read). */
+export function requestKind(session: SessionSummary, held: Held | null): RequestKind {
+  const question = held?.value?.question, request = question?.request
+  if (request?.type === 'permission') {
+    const text = request.title || 'Permission request'
+    return { chip: 'Asks to run a command', tone: 'wait', line: `Wants to run ${text}`, text }
+  }
+  if (request?.type === 'elicitation') return { chip: 'Asks you', tone: 'wait', line: request.message, text: request.message }
+  const attention = held?.value?.attention
+  if (attention) {
+    const text = attentionReason(attention.reason)
+    return { chip: attention.reason === 'child_failed' ? 'Child failed' : session.lifecycle === 'failed' ? 'Failed' : 'Worth a look', tone: session.lifecycle === 'failed' || attention.reason === 'child_failed' ? 'fail' : 'warn', line: text, text }
+  }
+  if (session.question_waits) return { chip: 'Asks you', tone: 'wait', line: statusOf(session).label }
+  if (session.lifecycle === 'failed') return { chip: 'Failed', tone: 'fail', line: session.failure_reason || 'Failed' }
+  return { chip: statusOf(session).label, tone: 'wait', line: statusOf(session).label }
+}
+/** Which Needs you group a session belongs to: one asking a question waits
+ *  for an answer; anything else is worth a look. */
+export function waitsForAnswer(session: SessionSummary): boolean {
+  return session.question_waits
+}
+
+/** A list row's "doing" line for a session waiting on you: the question,
+ *  once read through the visit's reader. */
+export function AttentionLine({ session }: { session: SessionSummary }) {
+  const held = usePreview(session, true)
+  return <bdi>{requestKind(session, held).line}</bdi>
+}
+
+export default function AttentionPreview({ session, title, meta, time }: { session: SessionSummary; title?: ReactNode; meta?: ReactNode; time?: ReactNode }) {
   const scope = useSessionScope(), client = useClient()
   const dismissed = scope?.isAttentionDismissed(session.session_id) ?? false
   const [dismissing, setDismissing] = useState(false)
@@ -107,25 +164,18 @@ export default function AttentionPreview({ session }: { session: SessionSummary 
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const name = useSessionName(session, session.session_id)
-  const reader = useContext(Context), box = useRef<HTMLDivElement>(null)
+  const box = useRef<HTMLDivElement>(null)
   const [visible, setVisible] = useState(typeof IntersectionObserver === 'undefined')
-  const [state, setState] = useState<{ reader: PreviewReader; session: SessionSummary; value?: Preview; error?: string } | null>(null)
   useEffect(() => {
     if (typeof IntersectionObserver === 'undefined') return
     const observer = new IntersectionObserver(entries => setVisible(entries.some(e => e.isIntersecting)))
     if (box.current) observer.observe(box.current)
     return () => observer.disconnect()
   }, [])
-  useEffect(() => {
-    if (!reader || (!visible && !dismissed)) return
-    let live = true
-    reader.read(session).then(value => { if (live) setState({ reader, session, value }) }, error => { if (live) setState({ reader, session, error: messageOf(error) }) })
-    return () => { live = false }
-  }, [reader, visible, dismissed, session])
-  const held = state?.reader === reader && state?.session.session_id === session.session_id ? state : null
+  const held = usePreview(session, visible || dismissed)
   const question = held?.value?.question
   const request = question?.request
-  const title = request?.type === 'permission' ? request.title || 'Permission request' : request?.type === 'elicitation' ? request.message : undefined
+  const kind = requestKind(session, held)
   const attention = held?.value?.attention
   const key = question ? `pending:${question.pending_id}:${session.operator_attention}` : attention ? `attention:${attention.id}:${attention.reason}:${session.operator_attention}` : held ? `session:${session.last_event_at}:${session.operator_attention}` : undefined
   const reportKey = scope?.reportAttentionKey
@@ -142,14 +192,21 @@ export default function AttentionPreview({ session }: { session: SessionSummary 
   }
   const target = question ? `${sessionPath(session.session_id)}?pending=${encodeURIComponent(question.pending_id)}` : sessionPath(session.session_id)
   const openLabel = request?.type === 'elicitation' ? 'Open to answer' : 'Open'
+  const permission = !!question && request?.type === 'permission'
   return <div ref={box} className="attention-preview">
-    <button type="button" className="attention-dismiss" aria-label={dismissed ? 'Restore' : 'Dismiss'} title={attention ? 'Acknowledge this attention' : 'Dismiss in this browser'} disabled={!key || dismissing} onClick={() => void dismiss()}>{dismissed ? '↶' : '×'}</button>
-    {question && request?.type === 'permission' ? <InlinePermission key={question.pending_id} question={question} session={session} /> : title && <p className="preview-question preview-elicitation"><bdi>{title}</bdi></p>}
-    {held?.value?.attention && <p><bdi>{attentionReason(held.value.attention.reason)}</bdi></p>}
-    {held?.value?.partial && !held.value.attention && <p>More attention records are available in the session.</p>}
+    <header className="nyc-h"><StatusBadge status={kind.tone}>{kind.chip}</StatusBadge>{session.lifecycle === 'closed' && <span className="attention-closed">Closed</span>}{time && <span className="nyc-time">{time}</span>}</header>
+    <h2><Link data-session-link to={target} className="nyc-title">{title ?? <bdi>{name.text}</bdi>}</Link></h2>
+    {meta}
+    {permission ? <pre className="cmdb preview-question preview-permission"><bdi>{kind.text}</bdi></pre> : kind.text && <p className={'preview-question' + (request?.type === 'elicitation' ? ' preview-elicitation' : '')}><bdi>{kind.text}</bdi></p>}
+    {held?.value?.partial && !held.value.attention && <p className="preview-note">More attention records are available in the session.</p>}
     {held?.error && <p className="preview-error">Preview unavailable: <bdi>{held.error}</bdi></p>}
     {!held && <p className="preview-note">Open the session to review the current request.</p>}
     {dismissError && <p role="alert" className="form-error">{dismissError}</p>}
-    <div className="preview-actions"><Link data-session-link to={target} className="btn btn-primary" aria-label={`${openLabel} ${name.text}`}>{openLabel}</Link>{attention && !dismissed && <button className="btn btn-ghost" type="button" disabled={dismissing} onClick={() => void dismiss()}>Acknowledge</button>}</div>
+    <footer className="preview-actions nyc-f">
+      {permission && <InlinePermission key={question.pending_id} question={question} session={session} />}
+      <Link data-session-link to={target} className={'btn ' + (!permission && request?.type === 'elicitation' ? 'btn-primary' : 'btn-secondary')} aria-label={`${openLabel} ${name.text}`}>{request?.type === 'elicitation' ? 'Answer' : 'Open'}</Link>
+      {attention && !dismissed && <button className="btn btn-ghost" type="button" disabled={dismissing} onClick={() => void dismiss()}>Acknowledge</button>}
+      <button type="button" className="btn btn-ghost attention-dismiss" aria-label={dismissed ? 'Restore' : 'Dismiss'} title={attention ? 'Acknowledge this attention' : 'Dismiss in this browser'} disabled={!key || dismissing} onClick={() => void dismiss()}>{dismissed ? <><Icon name="arrow-path" size={14} />Restore</> : 'Dismiss'}</button>
+    </footer>
   </div>
 }

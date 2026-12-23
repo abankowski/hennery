@@ -94,5 +94,5 @@ export function McpBadge({ link = false }: { link?: boolean } = {}) {
   const errors = scope?.data?.filter(c => c.status === 'error').length ?? 0
   if (auth + errors === 0) return null
   const badge = <span className="mcp-attention" aria-label={`${auth} may need sign-in, ${errors} are failing, from the last gateway report`}><span className={auth > 0 ? 'mcp-auth-count' : 'mcp-error-count'}>{auth + errors} need attention</span></span>
-  return link ? <Link to="/mcp" className="mcp-attention-link">{badge}</Link> : badge
+  return link ? <Link to="/settings/mcp" className="mcp-attention-link">{badge}</Link> : badge
 }

@@ -3,6 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, expect, it, vi } from 'vitest'
 import App from '../App'
 import { useLoadedSessions } from '../app-actions'
+import { navigate } from '../router'
 import { json, liveStream, routed, type LiveStream } from '../test-stream'
 import type { SessionSummary } from '../generated/view'
 
@@ -36,7 +37,8 @@ it('App-mounted command host subscribes to the existing loaded session map and c
   await waitFor(() => expect(output).toHaveTextContent('No shared sessions'))
   act(() => streams[0].event('session_upsert', summary, 'e:4'))
   await waitFor(() => expect(output).toHaveTextContent('Shared session'))
-  await userEvent.click(screen.getByRole('button', { name: 'Sign out' }))
+  act(() => navigate('/more'))
+  await userEvent.click(await screen.findByRole('button', { name: 'Sign out' }))
   await waitFor(() => expect(location.pathname).toBe('/login'))
   await waitFor(() => expect(output).toHaveTextContent('No shared sessions'))
   expect(streams[0].cancelled).toBe(true)
@@ -48,10 +50,11 @@ it('command host has an empty map in gateway mode without session reads', async 
   render(<App fetchImpl={server.fetch} />)
   await screen.findByRole('navigation', { name: 'More navigation' })
   expect(await screen.findByRole('status', { name: 'Command host sessions' })).toHaveTextContent('No shared sessions')
-  expect(server.calls.map(c => c.path)).toEqual(['/api/capabilities'])
+  // More reads what its status lines show (passkeys, logins): no session read.
+  expect(server.calls.map(c => c.path).sort()).toEqual(['/api/auth/passkeys', '/api/auth/sessions', '/api/capabilities'])
 })
 
-it.each([false, true])('Defaults is advertised in rail and More only with its capability: %s', async enabled => {
+it.each([false, true])('the agent pages are advertised in the Settings menu and More only with their capability: %s', async enabled => {
   history.replaceState(null, '', '/more')
   const server = routed(({ path }) => {
     if (path === '/api/capabilities') return json({ mode: 'full', features: enabled ? ['session_defaults'] : [] })
@@ -61,8 +64,10 @@ it.each([false, true])('Defaults is advertised in rail and More only with its ca
     return json({}, 404)
   })
   render(<App fetchImpl={server.fetch} />)
-  for (const name of ['Main navigation', 'More navigation']) {
-    const nav = await screen.findByRole('navigation', { name })
-    expect(within(nav).queryAllByRole('link', { name: 'Defaults' })).toHaveLength(enabled ? 1 : 0)
-  }
+  const more = await screen.findByRole('navigation', { name: 'More navigation' })
+  expect(within(more).queryAllByRole('link', { name: /^(Claude|Codex)/ })).toHaveLength(enabled ? 2 : 0)
+  act(() => navigate('/settings'))
+  const menu = await screen.findByRole('navigation', { name: 'Settings' })
+  expect(within(menu).queryAllByRole('link', { name: 'Claude' })).toHaveLength(enabled ? 1 : 0)
+  expect(within(menu).queryAllByRole('link', { name: 'Codex' })).toHaveLength(enabled ? 1 : 0)
 })

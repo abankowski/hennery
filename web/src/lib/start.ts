@@ -129,14 +129,14 @@ export function startNoticeText(notice: StartNotice): string {
 
 /** `/new?host=<host>&cwd=<cwd>`: New Session with the host and the project
  *  filled in. Both are encoded; `readNewSessionPrefill` reads them back. */
-export function newSessionHref(host: string, cwd: string): string {
-  return `/new?${new URLSearchParams({ host, cwd }).toString()}`
+export function newSessionHref(host: string, cwd: string, agent?: string): string {
+  return `/new?${new URLSearchParams({ host, cwd, ...(agent ? { agent } : {}) }).toString()}`
 }
 
-/** The host and the project a `/new` link names (`newSessionHref`). */
-export function readNewSessionPrefill(search: string): { host?: string; cwd?: string } {
+/** The host, the project and the agent a `/new` link names (`newSessionHref`). */
+export function readNewSessionPrefill(search: string): { host?: string; cwd?: string; agent?: string } {
   const query = new URLSearchParams(search)
-  return { host: query.get('host') ?? undefined, cwd: query.get('cwd') ?? undefined }
+  return { host: query.get('host') ?? undefined, cwd: query.get('cwd') ?? undefined, agent: query.get('agent') ?? undefined }
 }
 
 /** Read-back of a newly created session, bounded independently of API latency.

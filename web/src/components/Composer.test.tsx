@@ -422,14 +422,14 @@ describe('Composer: a turn in flight', () => {
     type('follow-up')
     expect(sendButton()).toHaveAttribute('title', 'Send to the current turn if it is still running')
     expect(screen.getByRole('button', { name: 'Send' })).toBeEnabled()
-    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Stop' })).toBeInTheDocument()
     fireEvent.keyDown(textarea(), { key: 'Enter', ctrlKey: true })
     await waitFor(() => expect(c.prompts()).toHaveLength(1))
   })
 
-  it('offers Send, not Cancel, when idle', () => {
+  it('offers Send, not Stop, when idle', () => {
     mount()
-    expect(screen.queryByRole('button', { name: 'Cancel' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Stop' })).toBeNull()
     expect(sendButton()).toBeInTheDocument()
   })
 
@@ -440,7 +440,7 @@ describe('Composer: a turn in flight', () => {
     ['interrupted', 'The turn was interrupted: the session was parked or closed, or its agent exited.'],
   ])('cancel outcome %s is said as it was', async (outcome, words) => {
     const c = mount(() => json({ turn_id: 't1', outcome }, 202), { session: { lifecycle: 'active', activity: 'running' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(await screen.findByText(words, undefined, WAIT)).toBeInTheDocument()
     expect(c.posts.map((p) => p.path)).toEqual(['/api/sessions/s1/cancel'])
   })
@@ -450,13 +450,13 @@ describe('Composer: a turn in flight', () => {
     [409, 'host_offline', 'The host is offline: the turn cannot be stopped from here until it is back.'],
   ])('cancel refused with %i %s says why', async (status, code, words) => {
     mount(() => json({ code, message: 'srv-x' }, status), { session: { lifecycle: 'active', activity: 'running' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(await screen.findByText(words, undefined, WAIT)).toBeInTheDocument()
   })
 
   it.each(['no_open_turn', 'not_running'])('cancel refused with %s says nothing was running', async (code) => {
     mount(() => json({ code, message: 'srv-x' }, 409), { session: { lifecycle: 'active', activity: 'running' } })
-    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
     expect(await screen.findByText('Nothing was running.', undefined, WAIT)).toBeInTheDocument()
   })
 })
@@ -1147,7 +1147,7 @@ it('keeps Send disabled while configuration is pending and explains a missing ad
   expect(trigger).toHaveFocus()
 })
 
-it('keeps a config operation above phone tabs and the closed sheet, with the draft and Cancel available', async () => {
+it('keeps a config operation above phone tabs and the closed sheet, with the draft and Stop available', async () => {
   vi.stubGlobal('matchMedia', vi.fn((query: string) => ({ matches: query === '(max-width: 1023px)', addEventListener() {}, removeEventListener() {} })))
   let finish!: (response: Response) => void
   const c = mount((_, path) => path.endsWith('/config') ? new Promise<Response>(resolve => { finish = resolve }) : json({ outcome: 'cancelled' }, 202), { initialCatalog: catalogOf(), session: { lifecycle: 'active', activity: 'running' } })
@@ -1161,7 +1161,7 @@ it('keeps a config operation above phone tabs and the closed sheet, with the dra
   fireEvent.click(screen.getByRole('button', { name: 'Close session details' }))
   expect(trigger).toHaveFocus()
   expect(sendButton()).toBeDisabled()
-  expect(screen.getByRole('button', { name: /^Cancel$/ })).toBeEnabled()
+  expect(screen.getByRole('button', { name: /^Stop$/ })).toBeEnabled()
   type('Still editable')
   fireEvent.click(trigger)
   expect(screen.getByRole('tab', { name: 'Details' })).toHaveAttribute('aria-selected', 'true')

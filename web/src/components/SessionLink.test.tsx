@@ -171,11 +171,12 @@ describe('the session’s header, from the list (F-4)', () => {
     render(<App fetchImpl={s.fetch} />)
     await titled('Task a')
     const list = await screen.findByRole('complementary', { name: 'Views' })
-    expect(within(list).getByRole('link', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 3 sessions · 0 need you')
+    expect(within(list).getByRole('button', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 3 sessions · 0 need you')
     await waitFor(() => expect(s.itemStreams).toHaveLength(1))
     // The item stream says so; the list stream has not yet.
     act(() => s.itemStreams[0].event('session_removed', { session_id: 'a' }))
-    expect(await within(main()).findByRole('heading', { name: 'This session was deleted' })).toBeInTheDocument()
+    // This server still answers for it: no tombstone, so no session here.
+    expect(await within(main()).findByRole('heading', { name: 'No session at this address' })).toBeInTheDocument()
     act(() => navigate('/sessions'))
     const overview = await screen.findByRole('region', { name: 'Session list' })
     expect(within(overview).queryByText('Task a', { exact: true })).toBeNull()
@@ -256,7 +257,7 @@ describe('a session’s link (F-11, F-19)', () => {
     await waitFor(() => expect(s.listStreams).toHaveLength(1))
     act(() => s.listStreams[0].event('session_upsert', summary('newest', { last_event_at: '2026-10-02T12:00:00.000Z' }), 'e1:2'))
     const views = await rail()
-    await waitFor(() => expect(within(views).getByRole('link', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 4 sessions · 0 need you'))
+    await waitFor(() => expect(within(views).getByRole('button', { name: 'All hats' })).toHaveAttribute('title', 'All hats · 4 sessions · 0 need you'))
     expect(location.pathname).toBe('/sessions/a-old')
     expect(title()).toHaveTextContent('Task a-old')
   })
@@ -306,15 +307,11 @@ describe('a session’s link (F-11, F-19)', () => {
 
   // jsdom applies no media query: the rules themselves. The way back is
   // hidden by default and shown under 768 px by a later rule.
-  it('has its way back shown under 768 px', () => {
+  it('gives its way back a 44 px target under 768 px', () => {
     const css = readFileSync(join(process.cwd(), 'src/styles/session.css'), 'utf8').replace(/\s+/g, ' ')
-    const hidden = css.indexOf('.back-btn { display:none; }')
-    expect(hidden).toBeGreaterThan(-1)
     const mobile = /@media \(max-width:767px\) \{((?:[^{}]*\{[^}]*\})*)[^{}]*\}/g
-    const shownAfter = [...css.matchAll(mobile)].some(
-      (m) => (m.index ?? 0) > hidden && /\.back-btn \{[^}]*display:flex/.test(m[1]),
-    )
-    expect(shownAfter).toBe(true)
+    const sized = [...css.matchAll(mobile)].some((m) => /\.session-head\.phone-head \.back-btn[^{]*\{[^}]*width:44px;[^}]*height:44px/.test(m[1]))
+    expect(sized).toBe(true)
   })
 })
 

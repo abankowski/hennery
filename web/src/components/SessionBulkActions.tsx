@@ -11,6 +11,7 @@ import { closeTargets, type BulkCloseTarget, type CloseRetryPlan } from '../lib/
 import { sessionPath, type RowSelection } from './SessionRow'
 import { Link } from '../router'
 import ConfirmDialog from './ConfirmDialog'
+import { Icon } from './ui'
 import { useListSessionActions } from './SessionListActions'
 
 type Confirmation = { scope: string; targets: readonly BulkCloseTarget[]; retry?: CloseRetryPlan; reads?: ReadonlyMap<string, SessionSummary | undefined> }
@@ -144,13 +145,13 @@ export default function SessionBulkActions({ enabled, scopeKey, sessions, hosts,
   const controls: Controls = {
     busy: enabled && busy,
     selectionFor: session => enabled && selecting ? { checked: selection.selectedIds.has(session.session_id), disabled: busy, onCheckedChange: checked => { setNotice(''); selection.setChecked(targetOf(session), checked) } } : undefined,
-    selectButton: enabled && !selecting ? <button ref={selectButton} type="button" className="btn btn-ghost" onClick={() => { menu?.setOpen(false); setSelecting(true); setNotice('') }}>Select sessions</button> : null,
+    selectButton: enabled && !selecting ? <button ref={selectButton} type="button" className="btn btn-ghost" aria-label="Select sessions" onClick={() => { menu?.setOpen(false); setSelecting(true); setNotice('') }}>Select</button> : null,
     panel: enabled && <>
-      {selecting && <div className="bulk-toolbar" role="group" aria-label="Selected session actions" ref={region} tabIndex={-1}>
+      {selecting && <div className="bulk-toolbar selb" role="group" aria-label="Selected session actions" ref={region} tabIndex={-1}>
         <strong role="status">{selection.targets.length} selected</strong>
         <button ref={closeButton} type="button" className="btn btn-primary" disabled={busy || !selection.targets.length || !!cooldown} onClick={() => void prepare()}>Close selected</button>
         <button type="button" className="btn btn-ghost" disabled={busy || !selection.targets.length} onClick={selection.clear}>Clear selection</button>
-        <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => { selection.clear(); setSelecting(false); requestAnimationFrame(() => selectButton.current?.focus()) }}>Done</button>
+        <button type="button" className="btn btn-ghost btn-icon selb-done" aria-label="Done" title="Done" disabled={busy} onClick={() => { selection.clear(); setSelecting(false); requestAnimationFrame(() => selectButton.current?.focus()) }}><Icon name="x-mark" size={16} /></button>
         {busy && <span role="status">{preparing ? 'Checking selection…' : 'Working… Leaving stops requests not yet sent.'}</span>}
       </div>}
       {notice && <p className="list-note" role="status">{notice}</p>}

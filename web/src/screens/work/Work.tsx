@@ -1,24 +1,20 @@
-import { useEffect, useState } from 'react'
+// Work (redesign 2026-12 §7): a list of tickets beside the open ticket. The
+// rail's hat switch scopes the list ('' is every hat, read across hats); a
+// link may name a ticket's hat. A phone shows the list, or the ticket, as a
+// page of its own with the hat switch on the list page. Project rules are a
+// page; New ticket, Add source and New source are dialogs over the list.
+import { useEffect, useRef } from 'react'
 import { useClient } from '../../app-client'
-import {
-  listTickets,
-  priorityLabels,
-  shortId,
-  statusLabel,
-  workApi,
-  workLink,
-  type Runner,
-  type Ticket,
-  type WorkRule,
-} from '../../api/work'
+import { listTicketsAcross, workApi, workLink, type Ticket, type WorkRule } from '../../api/work'
+import type { HatItem } from '../../generated/protocol'
 import { useSessionScope } from '../../components/SessionScope'
-import { Button, Input, Select, Textarea } from '../../components/ui'
+import { Button, Icon } from '../../components/ui'
+import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useResource } from '../../hooks/useResource'
 import { Link, navigate, useLocation } from '../../router'
-import { TicketDetail, TicketEditor, TicketBadge } from './Ticket'
-import { ProjectRules, TakeOver } from './Rules'
-import { useWorkMutation } from './useWorkMutation'
-import WorkMarkdown from './WorkMarkdown'
+import { TicketDetail, TicketDialog } from './Ticket'
+import { ProjectRules, SourceDialog } from './Rules'
+import WorkList from './WorkList'
 import '../../styles/work.css'
 
 export default function Work() {
@@ -26,47 +22,39 @@ export default function Work() {
   const { search } = useLocation()
   const params = new URLSearchParams(search)
   const hats = scope?.hats
-  const hat = params.get('hat') || scope?.hat || hats?.find((h) => h.default_for_new_hosts)?.id || hats?.[0]?.id
-  if (!hats)
+  const railHat = scope?.hat ?? ''
+  const hatParam = params.get('hat')
+  // A new hat in the rail closes what a link opened in another hat.
+  const lastRail = useRef(railHat)
+  useEffect(() => {
+    if (lastRail.current === railHat) return
+    lastRail.current = railHat
+    if (hatParam || params.get('ticket') || params.get('view')) navigate('/work')
+  })
+  if (!hats) return <p className="list-note" role="status">Loading hats…</p>
+  if (hats.length === 0)
     return (
-      <p className="work-loading" role="status">
-        Loading hats…
-      </p>
+      <section className="wk-page"><div className="empty"><span className="gone-i"><Icon name="rectangle-stack" size={22} /></span><h2>No hats yet</h2><p>Work keeps tickets per hat. Add a hat in Settings first.</p></div></section>
     )
-  const known = hats.find((h) => h.id === hat)
-  if (!known || !hat)
+  const named = hatParam ? hats.find((h) => h.id === hatParam) : undefined
+  if (hatParam && !named)
     return (
-      <section className="work-page">
-        <h1>Work</h1>
-        <p role="status">Choose an available hat to see its tickets.</p>
-        {hats.map((h) => (
-          <Link key={h.id} to={workLink(h.id)}>
-            {h.name}
-          </Link>
-        ))}
+      <section className="wk-page">
+        <div className="empty"><span className="gone-i"><Icon name="rectangle-stack" size={22} /></span><h2>That hat is not available</h2><p role="status">Choose one of your hats to see its tickets.</p>
+          <div className="gone-a">{hats.map((h) => <Link key={h.id} className="btn btn-secondary" to={workLink(h.id)}>{h.name}</Link>)}</div></div>
       </section>
     )
-  return (
-    <section className="work-page">
-      <div className="work-heading">
-        <h1>Work</h1>
-        <Select label="Hat" value={hat} onChange={(e) => navigate(workLink(e.target.value))}>
-          {hats.map((h) => (
-            <option key={h.id} value={h.id}>
-              {h.name}
-            </option>
-          ))}
-        </Select>
-      </div>
-      <WorkBody key={hat} hat={hat} params={params} />
-    </section>
-  )
+  // Writes without a hat in the rail or the link go to the default hat.
+  const writeHat = named ?? hats.find((h) => h.id === railHat) ?? hats.find((h) => h.default_for_new_hosts) ?? hats[0]
+  return <WorkBody key={railHat} listHat={railHat} hats={hats} hat={writeHat} params={params} chooseHat={scope!.chooseHat} />
 }
 
-function WorkBody({ hat, params }: { hat: string; params: URLSearchParams }) {
+function WorkBody({ listHat, hats, hat, params, chooseHat }: { listHat: string; hats: HatItem[]; hat: HatItem; params: URLSearchParams; chooseHat: (hat: string) => void }) {
   const client = useClient()
-  const list = useResource(() => listTickets(client, hat), [hat], true)
-  const rules = useResource(() => client.request<{ rules: WorkRule[] }>('GET', workApi(hat) + '/work-rules'), [hat])
+  const desktop = useMediaQuery('(min-width: 768px)')
+  const ids = listHat ? [listHat] : hats.map((h) => h.id)
+  const list = useResource(() => listTicketsAcross(client, ids), [ids.join(',')], true)
+  const rules = useResource(() => client.request<{ rules: WorkRule[] }>('GET', workApi(hat.id) + '/work-rules'), [hat.id])
   const { reload } = list
   const reloadRules = rules.reload
   useEffect(() => {
@@ -83,325 +71,73 @@ function WorkBody({ hat, params }: { hat: string; params: URLSearchParams }) {
       window.removeEventListener('focus', refresh)
     }
   }, [reload, reloadRules])
-  if (list.accessDenied)
-    return (
-      <p className="work-warning" role="alert">
-        {list.error || 'Checking access…'}{' '}
-        <Button small onClick={reload}>
-          Retry
-        </Button>
-      </p>
-    )
   const view = params.get('view')
   const id = params.get('ticket')
   const project = params.get('project') || 'default'
   const parent = params.get('parent')
+  const tickets = list.data ?? []
   function open(t: Ticket) {
     reload()
-    navigate(workLink(hat, { ticket: t.id }))
+    navigate(workLink(t.hat_id, { ticket: t.id }))
   }
-  const back = <Link to={workLink(hat)}>← All tickets</Link>
+  const closeDialog = () => navigate(id ? workLink(hat.id, { ticket: id }) : '/work')
+  if (list.accessDenied)
+    return (
+      <section className="wk-page"><p className="list-note form-error" role="alert">{list.error || 'Checking access…'} <Button small onClick={reload}>Retry</Button></p></section>
+    )
+  if (view === 'rules')
+    return (
+      <ProjectRules key={hat.id + '/' + project} hat={hat.id} project={project} rules={rules} projects={unique(tickets.map((t) => t.project))} openRule={params.get('rule')} />
+    )
+  const dialog =
+    view === 'new' ? (
+      <TicketDialog key={hat.id + (parent ?? '')} hat={hat.id} parent={parent} project={project} tickets={tickets} saved={open} cancel={closeDialog} />
+    ) : view === 'take' ? (
+      <SourceDialog rules={rules.data?.rules ?? []} hat={hat.id} project={project} tickets={tickets} target={params.get('target') ?? ''} open={open} cancel={closeDialog} />
+    ) : null
+  const listPane = (
+    <WorkList
+      hat={listHat}
+      hats={hats}
+      writeHat={hat}
+      tickets={list.data}
+      error={list.error}
+      reload={reload}
+      rules={rules.data?.rules ?? []}
+      rulesError={rules.error}
+      selected={id}
+      phone={!desktop}
+      chooseHat={chooseHat}
+    />
+  )
+  const detail = id ? <TicketDetail key={id} hat={hat.id} id={id} list={tickets} onChange={reload} /> : null
   return (
     <>
-      {list.error && (
-        <p className="form-error" role="alert">
-          {list.error}{' '}
-          <Button small onClick={reload}>
-            Retry list
-          </Button>
-        </p>
-      )}
-      {view === 'rules' ? (
-        <>
-          {back}
-          <ProjectRules
-            key={project}
-            hat={hat}
-            project={project}
-            rules={rules}
-            projects={unique((list.data ?? []).map((t) => t.project))}
-          />
-        </>
-      ) : view === 'take' ? (
-        <>
-          {back}
-          <TakeOver
-            rules={rules.data?.rules ?? []}
-            hat={hat}
-            project={project}
-            tickets={list.data ?? []}
-            target={params.get('target') ?? ''}
-            open={open}
-          />
-        </>
-      ) : view === 'new' ? (
-        <>
-          {back}
-          <TicketEditor
-            key={hat + (parent ?? '')}
-            hat={hat}
-            parent={parent}
-            project={project}
-            tickets={list.data ?? []}
-            saved={open}
-            cancel={() => navigate(workLink(hat, parent ? { ticket: parent } : {}))}
-          />
-        </>
-      ) : id ? (
-        <>
-          {back}
-          <TicketDetail key={id} hat={hat} id={id} list={list.data ?? []} onChange={reload} />
-        </>
-      ) : (
-        <TicketList
-          hat={hat}
-          tickets={list.data}
-          reload={reload}
-          rules={rules.data?.rules ?? []}
-          rulesError={rules.error}
-        />
-      )}
-    </>
-  )
-}
-function unique(values: string[]) {
-  return [...new Set(values)].sort((a, b) => a.localeCompare(b))
-}
-const tabs = ['All tickets', 'Needs you', 'Changes', 'Archive'] as const
-const quickRequestAuthority = 'Carry this request to a verified result. For a pull request, address feedback, repair CI and merge only after current required approvals, checks and resolved conversations. Respect narrower instructions and repository protections.'
-
-function QuickRequest({ hat, project, saved }: { hat: string; project: string; saved: (t: Ticket) => void }) {
-  const client = useClient()
-  const policy = useResource(async () => ({
-    runner: await client.request<Runner | null>('GET', workApi(hat) + '/work/runner?' + new URLSearchParams({ project })),
-  }), [hat, project])
-  const authority = policy.data?.runner?.quick_request_authority || quickRequestAuthority
-  const [request, setRequest] = useState('')
-  const action = useWorkMutation()
-  return (
-    <form className="work-editor work-panel" onSubmit={async (event) => {
-      event.preventDefault()
-      const original = request.trim()
-      if (!original || !policy.data || policy.error) return
-      const title = Array.from(original.split(/\r?\n/, 1)[0]).slice(0, 100).join('')
-      const ticket = await action.send<Ticket>('POST', workApi(hat) + '/tickets', {
-        title, original_request: original, provisional_title: true, authority, project, expected_runner_revision: policy.data.runner?.revision ?? 0,
-      })
-      if (ticket) saved(ticket)
-      else policy.reload()
-    }}>
-      <Textarea label="Quick request" hint={policy.data ? authority : undefined} placeholder="Task name, ticket key, PR number or instructions" required
-        rows={2} value={request} onChange={(e) => setRequest(e.target.value)} />
-      {policy.error && <p role="alert">{policy.error} <Button type="button" onClick={policy.reload}>Reload project settings</Button></p>}
-      {action.error && <p role="alert" className="form-error">{action.error}</p>}
-      <Button type="submit" variant="primary" disabled={action.busy || !request.trim() || !policy.data || !!policy.error}>Add to Work</Button>
-    </form>
-  )
-}
-function TicketList({
-  hat,
-  tickets,
-  rules,
-  rulesError,
-  reload,
-}: {
-  hat: string
-  tickets: Ticket[] | null
-  rules: WorkRule[]
-  rulesError: string | null
-  reload: () => void
-}) {
-  const [tab, setTab] = useState<(typeof tabs)[number]>('All tickets')
-  const [project, setProject] = useState('')
-  const [label, setLabel] = useState('')
-  const [milestone, setMilestone] = useState('')
-  const [status, setStatus] = useState('')
-  const [priority, setPriority] = useState('')
-  const [query, setQuery] = useState('')
-  const [reviewMessage, setReviewMessage] = useState('')
-  const action = useWorkMutation()
-  const projects = unique((tickets ?? []).map((t) => t.project))
-  const inProject = (tickets ?? []).filter((t) => !project || t.project === project)
-  const milestoneTickets = inProject.filter((t) => t.milestone === milestone)
-  const text = query.trim().toLocaleLowerCase()
-  const matches = inProject.filter(
-    (t) =>
-      (!status || t.status === status) &&
-      (!priority || t.priority === Number(priority)) &&
-      (!label || t.labels.includes(label)) &&
-      (!milestone || t.milestone === milestone) &&
-      (!text ||
-        [t.id, t.title, t.original_request, t.description, t.next_action].some((s) =>
-          s.toLocaleLowerCase().includes(text)
-        ))
-  )
-  const inTab = (name: typeof tab, t: Ticket) => {
-    if (name === 'Archive') return t.archived
-    if (name === 'Changes') return t.reviewed_version < t.version
-    if (name === 'Needs you') return !t.archived && t.status === 'blocked'
-    return !t.archived || Boolean(text)
-  }
-  const shown = matches.filter((t) => inTab(tab, t))
-  const gaps = rules.filter((rule) => rule.enabled && rule.issue && (!project || rule.project === project))
-  const newPath = workLink(hat, { view: 'new', ...(project ? { project } : {}) })
-  const rulesPath = workLink(hat, { view: 'rules', ...(project ? { project } : {}) })
-  async function markReviewed() {
-    // Limit each acknowledgement to reviewed rows and versions visible in this snapshot.
-    const snapshot = shown.map((t) => ({ id: t.id, version: t.version }))
-    const clientPath = workApi(hat) + '/tickets/reviewed'
-    const batch = snapshot.slice(0, 200)
-    const saved = await action.send('POST', clientPath, { tickets: batch }, false)
-    if (saved === undefined) return
-    setReviewMessage('Review list refreshed.')
-    reload()
-  }
-  return (
-    <>
-      <QuickRequest key={hat + '/' + project} hat={hat} project={project || 'default'} saved={(ticket) => {
-        reload()
-        navigate(workLink(hat, { ticket: ticket.id }))
-      }} />
-      <div className="work-actions">
-        <Link className="btn btn-secondary" to={newPath}>
-          New ticket
-        </Link>
-        <Link className="btn btn-secondary" to={workLink(hat, { view: 'take', ...(project ? { project } : {}) })}>
-          Take over
-        </Link>
-        <Link className="btn btn-secondary" to={rulesPath}>
-          Project rules
-        </Link>
-      </div>
-      {gaps.length > 0 && (
-        <p className="work-warning">
-          {gaps[0].issue} <Link to={rulesPath}>Review rule coverage</Link>
-        </p>
-      )}
-      {rulesError && (
-        <p className="form-error" role="status">
-          Rule coverage could not be checked. <Link to={rulesPath}>Project rules</Link>
-        </p>
-      )}
-      <div className="work-tabs" aria-label="Ticket views">
-        {tabs.map((name) => (
-          <button
-            key={name}
-            type="button"
-            className="btn"
-            aria-pressed={tab === name}
-            onClick={() => {
-              setTab(name)
-              setReviewMessage('')
-            }}
-          >
-            {name} {tickets && <span>{matches.filter((t) => inTab(name, t)).length}</span>}
-          </button>
-        ))}
-      </div>
-      <div className="work-tools">
-        <Input
-          type="search"
-          label="Find tickets"
-          placeholder="Title, ID or description"
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-        />
-        <details className="work-filters">
-          <summary>Filters{[project, status, label, milestone, priority].some(Boolean) ? ' · active' : ''}</summary>
-          <div className="work-grid">
-            <Select
-              label="Project"
-              value={project}
-              onChange={(e) => {
-                setProject(e.target.value)
-                setLabel('')
-                setMilestone('')
-              }}
-            >
-              <option value="">All projects</option>
-              {projects.map((p) => (
-                <option key={p}>{p}</option>
-              ))}
-            </Select>
-            <Select label="State" value={status} onChange={(e) => setStatus(e.target.value)}>
-              <option value="">All states</option>
-              {Object.entries(statusLabel).map(([v, n]) => (
-                <option value={v} key={v}>
-                  {n}
-                </option>
-              ))}
-            </Select>
-            <Select label="Priority" value={priority} onChange={(e) => setPriority(e.target.value)}>
-              <option value="">All priorities</option>
-              {priorityLabels.map((s, i) => (
-                <option key={s} value={i}>
-                  {s}
-                </option>
-              ))}
-            </Select>
-            <Select label="Label" value={label} onChange={(e) => setLabel(e.target.value)}>
-              <option value="">All labels</option>
-              {unique(inProject.flatMap((t) => t.labels)).map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </Select>
-            <Select label="Milestone" value={milestone} onChange={(e) => setMilestone(e.target.value)}>
-              <option value="">All milestones</option>
-              {unique(inProject.flatMap((t) => (t.milestone ? [t.milestone] : []))).map((n) => (
-                <option key={n}>{n}</option>
-              ))}
-            </Select>
+      <section className="wk-page" aria-label="Work">
+        <h1 className="sr-only">Work</h1>
+        {desktop ? (
+          <div className="wk-split">
+            {listPane}
+            <article className="wk-detail" aria-label="Ticket">
+              {detail ?? <p className="wk-pick list-note">Pick a ticket to see it here.</p>}
+            </article>
           </div>
-        </details>
-      </div>
-      {milestone && (
-        <p className="work-meta">
-          {milestone} · {milestoneTickets.filter((t) => t.status === 'done').length} of {milestoneTickets.length}{' '}
-          completed
-        </p>
-      )}
-      {tab === 'Changes' && shown.length > 0 && (
-        <Button disabled={action.busy} onClick={() => void markReviewed()}>
-          Mark {Math.min(200, shown.length)} reviewed
-        </Button>
-      )}
-      {action.error && (
-        <p role="alert" className="form-error">
-          {action.error}
-        </p>
-      )}
-      {reviewMessage && !action.error && <p role="status">{reviewMessage}</p>}
-      {!tickets ? (
-        <p role="status">Loading tickets…</p>
-      ) : shown.length === 0 ? (
-        <p className="work-empty">
-          {tab === 'Needs you' ? 'No tickets need your decision.' : 'No tickets in this view.'}
-        </p>
-      ) : (
-        <ul className="work-list">
-          {shown.map((t) => (
-            <li key={t.id}>
-              <Link to={workLink(hat, { ticket: t.id })}>
-                <div className="work-row-title">
-                  <strong>{t.title}</strong>
-                  <TicketBadge status={t.status} />
-                </div>
-                <div className="work-meta">
-                  <span title={t.id}>{shortId(t.id)}</span>
-                  <span>{t.project}</span>
-                  {t.milestone && <span>{t.milestone}</span>}
-                  {t.labels.map((l) => (
-                    <span className="work-label" key={l}>
-                      {l}
-                    </span>
-                  ))}
-                </div>
-              </Link>
-              {t.next_action && <WorkMarkdown>{t.next_action}</WorkMarkdown>}
-            </li>
-          ))}
-        </ul>
-      )}
+        ) : detail ? (
+          <article className="wk-detail wk-detail-page" aria-label="Ticket">
+            <header className="phone-head wk-phone-head">
+              <Link className="btn btn-ghost btn-icon back-btn" to="/work" aria-label="Back to Work"><Icon name="arrow-left" size={20} /></Link>
+              <h1 tabIndex={-1}>Ticket</h1>
+            </header>
+            {detail}
+          </article>
+        ) : (
+          listPane
+        )}
+      </section>
+      {dialog}
     </>
   )
+}
+export function unique(values: string[]) {
+  return [...new Set(values)].sort((a, b) => a.localeCompare(b))
 }

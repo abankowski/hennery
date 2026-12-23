@@ -25,7 +25,8 @@ use hennery_proto::frames::{Capability, CollectorFrame, HookDelivery, Indexed, S
 use hennery_proto::rest::{
     AGENT_MAX_JSON_BYTES, AnswerRequest, AnswerResponse, ApiError, CancelResponse, ConfigRequest, DeleteResult,
     EventDto, HostRemovalItem, LifecycleResponse, NewLikeThisResponse, OpenTurn, PendingItem, PromptRequest,
-    PromptResponse, SessionDetail, StartSessionRequest, StartSessionResponse, UpdateSessionRequest, json_width,
+    PromptResponse, SessionDetail, SessionLeftovers, StartSessionRequest, StartSessionResponse, UpdateSessionRequest,
+    json_width,
 };
 use serde::Deserialize;
 use std::convert::Infallible;
@@ -76,6 +77,7 @@ const _: () = assert!(
 pub fn router(state: AppState) -> Router {
     let routes = Router::new()
         .route("/api/workspaces", get(crate::workspaces::inventory))
+        .route("/api/workspaces/{id}/prepare", post(crate::workspaces::prepare))
         .route(
             "/api/workspaces/{id}/discard",
             post(crate::workspaces::discard.layer(middleware::from_fn(hennery_kernel::auth::require_step_up))),
@@ -96,6 +98,7 @@ pub fn router(state: AppState) -> Router {
                 .patch(update_session)
                 .delete(delete_session.layer(middleware::from_fn(hennery_kernel::auth::require_step_up))),
         )
+        .route("/api/sessions/{id}/leftovers", get(session_leftovers))
         .route("/api/sessions/{id}/workspace", get(crate::workspaces::detail))
         .route("/api/sessions/{id}/archive", post(crate::workspaces::archive))
         .route("/api/sessions/{id}/resume", post(resume))
@@ -128,6 +131,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/stream/sessions/{id}", get(stream_session))
         .route("/api/attachments/{sha256}", get(attachment))
         .route("/api/settings/attachments", get(attachment_usage))
+        .route("/api/usage/accounts", get(crate::account_usage::accounts))
         .route("/api/settings/host-removals", get(host_removals))
         .route(
             "/api/settings/host-removals/{id}",
@@ -380,7 +384,20 @@ const NEVER_CONNECTED: &str = "the host has not connected since it was paired; o
 struct WorkspaceStart {
     #[serde(flatten)]
     session: StartSessionRequest,
-    workspace: Option<WorkspaceOptions>,
+    workspace: Option<WorkspaceChoice>,
+}
+/// A new worktree, or a kept one (`{"existing": "<workspace id>"}`) whose
+/// preparation failed: "Start without it".
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum WorkspaceChoice {
+    Existing(ExistingWorkspace),
+    New(WorkspaceOptions),
+}
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ExistingWorkspace {
+    existing: String,
 }
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -390,31 +407,67 @@ struct WorkspaceOptions {
     files: Vec<String>,
     command: Option<String>,
 }
+
+/// A worktree that could not be provided: a kept one whose preparation failed
+/// is a 409 `workspace_prep_failed` carrying it, so the start can go on there.
+pub(crate) fn workspace_refusal(err: anyhow::Error) -> Response {
+    match err.downcast::<crate::workspaces::PreparationFailed>() {
+        Ok(failed) => (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "code": "workspace_prep_failed",
+                "message": failed.0.error,
+                "workspace": failed.0,
+            })),
+        )
+            .into_response(),
+        Err(err) => error(StatusCode::CONFLICT, "workspace_failed", err.to_string()),
+    }
+}
+
+/// The directory a start happens in, once its worktree choice is honoured.
+async fn workspace_cwd(
+    state: &AppState,
+    auth: &Authenticated,
+    host_id: &str,
+    cwd: &str,
+    choice: WorkspaceChoice,
+) -> Result<String, Box<Response>> {
+    match choice {
+        WorkspaceChoice::Existing(kept) => crate::workspaces::adopt(state, host_id, cwd, &kept.existing)
+            .await
+            .map_err(|err| Box::new(error(StatusCode::CONFLICT, "workspace_failed", err.to_string()))),
+        WorkspaceChoice::New(workspace) => {
+            if workspace.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
+                return Err(Box::new(hennery_kernel::auth::step_up_required()));
+            }
+            crate::workspaces::provision(
+                state,
+                crate::workspaces::CreateRequest {
+                    id: None,
+                    host_id: host_id.to_owned(),
+                    cwd: cwd.to_owned(),
+                    base: workspace.base,
+                    files: workspace.files,
+                    command: workspace.command,
+                },
+                true,
+            )
+            .await
+            .map_err(|err| Box::new(workspace_refusal(err)))
+        }
+    }
+}
+
 async fn start_session(
     State(state): State<AppState>,
     Extension(auth): Extension<Authenticated>,
     ApiJson(mut req): ApiJson<WorkspaceStart>,
 ) -> Response {
-    if let Some(workspace) = req.workspace {
-        if workspace.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
-            return hennery_kernel::auth::step_up_required();
-        }
-        match crate::workspaces::provision(
-            &state,
-            crate::workspaces::CreateRequest {
-                id: None,
-                host_id: req.session.host_id.clone(),
-                cwd: req.session.cwd.clone(),
-                base: workspace.base,
-                files: workspace.files,
-                command: workspace.command,
-            },
-            true,
-        )
-        .await
-        {
+    if let Some(choice) = req.workspace {
+        match workspace_cwd(&state, &auth, &req.session.host_id, &req.session.cwd, choice).await {
             Ok(cwd) => req.session.cwd = cwd,
-            Err(err) => return error(StatusCode::CONFLICT, "workspace_failed", err.to_string()),
+            Err(response) => return *response,
         }
     }
     start_in_hat(state, req.session, None, None).await
@@ -428,7 +481,7 @@ async fn new_like_this(
     Extension(auth): Extension<Authenticated>,
     body: axum::body::Bytes,
 ) -> Response {
-    let options: Option<WorkspaceOptions> = if body.is_empty() {
+    let options: Option<WorkspaceChoice> = if body.is_empty() {
         None
     } else {
         match serde_json::from_slice(&body) {
@@ -448,26 +501,10 @@ async fn new_like_this(
             "the source session has no reported configuration to copy; start a session with reviewed settings instead",
         );
     }
-    let cwd = if let Some(options) = options {
-        if options.command.is_some() && !auth.stepped_up(hennery_kernel::secret::unix_now()) {
-            return hennery_kernel::auth::step_up_required();
-        }
-        match crate::workspaces::provision(
-            &state,
-            crate::workspaces::CreateRequest {
-                id: None,
-                host_id: source.host_id.clone(),
-                cwd: source.cwd.clone(),
-                base: options.base,
-                files: options.files,
-                command: options.command,
-            },
-            true,
-        )
-        .await
-        {
+    let cwd = if let Some(choice) = options {
+        match workspace_cwd(&state, &auth, &source.host_id, &source.cwd, choice).await {
             Ok(cwd) => cwd,
-            Err(err) => return error(StatusCode::CONFLICT, "workspace_failed", err.to_string()),
+            Err(response) => return *response,
         }
     } else {
         source.cwd
@@ -891,7 +928,7 @@ async fn list_sessions(State(state): State<AppState>, Query(params): Query<ListP
 async fn session_detail(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     let (session, item) = match (state.store.find_session(&id), state.store.find_session_item(&id)) {
         (Ok(Some(s)), Ok(Some(item))) => (s, item),
-        (Ok(None), _) | (_, Ok(None)) => return error(StatusCode::NOT_FOUND, "not_found", "no such session"),
+        (Ok(None), _) | (_, Ok(None)) => return missing_session(&state, &id),
         (Err(err), _) | (_, Err(err)) => return internal(err),
     };
     let open_turn = match session.open_turn_id {
@@ -930,6 +967,42 @@ async fn session_detail(State(state): State<AppState>, Path(id): Path<String>) -
         pending,
         mcp_delivery,
         hook_sets,
+    })
+    .into_response()
+}
+
+/// A session that is not here (redesign 2026-12 §11.5): 410 `deleted` for
+/// a tombstone, which `GET …/leftovers` says more about, else 404
+/// `not_found` for an id that never was a session here.
+pub(crate) fn missing_session(state: &AppState, id: &str) -> Response {
+    match state.store.is_tombstone(id) {
+        Ok(true) => error(StatusCode::GONE, "deleted", "this session was deleted"),
+        Ok(false) => error(StatusCode::NOT_FOUND, "not_found", "no such session"),
+        Err(err) => internal(err),
+    }
+}
+
+/// `GET /api/sessions/{id}/leftovers` (redesign 2026-12 §11.5): what a
+/// delete left of tombstone `id`: the agent's transcript on its host, as
+/// far as it is removed, and the managed worktree it worked in, while
+/// that is kept. 404 for an id that is no tombstone.
+async fn session_leftovers(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.store.is_tombstone(&id) {
+        Ok(true) => {}
+        Ok(false) => return error(StatusCode::NOT_FOUND, "not_found", "no such session"),
+        Err(err) => return internal(err),
+    }
+    let host_transcript = match state.store.forget_records_of(&id) {
+        Ok(records) => records.into_iter().map(crate::forget::listed).collect(),
+        Err(err) => return internal(err),
+    };
+    let workspace = match state.store.tombstone_workspace(&id) {
+        Ok(workspace) => workspace,
+        Err(err) => return internal(err),
+    };
+    Json(SessionLeftovers {
+        host_transcript,
+        workspace,
     })
     .into_response()
 }
@@ -2190,7 +2263,20 @@ async fn delete_session(State(state): State<AppState>, Path(id): Path<String>) -
     // decisions 5 and 7): what the host answers within the wait, or why it
     // is still pending. A purge counts these (`forget::after_purge`).
     let host_transcript = crate::forget::after_delete(&state, &forgets).await;
-    (StatusCode::OK, Json(DeleteResult { host_transcript })).into_response()
+    // The worktree it worked in, if kept (redesign 2026-12 §11.5): read
+    // after the delete, so a failure here never undoes it.
+    let workspace = state.store.tombstone_workspace(&id).unwrap_or_else(|err| {
+        tracing::warn!(session_id = %id, error = %err, "deleted session's workspace not read");
+        None
+    });
+    (
+        StatusCode::OK,
+        Json(DeleteResult {
+            host_transcript,
+            workspace,
+        }),
+    )
+        .into_response()
 }
 
 /// The delete itself, once `close_through_host` has judged `session`: what

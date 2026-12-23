@@ -82,7 +82,7 @@ for (const width of [1280, 390]) for (const theme of ['dark', 'light'] as const)
   if (screen.startsWith('provisional')) await expect(app.locator('.session-name-provisional').filter({ hasText: screen !== 'provisional-session' && width === 390 ? firstPrompts.running : firstPrompts.permission }).first()).toBeVisible()
   if (screen === 'new-session' || screen === 'autocomplete') {
    const dialog = app.getByRole('dialog', { name: 'New session', exact: true })
-   await dialog.getByRole('textbox', { name: /^First prompt/ }).fill('Check why the latency panel has gaps after midnight')
+   await dialog.getByRole('textbox', { name: /^First message/ }).fill('Check why the latency panel has gaps after midnight')
    if (screen === 'autocomplete') {
     await dialog.getByRole('combobox', { name: /^Project/ }).fill('/srv/project')
     await expect(dialog.getByRole('option', { name: 'project-archive', exact: true })).toBeVisible()

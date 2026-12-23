@@ -55,6 +55,7 @@ async function fixture(context: BrowserContext, statusOnly = false) {
     if (path === '/api/hats') return json(route, [])
     if (path === '/api/view/sessions') return json(route, { sessions: [current('parent'), current('child')], epoch: 'list1', revision: 1, waiting: statusOutstanding || detached ? 1 : 0 })
     if (path === '/api/stream/sessions') { listStreams.push(route); held.push(route); return }
+    if (path === '/api/usage/accounts') return json(route, { accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
     if (path === '/api/delegation/attention') {
       attentionReads++
       return json(route, statusOutstanding ? [{ id: 'attention1', child_id: 'child', hat_id: 'hat1', reason: 'child_failed', pending_id: null }] : detached ? [{ id: 'question-attention', child_id: 'child', hat_id: 'hat1', reason: 'operator_takeover', pending_id: 'question1' }] : [])

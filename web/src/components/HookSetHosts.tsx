@@ -3,20 +3,20 @@
 import { hookSetHosts, setHookSetHosts } from '../api/hookSets'
 import { useClient } from '../app-client'
 import type { HatItem, HookSetHostState, HostItem } from '../generated/protocol'
-import { HostChecklist } from './SkillHosts'
+import { HostChecklist, type HostWord } from './SkillHosts'
 
-function statusWord(state: HookSetHostState | undefined): string | null {
+function statusWord(state: HookSetHostState | undefined): HostWord | null {
   switch (state?.status) {
     case undefined:
       return null
     case 'assigned':
-      return 'assigned'
+      return { word: 'Assigned', tone: 'run' }
     case 'unsupported':
-      return 'host too old'
+      return { word: 'Too old', tone: 'warn', hint: 'This host’s Hennery cannot run hook sets. Update it there.' }
     case 'offline':
-      return 'host offline'
+      return { word: 'Waits', tone: 'wait', hint: 'Offline. It gets the hooks when it connects.' }
     default:
-      return 'unknown'
+      return { word: 'Unknown', tone: 'idle' }
   }
 }
 

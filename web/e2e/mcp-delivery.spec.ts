@@ -12,9 +12,9 @@ import { scratchEnv } from './spawn'
 const PASSWORD = 'correct horse battery staple'
 const ENV_VALUE = 'e2e-environment-value-0123456789'
 async function stepUp(page: Page) {
-  const dialog = page.getByRole('dialog', { name: 'This needs a fresh confirmation', exact: true })
+  const dialog = page.getByRole('dialog', { name: 'Confirm it is you', exact: true })
   await expect(dialog).toBeVisible()
-  await dialog.getByLabel('Your password', { exact: true }).fill(PASSWORD)
+  await dialog.getByLabel('Password', { exact: true }).fill(PASSWORD)
   await dialog.getByRole('button', { name: 'Confirm', exact: true }).click()
   await expect(dialog).toBeHidden()
 }
@@ -72,7 +72,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     }
   })
   test('pairs a real host running a Codex-named fake', async () => {
-    await page.goto('/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
+    await page.goto('/settings/hosts'); await page.getByRole('button', { name: 'Add host', exact: true }).click()
     const command = (await page.getByLabel('Pairing command', { exact: true }).textContent())!
     expect(await host.join(command, ['--name', 'e2e host', '--no-runtime'])).toBe(0)
     await expect(page.getByText('Paired: e2e host', { exact: true })).toBeVisible({ timeout: 15_000 })
@@ -84,17 +84,19 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     }).toPass({ timeout: 20_000 })
   })
   test('saves a full local set through step-up, reads no values back and starts with its actual delivery', async () => {
-    await page.goto('/mcp'); await expect(local()).toBeVisible()
+    await page.goto('/settings/mcp'); await expect(local()).toBeVisible()
     // The existing connection form creates and mounts the HTTP entry.
-    await page.getByRole('button', { name: 'Add connection', exact: true }).click()
-    const connection = page.getByRole('region', { name: 'Add a connection', exact: true })
+    await page.getByRole('button', { name: 'Add server', exact: true }).click()
+    const connection = page.getByRole('dialog', { name: 'Add a server', exact: true })
     await connection.getByRole('textbox', { name: 'Name', exact: true }).fill('Docs')
     await connection.getByRole('textbox', { name: 'Slug', exact: true }).fill('docs')
     await connection.getByRole('textbox', { name: 'Server URL', exact: true }).fill('https://mcp.example.com/mcp')
     await connection.getByRole('combobox', { name: 'Authentication', exact: true }).selectOption('none')
     await connection.getByRole('button', { name: 'Create', exact: true }).click()
-    const tick = page.getByRole('listitem', { name: 'Docs', exact: true }).getByRole('checkbox', { name: 'e2e host', exact: true })
+    const tick = page.getByRole('region', { name: 'Docs', exact: true }).getByRole('checkbox', { name: 'e2e host', exact: true })
     await tick.click(); await expect(tick).toBeChecked()
+    await page.getByRole('navigation', { name: 'Where you are', exact: true }).getByRole('link', { name: 'MCP servers', exact: true }).click()
+    await expect(local()).toBeVisible()
     await local().getByRole('button', { name: 'Add local server', exact: true }).click()
     await local().getByRole('textbox', { name: 'Server name', exact: true }).fill('local')
     await local().getByRole('textbox', { name: 'Command', exact: true }).fill('tool')
@@ -130,7 +132,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     const form = page.getByRole('form', { name: 'New session', exact: true }); await form.getByRole('radio', { name: 'Codex', exact: true }).check()
     await form.getByRole('combobox').fill(project)
     await expect(form.getByRole('region', { name: 'MCP prediction', exact: true })).toHaveCount(0)
-    await form.getByRole('textbox', { name: 'First prompt optional', exact: true }).fill('Show delivery.')
+    await form.getByRole('textbox', { name: 'First message, optional', exact: true }).fill('Show delivery.')
     // This delivery/session fixture reports no settings catalog.
     await form.getByRole('button', { name: 'Session settings', exact: true }).click()
     await expect(page.getByText('Agent defaults are unknown. Hat overrides and your choices will still be requested and checked after starting.', { exact: true })).toBeVisible()
@@ -152,7 +154,7 @@ for (const width of [1280, 390]) test.describe(`MCP delivery at ${width} px`, ()
     await page.reload(); await openReport(); await expect(report().getByText(`${defaultServers.length} MCP servers.`, { exact: true })).toBeVisible()
   })
   test('keeps the last-start snapshot until resume, and delivers none for a different hat', async () => {
-    await page.goto('/mcp'); await local().locator('.stdio-server-disclosure > summary').click(); await local().getByRole('button', { name: 'Add local server', exact: true }).click()
+    await page.goto('/settings/mcp'); await local().locator('.stdio-server-disclosure > summary').click(); await local().getByRole('button', { name: 'Add local server', exact: true }).click()
     await local().getByRole('textbox', { name: 'Server name', exact: true }).nth(1).fill('second')
     await local().getByRole('textbox', { name: 'Command', exact: true }).nth(1).fill('runner')
     await local().getByRole('button', { name: 'Review local servers', exact: true }).click()

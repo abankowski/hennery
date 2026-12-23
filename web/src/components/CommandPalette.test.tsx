@@ -5,6 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { AppActions } from '../app-actions'
 import { ClientContext, browserClient } from '../app-client'
 import type { SessionSummary } from '../generated/view'
+import { hat, host } from '../test-fixtures'
 import { json } from '../test-server'
 import CommandPalette from './CommandPalette'
 import ShortcutHelp from './ShortcutHelp'
@@ -16,8 +17,9 @@ it('preselects this window’s previous visit while retaining shared Recent orde
   const actions = new AppActions()
   actions.registerContext({ previousSessionId: 'local', recentSessions: [summary('shared'), summary('local')] })
   render(<ClientContext.Provider value={browserClient(async () => {}, async () => page([]))}><CommandPalette actions={actions} loaded={new Map()} close={() => {}} /></ClientContext.Provider>)
-  expect(screen.getAllByRole('option').map(option => option.textContent)).toEqual(['shared/srv/demo', 'local/srv/demo↵'])
+  expect(screen.getAllByRole('option').map(option => option.getAttribute('aria-label'))).toEqual(['shared /srv/demo', 'local /srv/demo'])
   expect(screen.getByRole('option', { selected: true })).toHaveTextContent('local')
+  expect(screen.getByRole('option', { name: 'local /srv/demo' }).querySelector('kbd')).toHaveTextContent('↵')
 })
 it.each([false, true])('shows history shortcuts only for enabled actions, touch=%s', touch => {
   vi.stubGlobal('matchMedia', (query: string) => ({ matches: query.includes('pointer') ? touch : true, addEventListener() {}, removeEventListener() {} }))
@@ -35,42 +37,109 @@ it.each([false, true])('shows history shortcuts only for enabled actions, touch=
 function setup(fetchImpl: typeof fetch = vi.fn(async () => page([])), loaded = new Map<string, SessionSummary>()) {
   vi.stubGlobal('requestAnimationFrame', (fn: FrameRequestCallback) => { fn(0); return 0 })
   vi.stubGlobal('matchMedia', () => ({ matches: true, addEventListener() {}, removeEventListener() {} }))
-  const actions = new AppActions(), run = vi.fn()
+  const actions = new AppActions(), run = vi.fn(), help = vi.fn()
   actions.register('new-session', { label: 'New session in this project', enabled: true, run })
   actions.register('open-settings', { label: 'Settings', enabled: false, run })
   actions.registerContext({ hatId: 'hat' })
   function Fixture() {
     const [open, setOpen] = useState(false)
-    return <ClientContext.Provider value={browserClient(async () => {}, fetchImpl)}><button onClick={() => setOpen(true)}>Jump to</button>{open && <CommandPalette actions={actions} loaded={loaded} close={() => setOpen(false)} />}</ClientContext.Provider>
+    return <ClientContext.Provider value={browserClient(async () => {}, fetchImpl)}><button onClick={() => setOpen(true)}>Jump to</button>{open && <CommandPalette actions={actions} loaded={loaded} close={() => setOpen(false)} help={help} />}</ClientContext.Provider>
   }
   render(<Fixture />)
-  return { actions, run, user: userEvent.setup() }
+  return { actions, run, help, user: userEvent.setup() }
 }
+// Redesign 2026-12 board Palette: a row carries the list's state glyph, its
+// hat and when it changed; the host only tells alike rows apart.
+it('shows each session as the list does, with the hat, the time and a host only where two rows read alike', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.parse('2026-10-20T10:06:00Z') })
+  const at = '2026-10-20T10:00:00Z'
+  const loaded = new Map([
+    ['run', summary('run', { title: 'Settlements domain placement', activity: 'running', operator_attention: 1, last_event_at: at })],
+    ['park', summary('park', { title: 'Payout export retries', lifecycle: 'parked', operator_attention: 1, unseen: { event_id: 4 }, last_event_at: '2026-10-20T09:00:00Z' })],
+    ['twin-a', summary('twin-a', { title: 'Nightly build', host_id: 'h', operator_attention: 1, last_event_at: '2026-10-14T10:00:00Z' })],
+    ['twin-b', summary('twin-b', { title: 'Nightly build', host_id: 'h2', operator_attention: 1, last_event_at: '2026-10-14T10:00:00Z' })],
+    ['done', summary('done', { title: 'Clean up feature flags', lifecycle: 'closed', operator_attention: 1, last_event_at: at })],
+  ])
+  const { actions, user } = setup(undefined, loaded)
+  actions.registerContext({ hats: [hat({ id: 'hat', name: 'Acme' })], hosts: [host({ host_id: 'h', name: 'dev-box' }), host({ host_id: 'h2', name: 'studio' })] })
+  await user.click(screen.getByRole('button', { name: 'Jump to' }))
+  const row = (name: string) => screen.getAllByRole('option', { name: `${name} /srv/demo` })[0]
+  expect(within(row('Settlements domain placement')).getByRole('img', { name: 'Waiting on you' })).toHaveClass('led-attn')
+  expect(row('Settlements domain placement').querySelector('.command-meta')).toHaveTextContent('Acme, 6m')
+  expect(within(row('Payout export retries')).getByRole('img', { name: 'Waiting on you' })).toBeInTheDocument()
+  expect(within(row('Payout export retries')).getByRole('img', { name: 'Unseen' })).toBeInTheDocument()
+  expect(row('Payout export retries')).toHaveClass('session-unseen')
+  expect(row('Nightly build').querySelector('.command-meta')).toHaveTextContent('Acme, dev-box, 6d')
+  expect(screen.getAllByRole('option', { name: 'Nightly build /srv/demo' })[1].querySelector('.command-meta')).toHaveTextContent('Acme, studio, 6d')
+  expect(row('Clean up feature flags').querySelector('.command-meta')).toHaveTextContent('Acme, 6m')
+  vi.useRealTimers()
+})
+it('bolds the typed fragment and lists Sessions, then Go to with the Settings pages, then Actions', async () => {
+  const loaded = new Map([['idle', summary('idle', { title: 'Move settlement fixtures', last_event_at: '2026-10-14T10:00:00Z' })], ['run', summary('run', { title: 'Settlements domain placement', activity: 'running', last_event_at: '2026-10-20T10:00:00Z' })]])
+  const { actions, user } = setup(undefined, loaded)
+  actions.register('open-settings', { label: 'Settings', enabled: true, run() {} })
+  actions.register('open-limits', { label: 'Session limits', enabled: true, run() {} })
+  actions.register('open-mcp', { label: 'MCP servers', enabled: true, run() {} })
+  actions.register('open-hosts', { label: 'Hosts', enabled: true, run() {} })
+  actions.register('rename-session', { label: 'Rename this settled session', enabled: true, run() {} })
+  await user.click(screen.getByRole('button', { name: 'Jump to' }))
+  await user.type(screen.getByRole('combobox'), 'sett')
+  await screen.findByText('Session search complete.', { exact: true })
+  expect(screen.getAllByRole('group').map(group => group.getAttribute('aria-label'))).toEqual(['Sessions', 'Go to', 'Actions'])
+  expect(within(screen.getByRole('group', { name: 'Sessions' })).getAllByRole('option').map(option => option.getAttribute('aria-label'))).toEqual(['Settlements domain placement /srv/demo', 'Move settlement fixtures /srv/demo'])
+  expect(within(screen.getByRole('group', { name: 'Go to' })).getAllByRole('option').map(option => option.textContent)).toEqual(['Settings'])
+  expect(within(screen.getByRole('group', { name: 'Actions' })).getAllByRole('option').map(option => option.textContent)).toEqual(['Rename this settled session'])
+  const first = screen.getByRole('option', { name: 'Settlements domain placement /srv/demo' })
+  expect(first.querySelector('.command-label')).toContainHTML('<b>Sett</b>lements domain placement')
+  expect(screen.getByRole('option', { name: 'Move settlement fixtures /srv/demo' }).querySelector('b')).toHaveTextContent('sett')
+  expect(screen.getByRole('option', { selected: true })).toBe(first)
+  await user.clear(screen.getByRole('combobox')); await user.type(screen.getByRole('combobox'), 'limit')
+  expect(within(screen.getByRole('group', { name: 'Go to' })).getAllByRole('option').map(option => option.textContent)).toEqual(['Settings, session limits'])
+  expect(screen.getByRole('option', { name: 'Settings, session limits' }).querySelector('b')).toHaveTextContent('limit')
+  await user.clear(screen.getByRole('combobox')); await user.type(screen.getByRole('combobox'), 'MCP')
+  expect(screen.getByRole('option', { name: 'Settings, MCP servers' }).querySelector('b')).toHaveTextContent('MCP')
+})
+it('offers every shortcut from the footer and keeps the status line for a running search', async () => {
+  const { help, user } = setup()
+  await user.click(screen.getByRole('button', { name: 'Jump to' }))
+  expect(screen.getByRole('status')).toHaveTextContent('')
+  expect(screen.queryByText(/Showing loaded sessions/)).not.toBeInTheDocument()
+  await user.type(screen.getByRole('combobox'), 'zzz')
+  await screen.findByText('Session search complete.', { exact: true })
+  expect(screen.getByRole('status')).toHaveTextContent('Session search complete.')
+  // Said to screen readers only: on screen, a status shows while a search runs.
+  expect(screen.getByRole('status')).toHaveClass('sr-only')
+  expect(screen.getByText('No matches in the sessions loaded so far.', { exact: true })).toBeInTheDocument()
+  await user.click(screen.getByRole('button', { name: 'All keyboard shortcuts' }))
+  expect(help).toHaveBeenCalledOnce()
+})
 it('has grouped semantic options, omits disabled providers, selects locally without executing on focus', async () => {
   const loaded = new Map([['wait', summary('wait', { title: '<b>Review access</b>', operator_attention: 1 })], ['recent', summary('recent')], ['foreign', summary('foreign', { hat_id: 'other' })]])
   const { run, user } = setup(undefined, loaded)
   await user.click(screen.getByRole('button', { name: 'Jump to' }))
   const input = screen.getByRole('combobox'); expect(input).toHaveFocus()
-  expect(screen.getByRole('group', { name: 'Needs you' })).toBeInTheDocument()
-  expect(screen.getByRole('group', { name: 'Sessions' })).toBeInTheDocument()
-  expect(screen.getAllByRole('option')).toHaveLength(3)
+  // Empty: what needs you, the places visited, the first actions. Loaded
+  // sessions that are neither wait for a typed search.
+  expect(screen.getAllByRole('group').map(group => group.getAttribute('aria-label'))).toEqual(['Needs you', 'Actions'])
+  expect(screen.getAllByRole('option')).toHaveLength(2)
   expect(screen.queryByText('Settings', { exact: true })).not.toBeInTheDocument()
   expect(screen.queryByText('foreign', { exact: true })).not.toBeInTheDocument()
+  expect(screen.queryByText('recent', { exact: true })).not.toBeInTheDocument()
   expect(screen.getByText('<b>Review access</b>', { exact: true }).querySelector('b')).toBeNull()
   fireEvent.keyDown(input, { key: 'ArrowDown' })
   expect(screen.getByRole('option', { selected: true })).toHaveTextContent('New session in this project')
   expect(run).not.toHaveBeenCalled()
-  fireEvent.keyDown(input, { key: 'End' }); expect(screen.getByRole('option', { selected: true })).toHaveTextContent('recent')
   fireEvent.keyDown(input, { key: 'Home' }); expect(screen.getByRole('option', { selected: true })).toHaveTextContent('<b>Review access</b>')
-  fireEvent.keyDown(input, { key: 'ArrowDown' }); fireEvent.keyDown(input, { key: 'Enter' })
+  fireEvent.keyDown(input, { key: 'End' }); expect(screen.getByRole('option', { selected: true })).toHaveTextContent('New session in this project')
+  fireEvent.keyDown(input, { key: 'Enter' })
   expect(run).toHaveBeenCalledOnce(); expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
 })
-it('finds Edit defaults by its visible action label and dispatches the real provider', async () => {
+it('finds an agent page by its own name and dispatches the real provider', async () => {
   const { actions, user } = setup(), edit = vi.fn()
-  actions.register('open-defaults', { label: 'Defaults', enabled: true, run: edit })
+  actions.register('open-codex', { label: 'Codex', enabled: true, run: edit })
   await user.click(screen.getByRole('button', { name: 'Jump to' }))
-  await user.type(screen.getByRole('combobox'), 'edit')
-  await user.click(screen.getByRole('option', { name: 'Edit defaults' }))
+  await user.type(screen.getByRole('combobox'), 'cod')
+  await user.click(screen.getByRole('option', { name: 'Settings, Codex' }))
   expect(edit).toHaveBeenCalledOnce()
 })
 it('traps tab, preserves the query on composition, closes with Escape and returns focus', async () => {
@@ -79,14 +148,15 @@ it('traps tab, preserves the query on composition, closes with Escape and return
   const input = screen.getByRole('combobox'); await user.type(input, 'project')
   fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
   expect(input).toHaveValue('project'); expect(screen.getByRole('dialog')).toBeInTheDocument()
-  const close = screen.getByRole('button', { name: 'Close command palette' })
-  close.focus(); fireEvent.keyDown(close, { key: 'Tab' }); expect(input).toHaveFocus()
-  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true }); expect(close).toHaveFocus()
+  const close = screen.getByRole('button', { name: 'Close command palette' }), shortcuts = screen.getByRole('button', { name: 'All keyboard shortcuts' })
+  shortcuts.focus(); fireEvent.keyDown(shortcuts, { key: 'Tab' }); expect(input).toHaveFocus()
+  fireEvent.keyDown(input, { key: 'Tab', shiftKey: true }); expect(shortcuts).toHaveFocus()
   fireEvent.keyDown(close, { key: 'Escape' }); expect(trigger).toHaveFocus()
 })
 it('uses encoded session URLs and never dispatches a mutation for a session selection', async () => {
   const { user, run } = setup(undefined, new Map([['s/one', summary('s/one')]]))
   await user.click(screen.getByRole('button', { name: 'Jump to' }))
+  await user.type(screen.getByRole('combobox'), 's/one')
   await user.click(screen.getByRole('option', { name: 's/one /srv/demo' }))
   expect(location.pathname).toBe('/sessions/s%2Fone'); expect(run).not.toHaveBeenCalled()
 })
@@ -222,7 +292,8 @@ it('puts visited sessions first, preselects the previous session and keeps brows
   await user.click(screen.getByRole('button', { name: 'Jump to' }))
   const recent = screen.getByRole('group', { name: 'Recent' })
   expect(screen.getAllByRole('group')[0]).toBe(recent)
-  expect(within(recent).getAllByRole('option').map(option => option.textContent)).toEqual(['previous/srv/demo↵'])
+  expect(within(recent).getAllByRole('option').map(option => option.getAttribute('aria-label'))).toEqual(['previous /srv/demo'])
+  expect(within(recent).getByRole('option').querySelector('kbd')).toHaveTextContent('↵')
   expect(screen.getByRole('option', { selected: true })).toHaveTextContent('previous')
   expect(screen.queryByRole('option', { name: 'foreign /srv/demo' })).not.toBeInTheDocument()
   await user.keyboard('{Enter}')

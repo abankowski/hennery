@@ -1,7 +1,7 @@
-// Which hosts link a skill: every host not revoked, ticked or not, each
-// with what that host last reported. A tick saves at once, as the whole set;
-// one more tick while a save runs is ignored. Above the list, a hat's hosts
-// can be added to the set in one go.
+// Which hosts link a skill (redesign 2026-12 `SkillOpen`): every host not
+// revoked, as a row with a switch and what that host last reported. A
+// switch saves at once, as the whole set; one more while a save runs is
+// ignored. Above the rows, a hat's hosts can be added to the set in one go.
 import { useEffect, useRef, useState } from 'react'
 import { messageOf } from '../api/errors'
 import { hatHosts, setSkillHosts, skillHosts } from '../api/skills'
@@ -10,23 +10,30 @@ import type { HatItem, HostItem, SkillHostState } from '../generated/protocol'
 import { useResource } from '../hooks/useResource'
 import { Text, visible } from '../lib/text'
 
-export function skillStatusWord(state: SkillHostState | undefined): string | null {
+/** What a host's last report says, as a chip and a line under its name. */
+export interface HostWord {
+  word: string
+  tone: 'run' | 'wait' | 'warn' | 'fail' | 'idle'
+  hint?: string
+}
+
+export function skillStatusWord(state: SkillHostState | undefined): HostWord | null {
   if (!state) return null
   switch (state.status) {
     case 'applied':
+      return { word: 'Installed', tone: 'run' }
     case 'pending':
-    case 'unknown':
-      return state.status
+      return { word: 'Waits', tone: 'wait', hint: 'The host installs it when it next syncs.' }
     case 'unsupported':
-      return 'unsupported (host too old)'
+      return { word: 'Too old', tone: 'warn', hint: 'This host’s Hennery cannot link skills. Update it there.' }
     case 'offline':
-      return 'host offline'
+      return { word: 'Waits', tone: 'wait', hint: 'Offline. It is installed when the host connects.' }
     case 'failed': {
       const f = state.failure
-      return f ? `failed: ${f.reason}${f.agent ? ` (${f.agent})` : ''}` : 'failed'
+      return { word: 'Failed', tone: 'fail', hint: f ? `${f.reason}${f.agent ? ` (${f.agent})` : ''}` : undefined }
     }
     default:
-      return 'unknown'
+      return { word: 'Unknown', tone: 'idle' }
   }
 }
 
@@ -41,7 +48,7 @@ interface GenericProps<S extends HostState> {
   load(): Promise<{ hosts: S[] }>
   save(ids: string[]): Promise<{ hosts: S[] }>
   legend: string
-  statusWord(state: S | undefined): string | null
+  statusWord(state: S | undefined): HostWord | null
   /** `null` while they load or when they could not be read. */
   hosts: HostItem[] | null
   hats: HatItem[] | null
@@ -130,49 +137,48 @@ export function HostChecklist<S extends HostState>({
   }
 
   return (
-    <div className="skill-hosts">
-      <div className="card-actions">
-        <select
-          aria-label="Hat"
-          value={hatId}
-          onChange={(e) => setHatId(e.target.value)}
-          disabled={hats === null || current === null}
-        >
-          <option value="">Pick a hat</option>
-          {(hats ?? []).filter((h) => !h.purging).map((h) => (
-            <option key={h.id} value={h.id}>{visible(h.name)}</option>
-          ))}
-        </select>
-        <button type="button" className="btn btn-ghost btn-sm" onClick={addHat} aria-disabled={hatId === '' || busy}>
-          Select this hat's hosts
-        </button>
-      </div>
-      <fieldset className="mounts" disabled={hosts === null || current === null} aria-busy={busy}>
-        <legend>{legend}</legend>
-        {hosts !== null && live.length === 0 && <p className="hint">No host is paired yet.</p>}
-        {live.map((host) => {
-          const word = statusWord(current?.find((s) => s.host_id === host.host_id))
-          return (
-            <label key={host.host_id} className="check">
-              <input
-                type="checkbox"
-                checked={ticked.includes(host.host_id)}
-                onChange={(e) => void toggle(host.host_id, e.target.checked)}
-              />
-              <Text>{host.name}</Text>
-              {word && <span className="hint">{' '}{word}</span>}
-            </label>
-          )
-        })}
-        {[states.error, error].map(
-          (shown, i) =>
-            shown && (
-              <p key={i} className="form-error" role="alert">
-                <Text>{shown}</Text>
-              </p>
-            ),
-        )}
-      </fieldset>
-    </div>
+    <fieldset className="hc" disabled={hosts === null || current === null} aria-busy={busy}>
+      <legend className="sr-only">{legend}</legend>
+      {hosts !== null && live.length === 0 && <p className="sp-empty">No host is paired yet.</p>}
+      {live.map((host) => {
+        const word = statusWord(current?.find((s) => s.host_id === host.host_id))
+        return (
+          <div key={host.host_id} className="ui-row">
+            <div className="ui-row-text">
+              <span className="ui-row-title"><Text>{host.name}</Text></span>
+              {word?.hint && <span className="ui-row-desc">{word.hint}</span>}
+            </div>
+            <div className="ui-row-end">
+              {word && <span className={`ui-status ui-status-${word.tone}`}>{word.word}</span>}
+              <input className="plain-switch" type="checkbox" role="switch" aria-label={visible(host.name)} checked={ticked.includes(host.host_id)} onChange={(e) => void toggle(host.host_id, e.target.checked)} />
+            </div>
+          </div>
+        )
+      })}
+      {live.length > 0 && (
+        <div className="ui-row hc-hat">
+          <div className="ui-row-text"><span className="ui-row-title">Add a hat’s hosts</span><span className="ui-row-desc">Every host whose default hat it is, in one go.</span></div>
+          <div className="ui-row-end">
+            <select className="ui-select" aria-label="Hat" value={hatId} onChange={(e) => setHatId(e.target.value)} disabled={hats === null || current === null}>
+              <option value="">Pick a hat</option>
+              {(hats ?? []).filter((h) => !h.purging).map((h) => (
+                <option key={h.id} value={h.id}>{visible(h.name)}</option>
+              ))}
+            </select>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={addHat} aria-disabled={hatId === '' || busy}>
+              Select this hat's hosts
+            </button>
+          </div>
+        </div>
+      )}
+      {[states.error, error].map(
+        (shown, i) =>
+          shown && (
+            <p key={i} className="sp-outcome form-error" role="alert">
+              <Text>{shown}</Text>
+            </p>
+          ),
+      )}
+    </fieldset>
   )
 }

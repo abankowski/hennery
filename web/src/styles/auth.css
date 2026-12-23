@@ -1,0 +1,30 @@
+/* Sign-in card (redesign 2026-12 §2): one centred card with the H mark on the
+   page colour, the theme switch at the foot. Sign in, setup, collector down. */
+/* The app root clips at the viewport, so the page scrolls itself. */
+.auth { height:100dvh; overflow-y:auto; box-sizing:border-box; display:flex; flex-direction:column; align-items:center; justify-content:space-between; padding:calc(16px + env(safe-area-inset-top)) 16px calc(28px + env(safe-area-inset-bottom)); background:var(--hn-bg); color:var(--hn-fg-1); font-family:var(--font-body); }
+.auth-c { display:flex; flex-direction:column; gap:14px; width:100%; max-width:400px; box-sizing:border-box; margin:auto 0; padding:32px; border-radius:20px; background:var(--hn-surface); box-shadow:var(--shadow-card); }
+.auth-c > img { border-radius:11px; }
+.auth-c h1 { margin:0; font:500 24px/30px var(--font-display); letter-spacing:-.01em; overflow-wrap:anywhere; }
+.auth-l { margin:-4px 0 4px; font:400 14px/21px var(--font-body); color:var(--hn-fg-2); overflow-wrap:anywhere; }
+.auth-l a { color:var(--hn-accent-fg); text-decoration:underline; }
+.auth-l strong { font-weight:500; color:var(--hn-fg-1); }
+.auth-b { width:100%; min-height:42px; }
+.auth-or { display:flex; align-items:center; gap:12px; margin:0; color:var(--hn-fg-3); font:400 12px/16px var(--font-body); }
+.auth-or::before, .auth-or::after { content:""; flex:1; border-top:1px solid var(--hn-line); }
+.auth-c form { display:contents; }
+.auth-c .field { display:flex; flex-direction:column; margin:0; }
+.auth-c .field-label { margin-bottom:6px; }
+.auth-c .ui-hint { margin-top:6px; }
+.auth-c .form-error { margin:0; }
+.auth-c .ui-callout { text-align:left; }
+.auth-c .cmd { width:100%; box-sizing:border-box; }
+.auth-c .cmd code { flex:1; min-width:0; overflow-wrap:anywhere; font:400 13px/20px var(--font-mono, ui-monospace, monospace); color:var(--hn-fg-1); }
+.auth-c .cmd-status { margin:-6px 0 0; font:400 12px/16px var(--font-body); color:var(--hn-fg-3); }
+.auth-loading { margin:auto; font:400 14px/21px var(--font-body); color:var(--hn-fg-2); }
+.auth > footer { display:flex; justify-content:center; padding-top:16px; }
+.auth > footer .ui-seg { display:inline-flex; }
+.auth > footer .ui-seg > button { flex:none; }
+@media (max-width:767px) {
+  .auth-c { padding:20px; }
+  .auth > footer .ui-seg > button { min-height:36px; padding:0 12px; }
+}

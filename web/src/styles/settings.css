@@ -1,0 +1,103 @@
+/* The Settings pages (redesign 2026-12 §9): a title with one sentence, groups
+   of rows, a footer with the buttons. */
+.sp { display:flex; flex-direction:column; gap:28px; max-width:720px; }
+.sp-head { display:flex; align-items:flex-start; gap:16px; }
+.sp-title { flex:1; min-width:0; display:flex; flex-direction:column; gap:4px; }
+.sp-title h1 { margin:0; display:flex; align-items:center; gap:10px; font:500 22px/28px var(--font-display); letter-spacing:0; color:var(--hn-fg-1); overflow-wrap:anywhere; }
+.sp-title > p { margin:0; font:400 13px/19px var(--font-body); color:var(--hn-fg-3); max-width:70ch; }
+.sp-action { flex:none; display:flex; gap:8px; }
+.sp-sec { display:flex; flex-direction:column; gap:10px; min-width:0; }
+.sp-sec-head { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; }
+.sp-sec-head .ui-group-head { margin:0; }
+.sp-sec .ui-group { display:flex; flex-direction:column; }
+.sp-sec .ui-row { align-items:center; }
+.sp-sec .ui-row-title { font-size:14px; line-height:20px; }
+.sp-sec .ui-row-desc { font-size:13px; line-height:18px; }
+.sp-sec .ui-row-end .ui-select, .sp-sec .ui-row-end .text-input { min-height:34px; padding-block:5px; }
+.sp-sec .ui-row-end .ui-select { min-width:180px; max-width:100%; }
+.sp-sec .ui-row-end .sp-num { width:72px; text-align:right; font-variant-numeric:tabular-nums; }
+.sp-inline { display:inline-flex; align-items:center; gap:8px; }
+.sp-deleted { display:flex; align-items:flex-start; justify-content:space-between; gap:12px; }
+.sp-deleted p { margin:0 0 4px; }
+.sp-sec .ui-row-end .sp-text { width:220px; max-width:100%; }
+.sp-sec .ui-row-end .sp-mono { font-family:var(--font-mono); font-size:12px; }
+.sp-sec .ui-row-end .sp-value { font:400 13px/18px var(--font-data); color:var(--hn-fg-2); text-align:right; }
+.sp-sec .ui-row-end .sp-value.sp-mono { font-size:12px; }
+.sp-sec .ui-row-end .btn-link { padding:0; min-height:0; }
+.sp-row-icon { flex:none; color:var(--hn-fg-3); }
+.sp-outcome { margin:0; font:400 13px/18px var(--font-body); color:var(--hn-fg-2); }
+.sp-outcome.form-error { color:var(--st-fail-fg); }
+/* A live region with nothing to say takes no room, yet stays in the page. */
+.sp-live:has(> p:empty) { min-height:0; padding:0; border:0; }
+.sp-hat-dot { display:inline-block; flex:none; border-radius:3px; }
+.sp-empty { display:flex; flex-direction:column; align-items:center; gap:4px; padding:28px 16px; text-align:center; }
+.sp-empty h3 { margin:0; font:500 14px/20px var(--font-display); color:var(--hn-fg-1); }
+.sp-empty p { margin:0; font:400 13px/18px var(--font-body); color:var(--hn-fg-3); }
+.sp-row-form { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:12px 16px; }
+.sp-row-form .text-input { flex:1 1 240px; min-width:0; }
+.sp-row-form .ui-select { flex:0 1 160px; }
+.sp-preview { display:flex; align-items:center; gap:12px; padding:12px 16px; background:var(--hn-sunken); }
+.sp-preview .sp-preview-mark { flex:none; width:32px; height:32px; border-radius:8px; background:var(--hn-accent); color:var(--hn-on-accent); display:flex; align-items:center; justify-content:center; font:700 18px/1 var(--font-display); }
+.sp-preview p { margin:0; font:400 12px/16px var(--font-body); color:var(--hn-fg-3); }
+.sp-preview span { display:block; }
+.sp-preview strong { display:block; font:500 14px/20px var(--font-display); color:var(--hn-fg-1); }
+.sp-swatches { display:flex; align-items:center; gap:8px; }
+.sp-swatch { width:26px; height:26px; padding:0; border:2px solid transparent; border-radius:8px; background:var(--c); cursor:pointer; box-shadow:0 0 0 1px rgba(0,0,0,.12) inset; }
+.sp-swatch[aria-pressed="true"] { border-color:var(--hn-surface); box-shadow:0 0 0 2px var(--hn-accent); }
+.sp-own { display:inline-flex; align-items:center; gap:6px; font:400 13px/18px var(--font-body); color:var(--hn-fg-2); cursor:pointer; }
+.sp-own input[type="color"] { width:26px; height:26px; padding:0; border:0; border-radius:8px; background:none; cursor:pointer; }
+.sp-folder { display:flex; align-items:center; gap:12px; padding:10px 16px; min-height:44px; }
+.sp-folder code { flex:1; min-width:0; font:400 13px/18px var(--font-mono); color:var(--hn-fg-1); overflow-wrap:anywhere; }
+.sp-folder .sp-folder-host { font:400 12px/16px var(--font-body); color:var(--hn-fg-3); }
+.sp-try { display:flex; flex-direction:column; gap:8px; padding:12px 16px; }
+.sp-try-row { display:flex; gap:8px; align-items:center; }
+.sp-try-row .text-input { flex:1; min-width:0; }
+.sp-try-row .ui-select { flex:0 0 150px; }
+.sp-try-out { display:flex; align-items:center; gap:8px; font:400 13px/18px var(--font-body); color:var(--hn-fg-2); }
+.sp-try-out code { font:400 12px/16px var(--font-mono); }
+.sp-facts { display:grid; grid-template-columns:auto 1fr; gap:4px 12px; margin:0; font:400 13px/18px var(--font-body); }
+.sp-facts dt { color:var(--hn-fg-3); }
+.sp-facts dd { margin:0; color:var(--hn-fg-1); overflow-wrap:anywhere; }
+.sp-list { margin:0; padding-left:20px; font:400 14px/20px var(--font-body); }
+.sp-list li { margin:4px 0; }
+.sp-dialog-lead { margin:0; font:400 14px/20px var(--font-body); color:var(--hn-fg-2); }
+.sp-menu { position:relative; }
+.sp-hats-row { display:flex; align-items:center; gap:10px; }
+.settings-menu .sp-hat-dot { margin:0 3px; }
+.settings-menu .nav-item.sp-new-hat { color:var(--hn-fg-3); }
+.more-nav .ui-row-desc { color:var(--hn-fg-3); }
+.sp-version { margin:0; padding:8px 0 0; font:400 12px/16px var(--font-body); color:var(--hn-fg-3); }
+.sp-or { display:flex; align-items:center; gap:12px; margin:12px 0; font:400 12px/16px var(--font-body); color:var(--hn-fg-3); }
+.sp-or::before, .sp-or::after { content:''; flex:1; height:1px; background:var(--hn-line); }
+.sp-wide { width:100%; justify-content:center; }
+@media (max-width:767px) {
+  .sp { gap:24px; }
+  .sp-head { flex-wrap:wrap; }
+  .sp-title h1 { font-size:20px; line-height:26px; }
+  .sp-sec .ui-row { flex-wrap:wrap; }
+  .sp-sec .ui-row-text { flex:1 1 160px; }
+  .sp-sec .ui-row-end { margin-left:auto; }
+  .sp-sec .ui-row-end .ui-select, .sp-sec .ui-row-end .sp-text { width:100%; min-height:44px; }
+  .sp-sec .ui-row-end:has(.ui-select), .sp-sec .ui-row-end:has(.sp-text) { flex-basis:100%; }
+  .sp .btn, .sp .ui-select, .sp .text-input, .sp-swatch, .sp-own input[type="color"], .wk-dlg .btn { min-height:44px; }
+  .sp-swatch, .sp-own input[type="color"] { width:44px; height:44px; }
+  .sp-try-row { flex-wrap:wrap; }
+  .sp-try-row .ui-select { flex:1 1 140px; }
+}
+.settings-menu button.nav-item { width:100%; border:0; background:transparent; cursor:pointer; text-align:left; }
+.settings-menu button.nav-item:hover { background:var(--hn-hover); color:var(--hn-fg-1); }
+.more-nav button.ui-row { width:100%; border:0; background:transparent; cursor:pointer; text-align:left; font:inherit; color:var(--hn-fg-1); }
+.more-nav .ui-row + .ui-row { border-top:1px solid var(--hn-line); }
+
+/* A table in a card (the Usage and the agent pages). */
+.tbl { width:100%; min-width:560px; border-collapse:collapse; font:400 13px/18px var(--font-body); color:var(--hn-fg-1); }
+.tbl th, .tbl td { padding:11px 16px; text-align:left; border-bottom:1px solid var(--hn-line); }
+.tbl thead th { background:var(--hn-sunken); font:500 12px/16px var(--font-display); color:var(--hn-fg-2); }
+.tbl tbody th { font:500 13px/18px var(--font-display); color:var(--hn-fg-1); }
+.tbl tbody tr:last-child th, .tbl tbody tr:last-child td { border-bottom:0; }
+
+/* The step-up dialog (redesign 2026-12 `StepUp`): the passkey first and
+   wide, "or", then the password. */
+.wk-dlg .auth-b { width:100%; justify-content:center; }
+.wk-dlg .auth-or { display:flex; align-items:center; gap:12px; margin:14px 0; color:var(--hn-fg-3); font:400 13px/16px var(--font-body); }
+.wk-dlg .auth-or::before, .wk-dlg .auth-or::after { content:""; flex:1; height:1px; background:var(--hn-boundary); }

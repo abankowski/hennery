@@ -5,3 +5,4 @@ export { StatusBadge, HatChip, CountPill, ConfigChip, Keycap, type Status } from
 export { Icon, type IconName, type IconVariant } from './Icon'
 export { AppearanceButton, AppearanceOptions } from './Appearance'
 export { useModalLayer } from './useModalLayer'
+export { useOverdue, BUSY_LIMIT_MS, OVERDUE } from './useOverdue'
