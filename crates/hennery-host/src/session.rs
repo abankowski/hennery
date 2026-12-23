@@ -7,6 +7,8 @@
 //! park, close). The ACP connection runs in a task of its own, so a dead
 //! adapter never takes the actor's teardown down with it.
 
+mod grok;
+
 use crate::acp_driver::Driver as ConnectionTo;
 use crate::adapter::{Adapter, ExitInfo, KILL_GRACE, scrub};
 pub use crate::adapter::{AgentCommand, NESTING_VARS};
@@ -107,6 +109,7 @@ const STATE_KINDS: &[&str] = &[
     "usage_update",
     "session_info_update",
     "state_update",
+    "grok_background_tasks",
     "terminal_update",
     "subagent_update",
     "replay_complete",
@@ -1519,6 +1522,11 @@ impl Actor {
         let handler_driver = driver_slot.clone();
         let activity = Arc::new(Mutex::new(crate::acp_activity::Activity::default()));
         let handler_activity = activity.clone();
+        let is_grok = self
+            .options
+            .home
+            .as_ref()
+            .is_some_and(|home| home.agent == crate::runtime::agents::GROK);
         let (_stop_tx, stop_rx) = oneshot::channel::<()>();
         let transport = ByteStreams::new(io.stdin.compat_write(), io.stdout.compat());
         let session_id = self.session_id.clone();
@@ -1540,13 +1548,22 @@ impl Actor {
                 // update kinds this build does not know (ACP core §2.4).
                 .on_receive_notification(
                     async move |msg: UntypedMessage, _cx| {
-                        if msg.method == "session/update" {
+                        let payload = if msg.method == "session/update" {
+                            Some(msg.params)
+                        } else if let Some(inbound) = quota_push(&msg.method, &msg.params) {
+                            let _ = updates_tx.send(inbound);
+                            None
+                        } else if is_grok {
+                            grok::notification(&msg.method, &msg.params)
+                        } else {
+                            None
+                        };
+                        if let Some(payload) = payload {
                             if handler_driver.get().and_then(ConnectionTo::root_session).as_deref()
-                                == msg.params["sessionId"].as_str()
+                                == payload["sessionId"].as_str()
                             {
-                                handler_activity.lock().expect("activity lock").observe(&msg.params);
+                                handler_activity.lock().expect("activity lock").observe(&payload);
                             }
-                            let payload = msg.params;
                             let _sent = updates_tx.send(Inbound::Update(payload.clone()));
                             if let Some(driver) = handler_driver.get() {
                                 driver.observe(&payload);
@@ -1557,8 +1574,6 @@ impl Actor {
                             {
                                 hooks.update_queued();
                             }
-                        } else if let Some(inbound) = quota_push(&msg.method, &msg.params) {
-                            let _ = updates_tx.send(inbound);
                         }
                         Ok(())
                     },

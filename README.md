@@ -394,6 +394,10 @@ agents. You maintain the Grok installation. `hennery doctor` checks the ACP
 connection and cannot verify Grok login automatically. Grok uses the generic
 ACP profile and receives Hennery MCP servers only in the default hat.
 
+Grok Build reports background shell tasks over ACP v1 extensions. Hennery
+shows active and completed tasks in the session, keeps the session awake
+while work runs and summarizes the results after the foreground turn ends.
+
 To remove Grok, run `hennery host adapters update --use-cli grok=disabled`
 and restart the host.
 
