@@ -456,6 +456,7 @@ pub(crate) fn read_page(
 }
 
 /// What `read_entry_page` answers.
+#[derive(Debug)]
 pub(crate) enum EntryRead {
     /// The page, as `EntryPage`'s JSON.
     Page(String),
@@ -508,7 +509,26 @@ pub(crate) fn read_entry_page(
     budget: usize,
 ) -> Result<EntryRead> {
     store.catch_up(id)?;
-    let Some(state) = store.index_state(id)? else {
+    // One read transaction for the state, the entries, the turn and the
+    // questions: a re-fold meanwhile (a new generation) cannot give a
+    // page from two.
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    let page = read_entry_page_in(store, &tx, id, before, entries, budget)?;
+    tx.commit()?;
+    Ok(page)
+}
+
+/// `read_entry_page`'s read, on `conn`, in the caller's transaction.
+pub(crate) fn read_entry_page_in(
+    store: &Store,
+    conn: &rusqlite::Connection,
+    id: &str,
+    before: Option<&str>,
+    entries: u32,
+    budget: usize,
+) -> Result<EntryRead> {
+    let Some(state) = store.index_state_in(conn, id)? else {
         // A session that is not the owner's, or a tombstone: the route
         // answered 404 before this (A1), so only a delete racing it.
         return Ok(EntryRead::BadCursor);
@@ -531,20 +551,20 @@ pub(crate) fn read_entry_page(
     // Newest first, read within the budget (the newest whatever it
     // weighs) and each written out once: the page never holds an item's
     // text twice (the security review's 6c).
-    let (rows, older) = store.entries_before_in(&store.conn(), id, before_entry, entries, budget)?;
+    let (rows, older) = store.entries_before_in(conn, id, before_entry, entries, budget)?;
     let mut written: Vec<(i64, String, String)> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for row in rows {
         let mut item = row.item;
         item.entry = Some(row.entry);
-        overlay(store, id, &mut item)?;
+        overlay_in(store, conn, id, &mut item)?;
         ids.push(item.id.clone());
         written.push((row.entry, row.group_id, serde_json::to_string(&item)?));
     }
     written.reverse();
     let first = written.first().map(|(entry, group, _)| (*entry, group.clone()));
     let turn = match &first {
-        Some((entry, group)) => store.page_turn(id, group, *entry)?,
+        Some((entry, group)) => store.page_turn_in(conn, id, group, *entry)?,
         None => None,
     };
     let before = match (&first, older) {
@@ -560,15 +580,15 @@ pub(crate) fn read_entry_page(
     // The open questions the page does not hold, each as the store has
     // it (never one left out, up to the cap: the security review's B-2).
     let mut pinned = Vec::new();
-    for pending in store.open_pending(id)? {
+    for pending in store.open_pending_in(conn, id, u32::MAX)? {
         if !shown(&pending.pending_id) || ids.iter().any(|id| *id == question_id(&pending.pending_id)) {
             continue;
         }
         if pinned.len() == GROUP_MAX_QUESTIONS {
             break;
         }
-        if let Some(mut item) = stored_question(store, id, &pending.pending_id)? {
-            item.entry = store.entry_of(id, &item.id)?;
+        if let Some(mut item) = store.question_snapshot_in(conn, id, &pending.pending_id)? {
+            item.entry = store.entry_of_in(conn, id, &item.id)?;
             pinned.push(item);
         }
     }
@@ -707,6 +727,17 @@ fn overlay(store: &Store, id: &str, item: &mut Item) -> Result<()> {
         return Ok(());
     };
     if let Some(current) = store.question_snapshot(id, &question.pending_id)? {
+        *item = current;
+    }
+    Ok(())
+}
+
+/// `overlay` on the caller's connection, in the caller's transaction.
+fn overlay_in(store: &Store, conn: &rusqlite::Connection, id: &str, item: &mut Item) -> Result<()> {
+    let Body::Question(question) = &item.body else {
+        return Ok(());
+    };
+    if let Some(current) = store.question_snapshot_in(conn, id, &question.pending_id)? {
         *item = current;
     }
     Ok(())

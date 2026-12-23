@@ -5761,6 +5761,31 @@ impl Store {
         pending_id: &str,
         between: impl FnOnce(),
     ) -> Result<Option<hennery_view::Item>> {
+        let mut conn = self.view_conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let item = self.question_snapshot_in_between(&tx, session_id, pending_id, between)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// `question_snapshot` on the caller's connection, in the caller's
+    /// transaction: a page's reads share one snapshot.
+    pub(crate) fn question_snapshot_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        pending_id: &str,
+    ) -> Result<Option<hennery_view::Item>> {
+        self.question_snapshot_in_between(conn, session_id, pending_id, || {})
+    }
+
+    fn question_snapshot_in_between(
+        &self,
+        tx: &Connection,
+        session_id: &str,
+        pending_id: &str,
+        between: impl FnOnce(),
+    ) -> Result<Option<hennery_view::Item>> {
         use hennery_view::{Body, Item, Question, group_key, question_id};
         if [session_id, pending_id]
             .iter()
@@ -5768,8 +5793,6 @@ impl Store {
         {
             return Ok(None);
         }
-        let mut conn = self.view_conn();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
         let owned: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner_id = ?2 AND lifecycle != 'deleted')",
             [session_id, &self.owner],
@@ -5816,7 +5839,6 @@ impl Store {
             entry: None,
             body: Body::Question(Question::from_pending(&record)),
         };
-        tx.commit()?;
         Ok(Some(item))
     }
 

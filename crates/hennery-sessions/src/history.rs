@@ -391,7 +391,11 @@ impl Store {
 
     /// Where the session's index stands; `None` before its first batch.
     pub fn index_state(&self, session_id: &str) -> Result<Option<IndexState>> {
-        state_in(&self.conn(), self.owner_id(), session_id)
+        self.index_state_in(&self.conn(), session_id)
+    }
+
+    pub(crate) fn index_state_in(&self, conn: &Connection, session_id: &str) -> Result<Option<IndexState>> {
+        state_in(conn, self.owner_id(), session_id)
     }
 
     /// Fold up to `budget` of the session's events the index lacks, in one
@@ -759,7 +763,11 @@ impl Store {
 
     /// The entry of the session's item `item_id`, if indexed.
     pub fn entry_of(&self, session_id: &str, item_id: &str) -> Result<Option<i64>> {
-        entry_number(&self.conn(), self.owner_id(), session_id, item_id)
+        self.entry_of_in(&self.conn(), session_id, item_id)
+    }
+
+    pub(crate) fn entry_of_in(&self, conn: &Connection, session_id: &str, item_id: &str) -> Result<Option<i64>> {
+        entry_number(conn, self.owner_id(), session_id, item_id)
     }
 
     /// What an entry page says of the turn its first entry (`first`, of
@@ -1572,6 +1580,47 @@ mod tests {
         assert_eq!(read(1000, usize::MAX).0.len(), 21);
         assert!(!read(1000, usize::MAX).1);
         assert_eq!(read(21, usize::MAX), (read(1000, usize::MAX).0, false));
+    }
+
+    /// A page's reads (the state, the entries, the turn, the questions)
+    /// are of one snapshot: an index reset and partly rebuilt meanwhile
+    /// does not give a page from two generations.
+    #[test]
+    fn a_page_is_read_from_one_snapshot() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "s");
+        assert!(db.store.catch_up("s").unwrap().done);
+        let whole = db.entries("s");
+        let reader = db.conn();
+        reader.execute_batch("BEGIN").unwrap();
+        let generation: i64 = reader
+            .query_row(
+                "SELECT generation FROM view_index_state WHERE session_id = 's'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(generation, 1);
+        // Meanwhile: the index starts over and gets one small batch in.
+        db.store.reset_index("s").unwrap();
+        assert!(!db.store.index_session("s", 3).unwrap().done);
+        let page = |conn: &Connection| -> Value {
+            match crate::view::read_entry_page_in(&db.store, conn, "s", None, 10, 1 << 20).unwrap() {
+                crate::view::EntryRead::Page(text) => serde_json::from_str(&text).unwrap(),
+                other => panic!("{other:?}"),
+            }
+        };
+        let old = page(&reader);
+        assert_eq!(old["generation"], 1);
+        assert_eq!(old["items"].as_array().unwrap().len(), 10);
+        assert_eq!(old["entries"], whole.len() as i64);
+        assert_eq!(old["items"][9]["entry"], whole.len() as i64);
+        reader.execute_batch("COMMIT").unwrap();
+        // After it: the new generation, as far as it got.
+        let new = page(&db.conn());
+        assert_eq!(new["generation"], 2);
+        assert!(new["items"].as_array().unwrap().len() < 10);
+        assert!(new["entries"].as_i64().unwrap() < whole.len() as i64);
     }
 
     #[test]
