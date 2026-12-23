@@ -322,6 +322,13 @@ pub struct Fold<H: Hydrate = NoHydrate> {
     flushed_bytes: HashMap<String, Vec<u8>>,
     /// Ids the event being applied changed.
     touched: Vec<String>,
+    /// The event being applied (`apply`).
+    applying: i64,
+    /// Items read back from the owner at a version at or past the event
+    /// being applied: the owner (the index) is ahead of this fold. Each
+    /// goes on as the owner had it, and its events up to that version
+    /// change nothing here, as they are in it already.
+    ahead: HashMap<String, i64>,
     limits: Limits,
     /// Where a windowed fold reads back the items it let go.
     hydrator: Option<H>,
@@ -388,6 +395,8 @@ impl<H: Hydrate> Fold<H> {
             flushed: Items::default(),
             flushed_bytes: HashMap::new(),
             touched: Vec::new(),
+            applying: 0,
+            ahead: HashMap::new(),
             limits,
             hydrator,
         }
@@ -452,6 +461,7 @@ impl<H: Hydrate> Fold<H> {
     /// changed any item.
     pub fn apply(&mut self, event: &EventDto, answerable: &dyn Answerable) -> bool {
         self.touched.clear();
+        self.applying = event.event_id;
         self.hydrate(event);
         self.event(event, answerable);
         // Only an event that makes or changes an item breaks a run: one
@@ -531,6 +541,7 @@ impl<H: Hydrate> Fold<H> {
             return;
         }
         for item in self.items.remove_all(&gone) {
+            self.ahead.remove(&item.id);
             if let Some(bytes) = self.terminal_bytes.remove(&item.id) {
                 self.flushed_bytes.insert(item.id.clone(), bytes);
             }
@@ -560,6 +571,14 @@ impl<H: Hydrate> Fold<H> {
         };
         if item.id != id {
             return false;
+        }
+        // Read back at or past the event at hand: the owner is ahead of
+        // this fold. The item is sent as the owner has it (the reader
+        // takes the newer version), and its events up to that version
+        // are skipped (`skips`) rather than applied twice.
+        if item.version >= self.applying {
+            self.ahead.insert(id.to_string(), item.version);
+            self.touch(id.to_string());
         }
         self.bytes += weight(&item);
         if !bytes.is_empty() {
@@ -646,6 +665,7 @@ impl<H: Hydrate> Fold<H> {
             }
         }
         self.dirty_set.clear();
+        self.ahead.clear();
         self.group = group_key(event.event_id, str_at(&event.body, "turn_id"));
         self.turn = Some(self.group.clone());
         self.ordinal = 0;
@@ -1110,6 +1130,9 @@ impl<H: Hydrate> Fold<H> {
         {
             return;
         }
+        if self.skips(&id, event) {
+            return;
+        }
         let bytes = update
             .pointer("/output/data")
             .or_else(|| update.get("data"))
@@ -1351,7 +1374,7 @@ impl<H: Hydrate> Fold<H> {
     /// Change an item of the group with `f`, which says whether it changed
     /// anything; only a change raises its version.
     fn change(&mut self, event: &EventDto, id: &str, f: impl FnOnce(&mut Body) -> bool) {
-        if !self.present(id) {
+        if !self.present(id) || self.skips(id, event) {
             return;
         }
         let Some(item) = self.items.get_mut(id) else {
@@ -1396,6 +1419,12 @@ impl<H: Hydrate> Fold<H> {
             body: Body::Marker(marker),
         });
         self.touch(id);
+    }
+
+    /// Whether `event` is in the item already: read back from an owner
+    /// that had applied it (`ahead`).
+    fn skips(&self, id: &str, event: &EventDto) -> bool {
+        self.ahead.get(id).is_some_and(|&version| event.event_id <= version)
     }
 
     fn touch(&mut self, id: String) {

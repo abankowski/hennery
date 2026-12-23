@@ -1048,12 +1048,14 @@ async fn item_stream(
 }
 
 /// A stream's fold reads an item its window let go from the transcript
-/// index, as it stood before the event at hand (`before`): the index is
-/// caught up to there first. An item the index has changed past there
-/// (the index ahead of the stream: both are rung by the hub) is folded
-/// from its events up to there instead; one the index says this or a
-/// later event made is not there yet. One the index cannot read or fold
-/// sets `resync`, and the stream resyncs rather than send a wrong item.
+/// index, as the index has it: caught up to before the event at hand
+/// (`before`) first, and when the index is ahead of the stream (both are
+/// rung by the hub) as it stands past there, which the fold sends so and
+/// skips the item's events up to (the client takes the newer version
+/// either way), rather than fold the turn again from its events under the
+/// store's lock. One the index says this or a later event made is not
+/// there yet. One the index cannot read sets `resync`, and the stream
+/// resyncs rather than send a wrong item.
 struct StreamHydrate {
     store: Arc<Store>,
     id: String,
@@ -1077,10 +1079,7 @@ impl Hydrate for StreamHydrate {
             if indexed.first_event_id >= before {
                 return Ok(None);
             }
-            if indexed.item.version < before {
-                return Ok(Some((indexed.item, indexed.terminal_bytes)));
-            }
-            self.store.item_before(&self.id, item_id, before)
+            Ok(Some((indexed.item, indexed.terminal_bytes)))
         };
         match read() {
             Ok(kept) => kept,
@@ -2364,6 +2363,55 @@ mod tests {
             "{} items held at once",
             stream.peak_held
         );
+    }
+
+    /// An item the window let go, changed while the index is ahead of the
+    /// stream: the stream reads it as the index has it and skips its
+    /// events up to there, never folding the turn again from its events
+    /// under the store's lock. A turn of twenty thousand entries: the read
+    /// is bounded in time, and the item goes out at the index's version.
+    #[test]
+    fn a_stream_behind_the_index_reads_an_item_as_the_index_has_it() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        for n in 0..20_000 {
+            write(&conn, &store, "acp_update", tool(&format!("c{n}")));
+        }
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        for event in store.events_between("s", 0, i64::MAX, u32::MAX).unwrap() {
+            stream.apply(&event).unwrap();
+            if event.event_id % 500 == 0 {
+                stream.fold.take();
+            }
+        }
+        stream.fold.take();
+        assert!(store.catch_up("s").unwrap().done);
+        // The first call, done: stored and indexed before the stream reads it.
+        let done = write(
+            &conn,
+            &store,
+            "acp_update",
+            serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a",
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "c0", "status": "completed"}}}),
+        );
+        assert!(store.catch_up("s").unwrap().done);
+        let started = std::time::Instant::now();
+        stream.apply(&done).unwrap();
+        let took = started.elapsed();
+        assert!(!stream.overflow);
+        let sent = stream.fold.take();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!((sent[0].id.as_str(), sent[0].version), ("t1:tool:c0", done.event_id));
+        let hennery_view::Body::ToolCall(call) = &sent[0].body else {
+            panic!("{:?}", sent[0]);
+        };
+        assert_eq!(call.status.as_deref(), Some("completed"));
+        assert!(took < Duration::from_millis(100), "the read took {took:?}");
     }
 
     /// The security review's B-7: a stream's queue holds `cap` bytes; a

@@ -42,7 +42,7 @@ use hennery_view::api::PageTurn;
 use hennery_view::{FOLD_VERSION, Fold, FoldState, Hydrate, Item, Window};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
@@ -880,45 +880,54 @@ impl Store {
             "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND first_event_id >= ?3",
             params![owner, session, start],
         )?;
-        let changed: Vec<(i64, String, String)> = tx
+        // The entries of earlier groups the group changed, by their own
+        // group: each group's events are read and folded once, for every
+        // entry of it that changed.
+        let mut changed: BTreeMap<String, Vec<(i64, String)>> = BTreeMap::new();
+        for row in tx
             .prepare(
                 "SELECT entry, item_id, group_id FROM view_entries WHERE owner_id = ?1 AND session_id = ?2
                  AND first_event_id < ?3 AND version >= ?3",
             )?
             .query_map(params![owner, session, start], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
             })?
-            .collect::<rusqlite::Result<_>>()?;
-        for (entry, item_id, group) in changed {
-            // The entry as it stood before the group.
-            let found = self.item_before_in(tx, session, entry, &item_id, &group, start)?;
-            match found {
-                Some((item, bytes)) => {
-                    let bytes = (!bytes.is_empty()).then_some(bytes);
-                    tx.execute(
-                        "UPDATE view_entries SET version = ?4, item = ?5, terminal_bytes = ?6
-                         WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3",
-                        params![
-                            owner,
-                            session,
-                            entry,
-                            item.version,
-                            pack(&serde_json::to_string(&item)?, &item.id)?,
-                            bytes
-                        ],
-                    )?;
+        {
+            let (entry, item_id, group) = row?;
+            changed.entry(group).or_default().push((entry, item_id));
+        }
+        for (group, wanted) in changed {
+            // The entries as they stood before the group.
+            let mut found = self.items_before_in(tx, session, &group, &wanted, start)?;
+            for (entry, item_id) in wanted {
+                match found.remove(&item_id) {
+                    Some((item, bytes)) => {
+                        let bytes = (!bytes.is_empty()).then_some(bytes);
+                        tx.execute(
+                            "UPDATE view_entries SET version = ?4, item = ?5, terminal_bytes = ?6
+                             WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3",
+                            params![
+                                owner,
+                                session,
+                                entry,
+                                item.version,
+                                pack(&serde_json::to_string(&item)?, &item.id)?,
+                                bytes
+                            ],
+                        )?;
+                    }
+                    None => {
+                        tx.execute(
+                            "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3",
+                            params![owner, session, entry],
+                        )?;
+                    }
                 }
-                None => {
-                    tx.execute(
-                        "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3",
-                        params![owner, session, entry],
-                    )?;
-                }
+                tx.execute(
+                    "DELETE FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3 AND event_id >= ?4",
+                    params![owner, session, entry, start],
+                )?;
             }
-            tx.execute(
-                "DELETE FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3 AND event_id >= ?4",
-                params![owner, session, entry, start],
-            )?;
         }
         let next: i64 = tx.query_row(
             "SELECT COALESCE(MAX(entry), 0) + 1 FROM view_entries WHERE owner_id = ?1 AND session_id = ?2",
@@ -1016,44 +1025,21 @@ impl Store {
         }))
     }
 
-    /// The session's item `item_id` as it stood before the event `at`,
-    /// folded from its events (its own turn's up to `at`, the later
-    /// turns' that changed it before `at`, and the turns' starts): what a
-    /// stream whose fold is behind the index reads back. `None` for an
-    /// item the index does not have, or that `at` or a later event made.
-    pub fn item_before(&self, session_id: &str, item_id: &str, at: i64) -> Result<Option<(Item, Vec<u8>)>> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-        let owner = self.owner_id();
-        let row: Option<(i64, String, i64)> = tx
-            .query_row(
-                "SELECT entry, group_id, first_event_id FROM view_entries
-                 WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
-                params![owner, session_id, item_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-            )
-            .optional()?;
-        let Some((entry, group, first)) = row else {
-            return Ok(None);
-        };
-        if first >= at {
-            return Ok(None);
-        }
-        let item = self.item_before_in(&tx, session_id, entry, item_id, &group, at)?;
-        tx.commit()?;
-        Ok(item)
-    }
-
-    /// `item_before`, on `tx`.
-    fn item_before_in(
+    /// The session's items `wanted` (each with its entry), all of the
+    /// group `group`, as they stood before the event `at`, folded from
+    /// their events once for the group: its own events up to `at`, the
+    /// later turns' that changed any of them before `at`
+    /// (`view_entry_events`), and the turns' starts. What a group's
+    /// re-fold puts back. An item `at` or a later event made is not in
+    /// the answer.
+    fn items_before_in(
         &self,
         tx: &Connection,
         session: &str,
-        entry: i64,
-        item_id: &str,
         group: &str,
+        wanted: &[(i64, String)],
         at: i64,
-    ) -> Result<Option<(Item, Vec<u8>)>> {
+    ) -> Result<Kept> {
         let owner = self.owner_id();
         let own_start: i64 = tx.query_row(
             "SELECT COALESCE(MIN(first_event_id), 0) FROM view_entries
@@ -1070,27 +1056,28 @@ impl Store {
             )
             .optional()?
             .unwrap_or(at);
+        let entries = serde_json::to_string(&wanted.iter().map(|(entry, _)| *entry).collect::<Vec<_>>())?;
         let ids: Vec<i64> = tx
             .prepare(
                 "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
                  AND event_id >= ?5 AND event_id < ?6
-                 UNION SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3
-                 AND event_id < ?4
+                 UNION SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2
+                 AND entry IN (SELECT value FROM json_each(?3)) AND event_id < ?4
                  UNION SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
                  AND applied = 1 AND event_id < ?4 ORDER BY 1",
             )?
-            .query_map(params![owner, session, entry, at, own_start, own_end], |r| r.get(0))?
+            .query_map(params![owner, session, entries, at, own_start, own_end], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?;
         let memory = Memory::default();
         let mut fold = Fold::windowed(Window::UNBOUNDED, memory.clone());
-        let mut found = None;
+        let mut found: Kept = HashMap::new();
         for chunk in ids.chunks(BATCH as usize) {
             for event in self.events_by_id_in(tx, session, chunk)? {
                 fold.apply(&event, &unanswerable);
             }
             for (item, bytes) in fold.drain() {
-                if item.id == item_id {
-                    found = Some((item.clone(), bytes.clone()));
+                if wanted.iter().any(|(_, id)| *id == item.id) {
+                    found.insert(item.id.clone(), (item.clone(), bytes.clone()));
                 }
                 memory.0.borrow_mut().insert(item.id.clone(), (item, bytes));
             }
@@ -1838,6 +1825,60 @@ mod tests {
             .find(|e| e.item.id == "question:p1")
             .unwrap();
         assert_eq!(question.item.version, resolved);
+    }
+
+    /// Two entries of one earlier turn changed by the turn folded again
+    /// (two questions, answered there) are both put back as they stood,
+    /// the earlier turn's events folded once for the two of them.
+    #[test]
+    fn a_refold_puts_back_every_entry_of_a_turn_a_later_turn_changed() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        for pending_id in ["p1", "p2"] {
+            db.write(
+                "s",
+                "pending_opened",
+                &json!({"kind": "pending_opened", "pending_id": pending_id,
+                        "indexed": {"turn_id": "t1", "pending": {"id": pending_id, "kind": "permission", "option_ids": ["allow"]}},
+                        "payload": {"toolCall": {"toolCallId": "c1", "title": "Write a.txt"},
+                                    "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"}]}}),
+            );
+        }
+        db.write("s", "acp_update", &chunk("one"));
+        db.write("s", "user_turn", &turn("t2"));
+        let attempt = db.write(
+            "s",
+            "steering_attempt",
+            &json!({"request_id": "r1", "turn_id": "t2", "content": [{"type": "text", "text": "steer"}], "origin": {"kind": "operator"}}),
+        );
+        db.write("s", "acp_update", &chunk("two"));
+        let delivered = db.write(
+            "s",
+            "pending_resolved",
+            &json!({"pending_id": "p1", "resolution": "delivered"}),
+        );
+        let cancelled = db.write(
+            "s",
+            "pending_cancelled",
+            &json!({"pending_id": "p2", "reason": "agent_withdrew"}),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        same("before", &db.entries("s"), &db.whole("s"));
+        db.write(
+            "s",
+            "user_steering",
+            &json!({"request_id": "r1", "turn_id": "t2", "content": [{"type": "text", "text": "steer"}],
+                    "origin": {"kind": "operator"}, "display_at": attempt}),
+        );
+        let progress = db.store.catch_up("s").unwrap();
+        assert!(progress.done);
+        assert_eq!(progress.generation, 2);
+        let after = db.entries("s");
+        same("after", &after, &db.whole("s"));
+        let version = |id: &str| after.iter().find(|e| e.item.id == id).unwrap().item.version;
+        assert_eq!(version("question:p1"), delivered);
+        assert_eq!(version("question:p2"), cancelled);
     }
 
     #[test]
