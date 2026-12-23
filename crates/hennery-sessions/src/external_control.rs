@@ -573,6 +573,31 @@ pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str)
         ensure!(c.v == READ_CURSOR_VERSION, "resync_required");
     }
     let store = &state.store;
+    // An index that cannot be read back is reset and built again, as for
+    // a page; one that cannot be even so is `index_unavailable`.
+    let value = crate::history::repairing(store, &q.session_id, || {
+        read_indexed(state, &q, cursor.as_ref(), &authorize)
+    })
+    .map_err(|err| {
+        if crate::history::is_corrupt(&err) {
+            tracing::warn!(session = %q.session_id, "the transcript index cannot be read: {err:#}");
+            anyhow::anyhow!("index_unavailable")
+        } else {
+            err
+        }
+    })?;
+    store.index_fine(&q.session_id);
+    Ok(value)
+}
+
+/// `read_canonical`'s read of the index, caught up first.
+fn read_indexed(
+    state: &AppState,
+    q: &Read,
+    cursor: Option<&ReadCursor>,
+    authorize: &impl Fn(&str) -> Result<()>,
+) -> Result<Value> {
+    let store = &state.store;
     let progress = store.catch_up_within(&q.session_id, crate::view::ENTRY_PAGE_INDEX_TIME)?;
     ensure!(progress.done, "index_building");
     let mut conn = store.conn();
@@ -581,7 +606,7 @@ pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str)
     let index = store
         .index_state_in(&tx, &q.session_id)?
         .ok_or_else(|| anyhow::anyhow!("not_found"))?;
-    if let Some(c) = &cursor {
+    if let Some(c) = cursor {
         ensure!(
             c.fold_version == index.fold_version && c.generation == index.generation,
             "resync_required"
@@ -622,7 +647,7 @@ pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str)
             json!({"item_id":item.id,"version":item.version,"turn_id":item.turn_id,"entry":entry,"epoch":epoch,"revision":index.indexed_to,"item_json":&raw[offset..end],"offset":offset,"next_offset":if end<raw.len(){Some(end)}else{None}}),
         );
     }
-    let before = match (&cursor, q.before_turn.as_deref()) {
+    let before = match (cursor, q.before_turn.as_deref()) {
         (Some(c), _) => Some(c.before),
         (None, Some(turn)) => Some(
             store

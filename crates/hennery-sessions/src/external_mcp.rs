@@ -476,6 +476,8 @@ async fn endpoint(
                         "catalog_unavailable" => "catalog_unavailable",
                         "mcp_source_policy_unsupported" => "mcp_source_policy_unsupported",
                         "resync_required" => "resync_required",
+                        "index_building" => "index_building",
+                        "index_unavailable" => "index_unavailable",
                         _ => return rpc(id, -32603, "internal_error"),
                     };
                     result(id, json!({"content":[{"type":"text","text":code}],"isError":true}))

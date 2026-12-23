@@ -2213,3 +2213,70 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
     h.action("session_close", "close", &session).await;
     h.finish().await;
 }
+
+/// `session_read` repairs an index that cannot be read back as a page
+/// does: reset and built again once, the read served from the rebuilt
+/// index; and `index_unavailable`, with no rebuild per request, for an
+/// index corrupt even after its rebuild.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("create").await;
+    let session = created["session_id"].as_str().unwrap().to_owned();
+    let op = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"prompt","session_id":session,"text":"Please work"}),
+        )
+        .await;
+    h.done(op["operation_id"].as_str().unwrap()).await;
+    let ids = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let page = h.rpc("session_read", json!({"session_id":session})).await;
+    assert!(!ids(&page).is_empty());
+    let conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
+    let generation = || -> i64 {
+        conn.query_row(
+            "SELECT generation FROM view_index_state WHERE session_id = ?1",
+            [&session],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(generation(), 1);
+    conn.execute(
+        "UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = ?1",
+        [&session],
+    )
+    .unwrap();
+    let repaired = h.rpc("session_read", json!({"session_id":session})).await;
+    assert_eq!(ids(&repaired), ids(&page));
+    assert_eq!(generation(), 2, "rebuilt once, and served");
+    // Corrupt even after its rebuild: every state written is spoiled.
+    conn.execute_batch(
+        "CREATE TRIGGER spoil_insert AFTER INSERT ON view_index_state BEGIN
+             UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = NEW.session_id; END;
+         CREATE TRIGGER spoil_update AFTER UPDATE ON view_index_state BEGIN
+             UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = NEW.session_id; END;
+         UPDATE view_index_state SET fold_state = 'garbage';",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let body: Value = h
+            .raw(&h.token, "session_read", json!({"session_id":session}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        assert_eq!(body["result"]["content"][0]["text"], "index_unavailable");
+        assert_eq!(generation(), 3, "rebuilt once more, not per request");
+    }
+    h.finish().await;
+}

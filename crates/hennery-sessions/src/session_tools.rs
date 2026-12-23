@@ -344,6 +344,8 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
         "schema_changed",
         "invalid_cursor",
         "resync_required",
+        "index_building",
+        "index_unavailable",
         "response_too_large",
         "peer_message_budget",
         "peer_access_changed",
