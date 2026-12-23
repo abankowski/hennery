@@ -381,12 +381,9 @@ changing the service environment. See the [pnpm auth file locations](https://pnp
 ### Optional Grok Build agent
 
 Install [Grok Build](https://github.com/xai-org/grok-build) on the agent
-machine. As the user running the paired host, sign in and register its CLI.
-
-```sh
-grok login
-hennery host adapters update --use-cli "grok=$(command -v grok)"
-```
+machine. As the user running the paired host, sign in with `grok login`.
+Register the executable with
+`hennery host adapters update --use-cli "grok=$(command -v grok)"`.
 
 Restart the host and select **Grok** in **New session**. The same
 `--use-cli` option works during `host join`. Explicit `--agent` commands
