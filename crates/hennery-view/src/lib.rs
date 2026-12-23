@@ -20,7 +20,7 @@ pub mod question;
 pub mod tool;
 pub mod work;
 
-pub use fold::{Answerable, Fold, Items, fold, group_key, question_id};
+pub use fold::{Answerable, Fold, FoldState, Hydrate, Items, NoHydrate, Window, fold, group_key, question_id};
 pub use item::*;
 
 /// The fold's rules' version. Ordinal ids and versions follow the rules:
