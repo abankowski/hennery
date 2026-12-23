@@ -53,7 +53,7 @@ use hennery_view::api::{
 };
 use hennery_view::cap::{GROUP_MAX_QUESTIONS, ID_MAX_BYTES};
 use hennery_view::{Body, Fold, Item, group_key, question_id};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
@@ -66,6 +66,9 @@ use tokio_stream::wrappers::ReceiverStream;
 /// A page's groups when none is asked for, and the most one serves (A2).
 pub const PAGE_DEFAULT_GROUPS: u32 = 20;
 pub const PAGE_MAX_GROUPS: u32 = 100;
+/// The most entries one page serves (`?entries=`): a client loading a
+/// long window reads it in pages of this.
+pub const PAGE_MAX_ENTRIES: u32 = 1000;
 /// Events read and folded at a time: raw events are never all held.
 const BATCH: u32 = 500;
 /// Past either, a resume sends `resync_required` and the client fetches a
@@ -303,11 +306,14 @@ async fn summaries(State(state): State<AppState>, Query(params): Query<ListParam
     }
 }
 
-/// `GET /api/view/sessions/{id}`'s query.
+/// `GET /api/view/sessions/{id}`'s query: by turns (`before_turn`,
+/// `limit`), or by entries when `entries` is given (`before`).
 #[derive(Deserialize)]
 struct PageParams {
     before_turn: Option<String>,
     limit: Option<String>,
+    entries: Option<String>,
+    before: Option<String>,
 }
 
 /// `GET /api/view/sessions/{id}` (A2): whole groups of the session's items,
@@ -325,6 +331,26 @@ async fn page(State(state): State<AppState>, Path(id): Path<String>, Query(param
         Ok(true) => return not_found(),
         Ok(false) => {}
         Err(err) => return internal(err),
+    }
+    if let Some(entries) = params.entries.as_deref() {
+        let entries = match entries.parse::<u32>() {
+            Ok(entries) => entries.clamp(1, PAGE_MAX_ENTRIES),
+            Err(_) => return error(StatusCode::BAD_REQUEST, "invalid", "entries must be a whole number"),
+        };
+        return match read_entry_page(&state.store, &id, params.before.as_deref(), entries, PAGE_MAX_BYTES) {
+            Ok(EntryRead::Page(page)) => ([(header::CONTENT_TYPE, "application/json")], page).into_response(),
+            Ok(EntryRead::BadCursor) => error(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "before is not a cursor of this session",
+            ),
+            Ok(EntryRead::StaleCursor) => error(
+                StatusCode::BAD_REQUEST,
+                "stale_cursor",
+                "the transcript was renumbered since this cursor was made: read the last page again",
+            ),
+            Err(err) => internal(err),
+        };
     }
     let limit = match params.limit.as_deref().map(str::parse::<u32>) {
         None => PAGE_DEFAULT_GROUPS,
@@ -427,6 +453,160 @@ pub(crate) fn read_page(
     }
     page.push('}');
     Ok(Some(page))
+}
+
+/// What `read_entry_page` answers.
+pub(crate) enum EntryRead {
+    /// The page, as `EntryPage`'s JSON.
+    Page(String),
+    /// `before` is not a cursor of this session.
+    BadCursor,
+    /// `before` is of another generation of the session's index.
+    StaleCursor,
+}
+
+/// An entry page's cursor (`EntryPage::before`): bound to the session,
+/// the fold and the index's generation, never to the collector's boot,
+/// so a restart keeps it good.
+#[derive(Serialize, Deserialize)]
+struct EntryCursor {
+    v: u8,
+    s: String,
+    f: i64,
+    g: i64,
+    /// The page holds the entries before this one.
+    b: i64,
+}
+
+const ENTRY_CURSOR_VERSION: u8 = 1;
+const ENTRY_CURSOR_MAX_BYTES: usize = 512;
+
+fn encode_cursor(cursor: &EntryCursor) -> Result<String> {
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor)?))
+}
+
+fn decode_cursor(raw: &str) -> Option<EntryCursor> {
+    use base64::Engine;
+    if raw.len() > ENTRY_CURSOR_MAX_BYTES {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw).ok()?;
+    let cursor: EntryCursor = serde_json::from_slice(&bytes).ok()?;
+    (cursor.v == ENTRY_CURSOR_VERSION).then_some(cursor)
+}
+
+/// A page of `entries` entries, the session's last or those before the
+/// cursor `before`, as `EntryPage`'s JSON. The index is caught up first,
+/// so the page holds every applied event (its `revision`). Past `budget`
+/// bytes of items its oldest are left out (`older`), the newest kept.
+pub(crate) fn read_entry_page(
+    store: &Store,
+    id: &str,
+    before: Option<&str>,
+    entries: u32,
+    budget: usize,
+) -> Result<EntryRead> {
+    store.catch_up(id)?;
+    let Some(state) = store.index_state(id)? else {
+        // A session that is not the owner's, or a tombstone: the route
+        // answered 404 before this (A1), so only a delete racing it.
+        return Ok(EntryRead::BadCursor);
+    };
+    let before_entry = match before {
+        None => None,
+        Some(raw) => {
+            let Some(cursor) = decode_cursor(raw) else {
+                return Ok(EntryRead::BadCursor);
+            };
+            if cursor.s != id || cursor.b < 1 || cursor.b > state.next_entry {
+                return Ok(EntryRead::BadCursor);
+            }
+            if cursor.f != state.fold_version || cursor.g != state.generation {
+                return Ok(EntryRead::StaleCursor);
+            }
+            Some(cursor.b)
+        }
+    };
+    let rows = store.entries_before(id, before_entry, entries + 1)?;
+    let mut older = rows.len() > entries as usize;
+    // Newest first, each written out as it is read, within the budget:
+    // the page never holds an item's text twice (the security review's
+    // 6c), and keeps its newest whatever it weighs.
+    let mut written: Vec<(i64, String, String)> = Vec::new();
+    let mut bytes = 0;
+    let mut ids: Vec<String> = Vec::new();
+    for row in rows.into_iter().take(entries as usize) {
+        let mut item = row.item;
+        item.entry = Some(row.entry);
+        overlay(store, id, &mut item)?;
+        let text = serde_json::to_string(&item)?;
+        if !written.is_empty() && bytes + text.len() > budget {
+            older = true;
+            break;
+        }
+        bytes += text.len();
+        ids.push(item.id);
+        written.push((row.entry, row.group_id, text));
+    }
+    written.reverse();
+    let first = written.first().map(|(entry, group, _)| (*entry, group.clone()));
+    let turn = match &first {
+        Some((entry, group)) => store.page_turn(id, group, *entry)?,
+        None => None,
+    };
+    let before = match (&first, older) {
+        (Some((entry, _)), true) => Some(encode_cursor(&EntryCursor {
+            v: ENTRY_CURSOR_VERSION,
+            s: id.to_string(),
+            f: state.fold_version,
+            g: state.generation,
+            b: *entry,
+        })?),
+        _ => None,
+    };
+    // The open questions the page does not hold, each as the store has
+    // it (never one left out, up to the cap: the security review's B-2).
+    let mut pinned = Vec::new();
+    for pending in store.open_pending(id)? {
+        if !shown(&pending.pending_id) || ids.iter().any(|id| *id == question_id(&pending.pending_id)) {
+            continue;
+        }
+        if pinned.len() == GROUP_MAX_QUESTIONS {
+            break;
+        }
+        if let Some(mut item) = stored_question(store, id, &pending.pending_id)? {
+            item.entry = store.entry_of(id, &item.id)?;
+            pinned.push(item);
+        }
+    }
+    let mut page = String::from("{\"items\":[");
+    for (at, (_, _, text)) in written.iter().enumerate() {
+        if at > 0 {
+            page.push(',');
+        }
+        page.push_str(text);
+    }
+    page.push_str("],\"pinned\":");
+    page.push_str(&serde_json::to_string(&pinned)?);
+    if let Some(turn) = turn {
+        page.push_str(",\"turn\":");
+        page.push_str(&serde_json::to_string(&turn)?);
+    }
+    page.push_str(&format!(
+        ",\"revision\":{},\"epoch\":{},\"older\":{older}",
+        state.indexed_to,
+        serde_json::to_string(epoch())?
+    ));
+    if let Some(before) = before {
+        page.push_str(&format!(",\"before\":{}", serde_json::to_string(&before)?));
+    }
+    page.push_str(&format!(
+        ",\"entries\":{},\"generation\":{}}}",
+        state.next_entry - 1,
+        state.generation
+    ));
+    Ok(EntryRead::Page(page))
 }
 
 /// A page's groups, oldest first, each as its items' JSON.
@@ -1640,6 +1820,8 @@ mod tests {
             State(state),
             Path("s".into()),
             Query(PageParams {
+                entries: None,
+                before: None,
                 before_turn: None,
                 limit: None,
             }),

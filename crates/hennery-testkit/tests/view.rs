@@ -8,7 +8,7 @@ use hennery_proto::rest::{EventDto, StoredBlock};
 use hennery_sessions::AppState;
 use hennery_sessions::store::{Deletion, Store};
 use hennery_sessions::view::{COALESCE, LIST_COALESCE, RESUME_MAX_EVENTS, RESUME_MAX_GROUPS};
-use hennery_view::api::{ItemPage, SessionSummary, SummaryPage, TurnContent, WaitingChanged};
+use hennery_view::api::{EntryPage, ItemPage, SessionSummary, SummaryPage, TurnContent, WaitingChanged};
 use hennery_view::{Body, Item, fold};
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
@@ -3314,4 +3314,299 @@ async fn tool_lifecycle_keeps_one_card_live_replayed_and_group_paged() {
             assert_eq!(tool_id(&page.items), tool_id(&older.items));
         }
     }
+}
+
+/// Every item the session's events ever made, each id once, as it last
+/// stood, in the order each first appeared: an unbounded windowed fold
+/// kept in memory (the entry pages' reference, correction 2).
+fn whole_history(events: &[EventDto]) -> Vec<Item> {
+    use std::sync::{Arc, Mutex};
+    type Kept = (Vec<String>, std::collections::HashMap<String, (Item, Vec<u8>)>);
+    let kept: Arc<Mutex<Kept>> = Arc::default();
+    let source = kept.clone();
+    let mut fold = hennery_view::Fold::windowed(hennery_view::Window::UNBOUNDED, move |id: &str| {
+        source.lock().unwrap().1.get(id).cloned()
+    });
+    for event in events {
+        fold.apply(event, &none_answerable);
+        let mut kept = kept.lock().unwrap();
+        for (item, bytes) in fold.drain() {
+            if !kept.1.contains_key(&item.id) {
+                kept.0.push(item.id.clone());
+            }
+            kept.1.insert(item.id.clone(), (item, bytes));
+        }
+    }
+    let kept = kept.lock().unwrap();
+    kept.0.iter().map(|id| kept.1[id].0.clone()).collect()
+}
+
+impl Collector {
+    async fn entry_page(&self, session: &str, query: &str) -> EntryPage {
+        let resp = self
+            .client()
+            .get(self.url(&format!("/api/view/sessions/{session}{query}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200, "{query}");
+        resp.json().await.unwrap()
+    }
+
+    /// Every entry page of the session, `entries` at a time, walked back
+    /// from the last to the first; oldest first.
+    async fn entry_pages(&self, session: &str, entries: u32) -> Vec<EntryPage> {
+        let mut pages = vec![self.entry_page(session, &format!("?entries={entries}")).await];
+        while pages.last().unwrap().older {
+            let before = pages.last().unwrap().before.clone().expect("a cursor when older");
+            pages.push(
+                self.entry_page(session, &format!("?entries={entries}&before={before}"))
+                    .await,
+            );
+            assert!(pages.len() < 10_000, "pages never end");
+        }
+        assert!(pages.last().unwrap().before.is_none());
+        pages.reverse();
+        pages
+    }
+}
+
+/// An entry page's items against the whole history: the same items, with
+/// the same ids, versions, content and order, each with its entry.
+fn same_history(label: &str, got: &[Item], want: &[Item]) {
+    assert_eq!(got.len(), want.len(), "{label}: how many items");
+    for (at, (got, want)) in got.iter().zip(want).enumerate() {
+        assert_eq!(got.entry, Some(at as i64 + 1), "{label}: the entry at {at}");
+        assert_eq!(got.id, want.id, "{label}: the id at {at}");
+        assert_eq!(got.version, want.version, "{label}: {}'s version", got.id);
+        assert_eq!(got.turn_id, want.turn_id, "{label}: {}'s turn", got.id);
+        assert_eq!(got.ts, want.ts, "{label}: {}'s time", got.id);
+        assert_eq!(got.body, want.body, "{label}: {}'s content", got.id);
+    }
+}
+
+/// Entry pages (`?entries=`) walk back from the last item to the first
+/// through their cursors, and together hold every item of the whole
+/// history once, numbered densely; each page tells the turn it starts
+/// in, with the prompt's start and times, whether or not that prompt is
+/// on the page.
+#[tokio::test]
+async fn entry_pages_walk_back_to_the_start_and_hold_the_whole_history_once() {
+    let collector = Collector::start().await;
+    for (n, recording) in RECORDINGS.iter().enumerate() {
+        let session = format!("session-{n}");
+        let events = collector.recorded(recording, &session);
+        let whole = whole_history(&events);
+        // The recordings never reach a group's budget: the fold of whole
+        // turns agrees too.
+        let mut legacy = fold(&events, &none_answerable);
+        legacy.dedup_by(|a, b| a.id == b.id);
+        assert_eq!(legacy.len(), whole.len(), "{recording}");
+        let last = collector.entry_page(&session, "?entries=7").await;
+        assert_eq!(last.entries, whole.len() as i64, "{recording}");
+        assert_eq!(last.revision, events.last().unwrap().event_id, "{recording}");
+        assert_eq!(last.generation, 1);
+        assert!(!last.epoch.is_empty());
+        assert!(last.pinned.is_empty(), "{recording}: no question is open");
+        assert_eq!(last.items.len(), 7);
+        assert!(last.older);
+        let pages = collector.entry_pages(&session, 7).await;
+        let walked: Vec<Item> = pages.iter().flat_map(|page| page.items.clone()).collect();
+        same_history(recording, &walked, &whole);
+        for page in &pages {
+            let first = &page.items[0];
+            let turn = page.turn.as_ref().expect("the turn the page starts in");
+            let group = first.turn_id.clone().unwrap_or_else(|| "start".into());
+            assert_eq!(turn.group_id, group, "{recording}");
+            // From the walked pages: the reference items carry no entry.
+            let of_turn: Vec<&Item> = walked.iter().filter(|item| item.turn_id == first.turn_id).collect();
+            assert_eq!(turn.entries, of_turn.len() as i64, "{recording}: {group}'s entries");
+            let before = of_turn.iter().filter(|item| item.entry < first.entry).count();
+            assert_eq!(
+                turn.entries_before, before as i64,
+                "{recording}: {group}'s entries before"
+            );
+            match of_turn.iter().find(|item| matches!(&item.body, Body::UserTurn { .. })) {
+                Some(prompt) => {
+                    assert_eq!(turn.entry, prompt.entry, "{recording}: {group}'s prompt");
+                    assert_eq!(turn.started_at, prompt.ts, "{recording}: {group}'s start");
+                    let Body::UserTurn { content, .. } = &prompt.body else {
+                        panic!()
+                    };
+                    let text = content
+                        .iter()
+                        .filter_map(|block| match block {
+                            StoredBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" ");
+                    assert!(text.starts_with(&turn.text), "{recording}: {group}'s text");
+                    // The recording's last turn was still running.
+                    let ended = events
+                        .iter()
+                        .any(|event| event.kind == "turn_ended" && event.body["turn_id"] == group.as_str());
+                    assert_eq!(turn.ended_at.is_some(), ended, "{recording}: {group} ended");
+                }
+                None => {
+                    assert_eq!(group, "start");
+                    assert!(turn.entry.is_none());
+                }
+            }
+        }
+        // A page of everything at once is the same history.
+        let all = collector.entry_page(&session, "?entries=1000").await;
+        assert!(!all.older);
+        assert!(all.before.is_none());
+        same_history(recording, &all.items, &whole);
+    }
+}
+
+/// A turn far past the group's budget is whole by entries, in pages of
+/// bounded size, while the page by turns elides it as before.
+#[tokio::test]
+async fn a_turn_past_the_group_budget_pages_whole_by_entries() {
+    let collector = Collector::start().await;
+    collector.session(&collector.owner(), "s");
+    let owner = collector.owner();
+    collector.write(&owner, "s", "user_turn", &turn("t1"));
+    let made = hennery_view::cap::GROUP_MAX_ITEMS as i64 + 3000;
+    collector
+        .conn()
+        .execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+             INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+             SELECT 's', NULL, 'operator_resumed', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2 FROM n",
+            params![made, owner],
+        )
+        .unwrap();
+    collector.write(&owner, "s", "user_turn", &turn("t2"));
+    collector.write(&owner, "s", "acp_update", &chunk("done"));
+    let legacy = collector.page("s", "").await;
+    assert_eq!(
+        kind_of(
+            legacy
+                .items
+                .iter()
+                .rfind(|i| i.turn_id.as_deref() == Some("t1"))
+                .unwrap()
+        ),
+        "marker/elided"
+    );
+    let pages = collector.entry_pages("s", 1000).await;
+    let walked: Vec<Item> = pages.iter().flat_map(|page| page.items.clone()).collect();
+    assert_eq!(walked.len() as i64, 1 + made + 2);
+    assert!(walked.iter().all(|item| kind_of(item) != "marker/elided"));
+    assert_eq!(pages.len(), 6);
+    assert!(pages.iter().all(|page| page.items.len() <= 1000));
+    // A page in the middle of the long turn still names the turn and its
+    // prompt, which it does not hold.
+    let middle = &pages[2];
+    assert!(
+        middle
+            .items
+            .iter()
+            .all(|item| !matches!(&item.body, Body::UserTurn { .. }))
+    );
+    let strip = middle.turn.as_ref().unwrap();
+    assert_eq!(strip.group_id, "t1");
+    assert_eq!(strip.entry, Some(1));
+    assert_eq!(strip.text, "go");
+    assert_eq!(strip.entries, made + 1);
+    assert_eq!(strip.entries_before, middle.items[0].entry.unwrap() - 1);
+    assert!(strip.ended_at.is_none());
+    for (at, item) in walked.iter().enumerate() {
+        assert_eq!(item.entry, Some(at as i64 + 1));
+    }
+    assert_eq!(walked[made as usize].id, format!("t1:{made}"));
+    assert_eq!(walked.last().unwrap().id, "t2:1");
+}
+
+/// A cursor that is not this session's, or that is of another generation
+/// of its index, is refused: 400 `invalid`, or 400 `stale_cursor` with
+/// the last page to be read again.
+#[tokio::test]
+async fn an_entry_cursor_is_refused_when_foreign_or_stale() {
+    let collector = Collector::start().await;
+    collector.recorded(RECORDINGS[0], "s");
+    collector.recorded(RECORDINGS[1], "other");
+    let page = collector.entry_page("s", "?entries=3").await;
+    let cursor = page.before.clone().unwrap();
+    async fn refused(collector: &Collector, query: &str) -> Value {
+        let resp = collector
+            .client()
+            .get(collector.url(&format!("/api/view/sessions/s{query}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{query}");
+        resp.json::<Value>().await.unwrap()
+    }
+    assert_eq!(
+        refused(&collector, "?entries=3&before=not-a-cursor").await["code"],
+        "invalid"
+    );
+    assert_eq!(refused(&collector, "?entries=x").await["code"], "invalid");
+    let others = collector.entry_page("other", "?entries=3").await;
+    assert_eq!(
+        refused(&collector, &format!("?entries=3&before={}", others.before.unwrap())).await["code"],
+        "invalid"
+    );
+    // The index rebuilt (another fold version, a late admission): a new
+    // generation, and the old cursor is stale.
+    collector
+        .conn()
+        .execute(
+            "UPDATE view_index_state SET fold_version = 0 WHERE session_id = 's'",
+            [],
+        )
+        .unwrap();
+    let again = collector.entry_page("s", "?entries=3").await;
+    assert_eq!(again.generation, 2);
+    assert_eq!(again.items, page.items);
+    assert_eq!(
+        refused(&collector, &format!("?entries=3&before={cursor}")).await["code"],
+        "stale_cursor"
+    );
+    assert_eq!(
+        collector
+            .entry_page("s", &format!("?entries=3&before={}", again.before.unwrap()))
+            .await
+            .items
+            .len(),
+        3
+    );
+}
+
+/// An open question is on every entry page: among its items where the
+/// page holds it, pinned where it does not, as the store has it.
+#[tokio::test]
+async fn an_entry_page_pins_the_open_questions_it_does_not_hold() {
+    let collector = Collector::start().await;
+    collector.session(&collector.owner(), "s");
+    let owner = collector.owner();
+    collector.write(&owner, "s", "user_turn", &turn("t1"));
+    question(&collector, "s", "p1", "t1");
+    collector.write(&owner, "s", "user_turn", &turn("t2"));
+    for i in 0..20 {
+        collector.write(&owner, "s", "acp_update", &tool(&format!("c{i}"), "pending"));
+    }
+    let last = collector.entry_page("s", "?entries=5").await;
+    assert!(last.items.iter().all(|item| item.id != "question:p1"));
+    assert_eq!(last.pinned.len(), 1);
+    let pinned = &last.pinned[0];
+    assert_eq!(pinned.id, "question:p1");
+    assert_eq!(pinned.entry, Some(2));
+    let Body::Question(question) = &pinned.body else {
+        panic!()
+    };
+    assert!(question.answerable);
+    let all = collector.entry_page("s", "?entries=1000").await;
+    assert!(all.pinned.is_empty());
+    let held = all.items.iter().find(|item| item.id == "question:p1").unwrap();
+    let Body::Question(question) = &held.body else { panic!() };
+    assert!(
+        question.answerable,
+        "the overlay decides answerable on an entry page too"
+    );
 }

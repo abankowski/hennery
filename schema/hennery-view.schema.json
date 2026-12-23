@@ -206,6 +206,76 @@
       ],
       "type": "object"
     },
+    "EntryPage": {
+      "description": "`GET /api/view/sessions/{id}?entries=N[&before=<cursor>]`: a page of a\nsession's transcript by entries (the redesign's dynamic history): the\nlast `N` items the session's events ever made, in the order each first\nappeared, as each last stood, or the `N` before `before`'s. Whole\nturns are not the unit: a turn of any length pages like any other.",
+      "properties": {
+        "before": {
+          "description": "The cursor of the page before this one, when `older`. Bound to the\nsession and its index's generation: after the index renumbers\n(a late steering admission, a new fold), the server answers 400\n`stale_cursor` and the client reads the last page afresh.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "description": "How many entries the session has, so far.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "epoch": {
+          "description": "The collector's epoch: `?after=<epoch>:<revision>` on the item stream.",
+          "type": "string"
+        },
+        "generation": {
+          "description": "The index's generation the page and its cursor are of: pages of\none generation number the same items the same.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "items": {
+          "description": "Oldest first, each with its `entry`.",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "older": {
+          "description": "Entries exist before the page's first: `before` gets them.",
+          "type": "boolean"
+        },
+        "pinned": {
+          "description": "The session's open questions that are not among `items`, so the\noperator sees what is asked wherever the page is; at most\n`cap::GROUP_MAX_QUESTIONS`.",
+          "items": {
+            "$ref": "#/$defs/Item"
+          },
+          "type": "array"
+        },
+        "revision": {
+          "description": "The session's greatest event id folded into the page: no item here\nis from a later event. The item stream resumes after it.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "turn": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/PageTurn"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn the page's first item is in, for the strip above the\ntranscript: even when that turn's own prompt is not among `items`."
+        }
+      },
+      "required": [
+        "items",
+        "pinned",
+        "revision",
+        "epoch",
+        "older",
+        "entries",
+        "generation"
+      ],
+      "type": "object"
+    },
     "ExternalQueueScope": {
       "enum": [
         "session",
@@ -924,6 +994,14 @@
         }
       ],
       "properties": {
+        "entry": {
+          "description": "The item's place in the session's transcript, counting every item\nthe session's events ever made from 1 in the order each first\nappeared: on an entry page (`EntryPage`) only.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },
@@ -1255,6 +1333,56 @@
       },
       "required": [
         "state"
+      ],
+      "type": "object"
+    },
+    "PageTurn": {
+      "description": "The turn an entry page starts in (`EntryPage::turn`): what the strip\nabove the transcript shows of it.",
+      "properties": {
+        "ended_at": {
+          "description": "When it ended, if it has.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "entries": {
+          "description": "How many entries the turn has, so far.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "entries_before": {
+          "description": "How many of the turn's entries come before the page's first.",
+          "format": "int64",
+          "type": "integer"
+        },
+        "entry": {
+          "description": "The entry of the prompt that started it; none for the preamble.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "group_id": {
+          "description": "Its group's key: the turn id, or `start` for the preamble.",
+          "type": "string"
+        },
+        "started_at": {
+          "description": "When the turn started (its first item's time, RFC 3339, UTC).",
+          "type": "string"
+        },
+        "text": {
+          "description": "The start of the prompt's text, clipped.",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group_id",
+        "text",
+        "started_at",
+        "entries_before",
+        "entries"
       ],
       "type": "object"
     },

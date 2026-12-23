@@ -16,7 +16,13 @@ turn_id?: string,
  * When the item's first event was stored (RFC 3339, UTC): a merged
  * message keeps its first chunk's.
  */
-ts: string, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
+ts: string,
+/**
+ * The item's place in the session's transcript, counting every item
+ * the session's events ever made from 1 in the order each first
+ * appeared: on an entry page (`EntryPage`) only.
+ */
+entry?: number, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
 /**
  * A text block went past `TEXT_MAX_BYTES` and was cut there.
  */
@@ -222,6 +228,82 @@ epoch: string,
  * gets them.
  */
 older: boolean, };
+
+export type EntryPage = {
+/**
+ * Oldest first, each with its `entry`.
+ */
+items: Array<Item>,
+/**
+ * The session's open questions that are not among `items`, so the
+ * operator sees what is asked wherever the page is; at most
+ * `cap::GROUP_MAX_QUESTIONS`.
+ */
+pinned: Array<Item>,
+/**
+ * The turn the page's first item is in, for the strip above the
+ * transcript: even when that turn's own prompt is not among `items`.
+ */
+turn?: PageTurn,
+/**
+ * The session's greatest event id folded into the page: no item here
+ * is from a later event. The item stream resumes after it.
+ */
+revision: number,
+/**
+ * The collector's epoch: `?after=<epoch>:<revision>` on the item stream.
+ */
+epoch: string,
+/**
+ * Entries exist before the page's first: `before` gets them.
+ */
+older: boolean,
+/**
+ * The cursor of the page before this one, when `older`. Bound to the
+ * session and its index's generation: after the index renumbers
+ * (a late steering admission, a new fold), the server answers 400
+ * `stale_cursor` and the client reads the last page afresh.
+ */
+before?: string,
+/**
+ * How many entries the session has, so far.
+ */
+entries: number,
+/**
+ * The index's generation the page and its cursor are of: pages of
+ * one generation number the same items the same.
+ */
+generation: number, };
+
+export type PageTurn = {
+/**
+ * Its group's key: the turn id, or `start` for the preamble.
+ */
+group_id: string,
+/**
+ * The entry of the prompt that started it; none for the preamble.
+ */
+entry?: number,
+/**
+ * The start of the prompt's text, clipped.
+ */
+text: string,
+/**
+ * When the turn started (its first item's time, RFC 3339, UTC).
+ */
+started_at: string,
+/**
+ * When it ended, if it has.
+ */
+ended_at?: string,
+/**
+ * How many of the turn's entries come before the page's first.
+ */
+entries_before: number,
+/**
+ * How many entries the turn has, so far.
+ */
+entries: number, };
 
 export type SessionWork = {
 /**

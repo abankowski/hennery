@@ -34,6 +34,7 @@ use crate::AppState;
 use crate::store::Store;
 use anyhow::{Context, Result};
 use hennery_proto::rest::EventDto;
+use hennery_view::api::PageTurn;
 use hennery_view::{FOLD_VERSION, Fold, FoldState, Hydrate, Item, Window};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -92,6 +93,8 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(30);
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The event that ends a session (plan 9a): it makes no item.
 const SESSION_DELETED: &str = "session_deleted";
+/// The most of a turn's prompt its strip shows (`PageTurn::text`).
+pub const TURN_TEXT_MAX_BYTES: usize = 240;
 
 /// The fold's `answerable` input: none. A question's `answerable` is the
 /// reader's overlay, as for a page (`view::overlay`).
@@ -598,6 +601,85 @@ impl Store {
             });
         }
         Ok(out)
+    }
+
+    /// The entry of the session's item `item_id`, if indexed.
+    pub fn entry_of(&self, session_id: &str, item_id: &str) -> Result<Option<i64>> {
+        entry_number(&self.conn(), self.owner_id(), session_id, item_id)
+    }
+
+    /// What an entry page says of the turn its first entry (`first`, of
+    /// the group `group_id`) is in (`PageTurn`): the prompt that started
+    /// it, when it started and ended, and how many of its entries lie
+    /// before the page. `None` for a group with no entries.
+    pub fn page_turn(&self, session_id: &str, group_id: &str, first: i64) -> Result<Option<PageTurn>> {
+        let conn = self.conn();
+        let owner = self.owner_id();
+        let (entries, before): (i64, i64) = conn.query_row(
+            "SELECT COUNT(*), COALESCE(SUM(entry < ?4), 0) FROM view_entries
+             WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3",
+            params![owner, session_id, group_id, first],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        if entries == 0 {
+            return Ok(None);
+        }
+        let prompt: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT entry, item FROM view_entries
+                 WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3 AND json_extract(item, '$.kind') = 'user_turn'
+                 ORDER BY entry LIMIT 1",
+                params![owner, session_id, group_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (entry, text, started_at) = match prompt {
+            Some((entry, item)) => {
+                let item: Item = serde_json::from_str(&item)?;
+                let text = match &item.body {
+                    hennery_view::Body::UserTurn { content, .. } => content
+                        .iter()
+                        .filter_map(|block| match block {
+                            hennery_proto::rest::StoredBlock::Text { text } => Some(text.as_str()),
+                            _ => None,
+                        })
+                        .collect::<Vec<_>>()
+                        .join(" "),
+                    _ => String::new(),
+                };
+                (
+                    Some(entry),
+                    hennery_view::cap::clip(&text, TURN_TEXT_MAX_BYTES),
+                    item.ts,
+                )
+            }
+            None => {
+                let ts: String = conn.query_row(
+                    "SELECT json_extract(item, '$.ts') FROM view_entries
+                     WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3 ORDER BY entry LIMIT 1",
+                    params![owner, session_id, group_id],
+                    |r| r.get(0),
+                )?;
+                (None, String::new(), ts)
+            }
+        };
+        let ended_at: Option<String> = conn
+            .query_row(
+                "SELECT ts FROM events WHERE session_id = ?1 AND owner_id = ?2 AND kind = 'turn_ended' AND applied = 1
+                 AND json_extract(body, '$.turn_id') = ?3 ORDER BY event_id DESC LIMIT 1",
+                params![session_id, owner, group_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(Some(PageTurn {
+            group_id: group_id.to_string(),
+            entry,
+            text,
+            started_at,
+            ended_at,
+            entries_before: before,
+            entries,
+        }))
     }
 
     /// How many entries the session has.

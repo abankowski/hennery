@@ -24,6 +24,12 @@ pub struct Item {
     /// When the item's first event was stored (RFC 3339, UTC): a merged
     /// message keeps its first chunk's.
     pub ts: String,
+    /// The item's place in the session's transcript, counting every item
+    /// the session's events ever made from 1 in the order each first
+    /// appeared: on an entry page (`EntryPage`) only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub entry: Option<i64>,
     #[serde(flatten)]
     pub body: Body,
 }
@@ -432,6 +438,7 @@ mod tests {
             version: 7,
             turn_id: Some("t1".into()),
             ts: "2026-10-02T08:00:00.000Z".into(),
+            entry: None,
             body: Body::ToolCall(ToolCall {
                 tool_call_id: "c1".into(),
                 tool_kind: Some("edit".into()),

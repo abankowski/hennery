@@ -5812,6 +5812,7 @@ impl Store {
             version,
             ts,
             turn_id: group.map(|(start, turn)| group_key(start, turn.as_deref())),
+            entry: None,
             body: Body::Question(Question::from_pending(&record)),
         };
         tx.commit()?;

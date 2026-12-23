@@ -1302,6 +1302,7 @@ impl<H: Hydrate> Fold<H> {
             version: event.event_id,
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
+            entry: None,
             body,
         };
         let weight = weight(&item);
@@ -1378,6 +1379,7 @@ impl<H: Hydrate> Fold<H> {
             version: event.event_id,
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
+            entry: None,
             body: Body::Marker(marker),
         });
         self.touch(id);
