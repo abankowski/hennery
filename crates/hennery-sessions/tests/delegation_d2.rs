@@ -1581,7 +1581,10 @@ fn hostile_forms_have_a_bounded_subprocess() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        // The bound catches a form whose validation never ends; it does not
+        // measure the runner. The store setup alone takes seconds on a slow
+        // CI disk under parallel tests.
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(15);
         loop {
             if let Some(status) = child.try_wait().unwrap() {
                 let output = child.wait_with_output().unwrap();
