@@ -16,6 +16,7 @@ export interface ItemEnv {
   answers?: AnswerBook
   /** Canonical family routing, read from the selected session family page. */
   familyQuestions?: FamilyQuestion[]
+  continuation?: { eventId: number; schedule: (at: number) => Promise<void> }
   /** "Send again" for a turn that was not delivered; absent, none is offered. */
   onSendAgain?: (item: ItemOf<'marker'>) => void
   /** "Answer as a new message" for a question the agent stopped waiting

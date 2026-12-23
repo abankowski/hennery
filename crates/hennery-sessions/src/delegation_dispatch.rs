@@ -188,6 +188,18 @@ impl Store {
             .query_map(params![self.owner_id(), after], |r| r.get(0))?
             .collect::<rusqlite::Result<_>>()?)
     }
+    pub(crate) fn queue_head_delayed(&self, conn: &rusqlite::Connection, target: &str) -> Result<bool> {
+        Ok(conn
+            .query_row(
+                "SELECT retry_after>unixepoch('subsec')*1000 FROM session_dispatch_queue
+             WHERE owner_id=?1 AND target_id=?2 AND state IN ('queued','waiting_config') ORDER BY position LIMIT 1",
+                params![self.owner_id(), target],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false))
+    }
+
     pub fn attach_delegated(
         &self,
         target: &str,
@@ -209,6 +221,9 @@ impl Store {
         let Some((operation, source, revision, required, operator)) = queue else {
             return Ok(false);
         };
+        if self.queue_head_delayed(&tx, target)? {
+            return Ok(false);
+        }
         // Catalog and path probes may await I/O after the worker's precheck.
         // Revalidate peer intent inside the attach writer transaction too.
         let work_assignment = if operator {

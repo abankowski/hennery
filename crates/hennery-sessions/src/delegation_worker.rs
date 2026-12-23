@@ -105,6 +105,10 @@ async fn drain_target(state: &AppState, target: &str) -> anyhow::Result<()> {
         state.store.fail_unavailable_operator_queue(target, "host_revoked")?;
         return Ok(());
     }
+    // A parked session should neither wake up nor fail offline before its deadline.
+    if session.lifecycle == "parked" && state.store.queue_head_delayed(&state.store.conn(), target)? {
+        return Ok(());
+    }
     if session.lifecycle == "parked" && !state.hub.has_connection(&session.host_id) {
         state.store.fail_unavailable_operator_queue(target, "host_offline")?;
         return Ok(());

@@ -519,6 +519,7 @@ impl Fold {
             from: from.map(|f| clip(&f, ID_MAX_BYTES)),
             to: to.map(|t| clip(&t, ID_MAX_BYTES)),
             about_turn,
+            reset_at_ms: None,
         };
         self.create_ordinal(event, Body::Marker(marker));
         true
@@ -527,6 +528,12 @@ impl Fold {
     fn marker(&mut self, event: &EventDto, marker: MarkerKind, reason: Option<String>, text: Option<String>) {
         let marker = Marker {
             marker,
+            reset_at_ms: if marker == MarkerKind::TurnFailed && reason.is_none() {
+                text.as_deref()
+                    .and_then(|error| crate::limit::reset_at_ms(error, &event.ts))
+            } else {
+                None
+            },
             reason,
             text: text.map(|t| clip(&t, NOTE_MAX_BYTES)),
             from: None,
@@ -1138,6 +1145,7 @@ impl Fold {
             from: None,
             to: None,
             about_turn: None,
+            reset_at_ms: None,
         };
         self.items.upsert(Item {
             id: id.clone(),

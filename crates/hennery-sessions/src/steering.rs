@@ -89,7 +89,7 @@ impl Store {
         let payload: String = tx
             .query_row(
                 "SELECT payload FROM session_dispatch_queue WHERE owner_id = ?1 AND target_id=?2 AND operation_id=?3
-             AND origin='operator' AND state='queued'",
+             AND origin='operator' AND state='queued' AND retry_after<=unixepoch('subsec')*1000",
                 params![self.owner_id(), session, id],
                 |r| r.get(0),
             )

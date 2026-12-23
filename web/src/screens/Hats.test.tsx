@@ -179,3 +179,20 @@ describe('the hats in Settings', () => {
     } finally { unload() }
   })
 })
+
+it('saves Auto continue for the selected hat only', async () => {
+  const server = open('/settings/hats/hat-a', {
+    'PUT /api/hats/hat-a/auto-continue': json(200, { enabled: true }),
+  })
+  const toggle = await screen.findByRole('switch', { name: 'Auto continue' })
+  await waitFor(() => expect(toggle).toBeEnabled())
+  expect(toggle).not.toBeChecked()
+  await userEvent.click(toggle)
+  await waitFor(() => expect(toggle).toBeChecked())
+  expect(sent(server, 'PUT', '/api/hats/hat-a/auto-continue').map(row => row.body)).toEqual([{ enabled: true }])
+  await userEvent.click(screen.getByRole('link', { name: 'Work' }))
+  await screen.findByRole('heading', { level: 1, name: 'Work' })
+  const other = await screen.findByRole('switch', { name: 'Auto continue' })
+  await waitFor(() => expect(other).toBeEnabled())
+  expect(other).not.toBeChecked()
+})

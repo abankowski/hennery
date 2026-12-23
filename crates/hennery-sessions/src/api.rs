@@ -108,6 +108,7 @@ pub fn router(state: AppState) -> Router {
             "/api/sessions/{id}/prompt",
             post(prompt).layer(DefaultBodyLimit::max(content::PROMPT_BODY_LIMIT)),
         )
+        .route("/api/sessions/{id}/continue-at", post(continue_at))
         .route("/api/sessions/{id}/queue", get(prompt_queue))
         .route("/api/sessions/{id}/queue/{queue_id}/steer", post(steer_queued_prompt))
         .route("/api/sessions/{id}/queue/{queue_id}/retry", post(retry_queued_prompt))
@@ -130,6 +131,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sessions/{id}/events", get(events))
         .route("/api/stream/sessions/{id}", get(stream_session))
         .route("/api/attachments/{sha256}", get(attachment))
+        .route(
+            "/api/hats/{id}/auto-continue",
+            get(auto_continue).put(set_auto_continue),
+        )
         .route("/api/settings/attachments", get(attachment_usage))
         .route("/api/usage/accounts", get(crate::account_usage::accounts))
         .route("/api/settings/host-removals", get(host_removals))
@@ -1550,6 +1555,11 @@ fn queue_error(err: anyhow::Error) -> Response {
             "queue_full",
             "The queue is full (32 messages or 1 MiB including images). Remove an item or wait for delivery.",
         ),
+        "continuation_unavailable" => error(
+            StatusCode::CONFLICT,
+            "continuation_unavailable",
+            "The time has passed or the session has changed. Check the latest turn and queue.",
+        ),
         "queue_unavailable" => error(
             StatusCode::CONFLICT,
             "queue_unavailable",
@@ -1605,6 +1615,60 @@ fn accept_queued_prompt(
         Err(err) => queue_error(err),
     }
 }
+#[derive(Deserialize, serde::Serialize)]
+struct AutoContinue {
+    enabled: bool,
+}
+
+async fn auto_continue(State(state): State<AppState>, Path(hat): Path<String>) -> Response {
+    auto_continue_setting(&state, &hat, None)
+}
+
+async fn set_auto_continue(
+    State(state): State<AppState>,
+    Path(hat): Path<String>,
+    ApiJson(request): ApiJson<AutoContinue>,
+) -> Response {
+    auto_continue_setting(&state, &hat, Some(request.enabled))
+}
+
+fn auto_continue_setting(state: &AppState, hat: &str, change: Option<bool>) -> Response {
+    match state.store.hat_auto_continue(hat, change) {
+        Ok(Some(enabled)) => (
+            [(header::CACHE_CONTROL, "private, no-store")],
+            Json(AutoContinue { enabled }),
+        )
+            .into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "No such hat."),
+        Err(err) => internal(err),
+    }
+}
+
+#[derive(Deserialize)]
+struct ContinueAt {
+    event_id: i64,
+    at_ms: i64,
+}
+
+async fn continue_at(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(request): ApiJson<ContinueAt>,
+) -> Response {
+    let Some(_admission) = state.store.reserve_prompt(&id) else {
+        return error(StatusCode::CONFLICT, "busy", "Another prompt is being sent.");
+    };
+    match state.store.schedule_continuation(&id, request.event_id, request.at_ms) {
+        Ok(()) => {
+            if let Err(err) = state.store.flush_prompt_queue_changes(&state.hub) {
+                tracing::warn!(session_id = id, error = %err, "queued prompt notification deferred");
+            }
+            StatusCode::NO_CONTENT.into_response()
+        }
+        Err(err) => queue_error(err),
+    }
+}
+
 async fn prompt_queue(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.store.find_session(&id) {
         Ok(Some(_)) => {}

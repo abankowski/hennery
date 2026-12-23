@@ -360,3 +360,22 @@ describe('SessionView: a refused resume, in words', () => {
     expect(screen.queryByRole('alert')).toBeNull()
   })
 })
+
+it.each(['claude', 'codex', 'grok'])('schedules a single follow-up on the latest failed %s turn', async agent => {
+  const at = Date.now() + 3600000
+  let scheduled = false
+  const r = await show({ agent, lifecycle: 'parked' }, {
+    items: () => [1, 2].map(version => ({
+      id: 'm' + version, version, kind: 'marker', marker: 'turn_failed', ts: new Date().toISOString(),
+      reset_at_ms: at,
+    })),
+    continueAt: () => { scheduled = true; return new Response(null, { status: 204 }) },
+    queue: () => json(scheduled ? [{ id: 'q1', state: 'queued', reason: 'Scheduled for later.', content: [{ type: 'text', text: 'Continue' }] }] : []),
+  })
+  fireEvent.click(await screen.findByRole('button', { name: /Continue after reset/ }))
+  await screen.findByText('Scheduled for later.')
+  expect(screen.queryByRole('button', { name: /Continue after reset/ })).toBeNull()
+  expect(r.changes()).toEqual(['POST /api/sessions/s1/continue-at'])
+  const request = r.fetch.mock.calls.find(c => String(c[0]) === '/api/sessions/s1/continue-at')
+  expect(JSON.parse(String(request?.[1]?.body))).toEqual({ event_id: 2, at_ms: at })
+})

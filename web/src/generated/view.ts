@@ -187,7 +187,11 @@ text?: string, from?: string, to?: string,
  * The turn the marker is about: for `turn_not_delivered`, the prompt
  * that was not delivered; a client offers to send it again.
  */
-about_turn?: string, };
+about_turn?: string,
+/**
+ * Reset time reported by a rate-limited agent, in Unix milliseconds.
+ */
+reset_at_ms?: number, };
 
 export type MarkerKind = "parked" | "resumed" | "closed" | "host_restarted" | "host_offline" | "host_back" | "turn_interrupted" | "turn_failed" | "turn_cancelled" | "turn_not_delivered" | "start_not_delivered" | "start_failed" | "adapter_exited" | "transcript_gap" | "host_note" | "conflict" | "hat_reassigned" | "elided";
 

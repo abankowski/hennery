@@ -38,6 +38,15 @@ What works:
   Agents can publish downloadable artifacts with immutable versions; the session's
   **Files** panel keeps their history and offers Markdown/text previews. Published
   copies remain available when the agent host is offline. See [Session files](docs/session-files.md).
+- **Continue after a limit.** In **Settings → Hats**, select a hat and enable
+  **Auto continue** under **Usage limits**. It starts off for each hat. When
+  an agent reports a limit and a future reset time during your turn, the collector
+  schedules a follow-up automatically. Turning this off affects future limits.
+  To schedule a single follow-up yourself, choose **Continue after reset**
+  when the agent reports a reset time, or **Continue later** to set a local time.
+  The collector queues one follow-up, so you can close the browser. Edit or
+  remove it in the queue. Later messages wait behind it. The host must be
+  available to run the turn.
 - **Parent/child sessions.** Let a session delegate work to children, receive
   their reports and answer their questions, with operator oversight.
 - **Phone answers.** Enable Web Push in **Settings** to open a waiting question

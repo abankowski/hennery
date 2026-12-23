@@ -35,10 +35,37 @@ export default function Hat({ hat, hosts, push, banner }: { hat: HatItem; hosts:
     action={<Link to={`/settings/hats/${encodeURIComponent(hat.id)}/edit`} className="btn btn-secondary"><Icon name="pencil" size={16} />Name, colour and folders</Link>}>
     {banner}
     {hat.purging && <p className="form-error" role="alert">This hat is being deleted. Its settings are read-only.</p>}
+    <AutoContinue key={`limits-${hat.id}`} hat={hat} />
     <Collaboration key={hat.id} hat={hat} />
     <Agents key={`a-${hat.id}`} hat={hat} hosts={hosts} />
     {push && <Notifications key={`n-${hat.id}`} hat={hat} />}
   </SettingsPage>
+}
+
+function AutoContinue({ hat }: { hat: HatItem }) {
+  const client = useClient()
+  const path = `/api/hats/${encodeURIComponent(hat.id)}/auto-continue`
+  const setting = useResource(() => client.request<{ enabled: boolean }>('GET', path), [client, path])
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  async function save(enabled: boolean) {
+    setBusy(true)
+    setError(null)
+    try {
+      setting.set(await client.request<{ enabled: boolean }>('PUT', path, { enabled }))
+    } catch (err) {
+      setError(messageOf(err))
+      setting.reload()
+    } finally { setBusy(false) }
+  }
+  return <Group title="Usage limits" hint="Applies to all agents in this hat.">
+    {setting.error ? <Row title="Auto continue could not be read" hint={<Text>{setting.error}</Text>}>
+      <Button small variant="ghost" onClick={setting.reload}>Retry auto continue</Button>
+    </Row> : <SwitchRow title="Auto continue"
+      hint="When an agent hits a usage limit and reports a reset time, automatically queue a message to continue your task then. You can close the browser. Turning this off leaves already queued messages in place."
+      checked={setting.data?.enabled ?? false} disabled={!setting.data || busy || hat.purging} onChange={on => void save(on)} />}
+    {error && <div className="ui-row"><Outcome error={error} notice={null} /></div>}
+  </Group>
 }
 
 function Collaboration({ hat }: { hat: HatItem }) {
