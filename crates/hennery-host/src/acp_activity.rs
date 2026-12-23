@@ -22,6 +22,7 @@ struct Work {
 #[derive(Debug, Default)]
 pub struct Activity {
     foreground_busy: bool,
+    grok_tasks: BTreeSet<String>,
     known: BTreeMap<Identity, Work>,
     future_busy: bool,
     early_finals: BTreeSet<Identity>,
@@ -56,6 +57,24 @@ impl Activity {
                     .filter(|id| !id.is_empty())
                 {
                     self.completed(Identity::Tool(id.into()));
+                }
+                return;
+            }
+            Some("grok_background_tasks") if update["replay"] == false => {
+                let Some(tasks) = update["tasks"].as_array() else {
+                    return;
+                };
+                if update["full"] == true {
+                    self.grok_tasks.clear();
+                }
+                for task in tasks {
+                    if let Some(id) = task["id"].as_str() {
+                        if task["status"] == "running" {
+                            self.grok_tasks.insert(id.into());
+                        } else {
+                            self.grok_tasks.remove(id);
+                        }
+                    }
                 }
                 return;
             }
@@ -126,6 +145,6 @@ impl Activity {
     }
 
     pub fn blocks_parking(&self) -> bool {
-        self.foreground_busy || !self.known.is_empty() || self.future_busy
+        self.foreground_busy || !self.grok_tasks.is_empty() || !self.known.is_empty() || self.future_busy
     }
 }

@@ -291,6 +291,32 @@ describe('hosts', () => {
 })
 
 describe('agents', () => {
+  it('starts Grok with the selected model and sends the first prompt after confirming it', async () => {
+    const model = { id: 'model', name: 'Model', type: 'select', currentValue: 'grok-a', options: [
+      { value: 'grok-a', name: 'Grok A' }, { value: 'grok-b', name: 'Grok B' },
+    ] }
+    const server = mount({
+      'GET /api/hosts': json(200, [host('h1', 'laptop', { mcp_delivery: { claude: 'isolated', codex: 'default_hat_only', grok: 'default_hat_only' } })]),
+      'GET /api/hosts/h1/runtime-catalog?agent=grok&cwd=%2Fsrv%2Fwork%2Fcat': json(200, {
+        agent: 'grok', adapter_revision: 'test', freshness: 'fresh', config_options: [model],
+        defaults: { model: 'grok-a' }, security: { known: false, axes: {} },
+      }),
+      'GET /api/hats/hat-a/session-defaults?agent=grok': json(200, { hat_id: 'hat-a', agent: 'grok', revision: 0, config: {} }),
+      'GET /api/sessions/s-1/catalog': json(200, { session_id: 's-1', config_options: [{ ...model, currentValue: 'grok-b' }], commands: [], model: 'grok-b' }),
+    })
+    const user = await fill('/srv/work/cat', 'Hello Grok')
+    await user.click(screen.getByRole('radio', { name: 'Grok' }))
+    await user.click(await screen.findByRole('button', { name: 'Session settings' }))
+    await user.selectOptions(await screen.findByRole('combobox', { name: 'Model' }), 'grok-b')
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    await user.click(startButton())
+    await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+    expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ agent: 'grok', model: 'grok-b' })
+    const read = server.sent.findIndex(s => s.path === '/api/sessions/s-1/catalog')
+    expect(read).toBeGreaterThan(-1)
+    expect(server.sent.findIndex(s => s.path === '/api/sessions/s-1/prompt')).toBeGreaterThan(read)
+  })
+
   it('offers the fallback agents and Other, and starts one named by hand', async () => {
     const server = mount()
     const user = await fill()

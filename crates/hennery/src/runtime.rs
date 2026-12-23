@@ -50,6 +50,7 @@ pub struct UpdateArgs {
     /// (`claude=/path/to/claude`, `codex=/path/to/codex`), or go back to it
     /// (`claude=bundled`). Recorded in `host.toml`; repeatable. Advanced: the
     /// agent loses the pin's guarantee.
+    /// Enable standalone Grok Build with `grok=/path/to/grok` or remove it with `grok=disabled`.
     #[arg(long = "use-cli", value_parser = parse_use_cli)]
     pub use_cli: Vec<UseCli>,
     #[command(flatten)]
@@ -132,6 +133,16 @@ pub async fn run(command: AdaptersCommand) -> Result<()> {
 pub fn record_cli_choices(data_dir: &Path, choices: &[UseCli]) -> Result<()> {
     for choice in choices {
         agents::set_cli_override(data_dir, choice)?;
+        if choice.agent == agents::GROK {
+            match &choice.path {
+                Some(path) => eprintln!(
+                    "Grok Build will run {} as a standalone ACP agent with unverified MCP isolation. Use `--use-cli grok=disabled` to remove it.",
+                    path.display()
+                ),
+                None => eprintln!("Grok Build disabled."),
+            }
+            continue;
+        }
         match &choice.path {
             Some(path) => eprintln!(
                 "{agent} will run {path} instead of its bundled CLI. It loses the pin's guarantee (this release \

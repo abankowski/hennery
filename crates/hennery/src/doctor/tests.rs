@@ -643,6 +643,33 @@ fn cli_overrides_are_named_and_one_that_cannot_run_fails() {
     assert!(check.fix.contains("--use-cli claude=bundled"), "{check:?}");
 }
 
+#[test]
+fn doctor_checks_standalone_grok_without_a_pinned_set() {
+    use hennery_host::runtime::agents::{UseCli, set_cli_override};
+    let dir = tempfile::tempdir().unwrap();
+    let fake = Fake::none();
+    let cx = machine(dir.path(), Platform::Linux, &fake);
+    let host = paired(&dir.path().join("host"));
+    let dirs = Dirs::by_contents(host.clone(), Found::Given);
+    let cli = dir.path().join("bin/grok");
+    script(
+        &cli,
+        r#"#!/bin/sh
+[ "$*" = "agent --no-leader stdio" ] || exit 1
+read -r request
+echo '{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1,"agentCapabilities":{}}}'
+"#,
+    );
+    set_cli_override(&host, &UseCli::parse(&format!("grok={}", cli.display())).unwrap()).unwrap();
+    let report = checked(&cx, dirs.clone(), &nothing, &host);
+    assert!(line(&report, 3).summary.contains("grok answers"));
+    assert!(line(&report, 4).summary.contains("login not verified"));
+    assert_eq!(line(&report, 17).status, Status::Ok);
+    std::fs::remove_file(cli).unwrap();
+    let report = checked(&cx, dirs, &nothing, &host);
+    assert!(line(&report, 17).fix.contains("grok=disabled"));
+}
+
 /// What glibc's loader path answers, told from its banner alone.
 #[test]
 fn glibc_is_told_from_its_loaders_banner() {

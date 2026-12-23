@@ -32,9 +32,10 @@ pub const PREAMBLE: &str = "start";
 /// ACP metadata updates that make no transcript item and do not break a
 /// chunk run. Cursor anchors/capabilities describe protocol positions, not
 /// conversation content; their raw events remain available in storage.
-pub const SILENT_UPDATES: [&str; 8] = [
+pub const SILENT_UPDATES: [&str; 9] = [
     "cursor_update",
     "state_update",
+    "grok_background_tasks",
     "replay_complete",
     "available_commands_update",
     "usage_update",

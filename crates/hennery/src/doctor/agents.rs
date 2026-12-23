@@ -99,22 +99,30 @@ pub fn agents(doctor: &Doctor) -> Result<Vec<Agent>, &'static str> {
     let set = Layout::new(host)
         .ok()
         .and_then(|layout| layout.current().ok().flatten());
-    let Some(set) = set else {
-        return Err(NO_AGENTS);
-    };
     let overrides = agents::cli_overrides(host).unwrap_or_default();
-    let mut started = agents::from_set(&set, &overrides).agents;
+    let mut configured = set
+        .as_ref()
+        .map(|set| agents::from_set(set, &overrides))
+        .unwrap_or_default();
+    configured.add_standalone(&overrides);
+    let mut started = configured.agents;
+    if set.is_none() && started.is_empty() {
+        return Err(NO_AGENTS);
+    }
     let mut names: Vec<String> = started.keys().cloned().collect();
     names.sort();
     Ok(names
         .into_iter()
         .map(|name| Agent {
             command: started.remove(&name).expect("listed"),
-            pinned: set.record.adapters.get(&name).map(|a| a.version.clone()),
+            pinned: set
+                .as_ref()
+                .and_then(|set| set.record.adapters.get(&name))
+                .map(|a| a.version.clone()),
             cli: overrides
                 .get(&name)
                 .map(|path| Cli::plain(path.clone()))
-                .or_else(|| bundled_cli(&set, &name)),
+                .or_else(|| set.as_ref().and_then(|set| bundled_cli(set, &name))),
             name,
         })
         .collect())
@@ -158,6 +166,7 @@ pub fn adapters_start(doctor: &Doctor) -> Finding {
                 ),
                 "run `hennery host adapters update`",
             ),
+            (Started::Answered(_), None) if name == agents::GROK && agent.cli.is_some() => verdict.ok("grok answers (standalone CLI, no pin)"),
             (Started::Answered(version), None) => verdict.ok(format!(
                 "{name} answers ({}; given by --agent, no pin)",
                 version.as_deref().unwrap_or("no version")
@@ -200,6 +209,13 @@ pub fn logged_in(doctor: &Doctor) -> Finding {
     let mut verdict = Verdict::default();
     for agent in &agents {
         let name = &agent.name;
+        if name == agents::GROK && agent.cli.is_some() {
+            verdict.warn(
+                "grok: login not verified automatically",
+                "run `grok login` as the host user if needed",
+            );
+            continue;
+        }
         let (Some(cli), Some((args, fix))) = (&agent.cli, status_of(name)) else {
             verdict.warn(
                 format!("{name}: login not verified (no known CLI for this adapter)"),

@@ -1,7 +1,7 @@
 // Who speaks in a transcript (F-14): the session's agent, never a name
 // assumed for every session. The user is "You".
 
-const KNOWN: Record<string, string> = { claude: 'Claude', codex: 'Codex' }
+const KNOWN: Record<string, string> = { claude: 'Claude', codex: 'Codex', grok: 'Grok' }
 
 /** The agent's name as a transcript shows it: a known agent by its proper
  *  name, anything else as given, and "Agent" while the session is unknown. */

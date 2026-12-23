@@ -121,6 +121,60 @@ pub(crate) fn requested_protocol(conn: &Connection, owner: &str, id: &str) -> Re
         .unwrap_or_default())
 }
 
+/// Grok v1 reports work independently of foreground turns. Snapshots can
+/// repeat tasks already seen in the incremental notifications.
+fn grok_tasks(state: &mut State, update: &Value, open_turn: bool) -> Option<()> {
+    let replay = update["replay"].as_bool()?;
+    let full = update["full"].as_bool()? && !replay;
+    let mut seen = BTreeSet::new();
+    for row in update["tasks"].as_array()? {
+        let id = row["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 512)?;
+        let key = format!("grok:{id}");
+        let status = match row["status"].as_str()? {
+            s @ ("running" | "succeeded" | "failed" | "cancelled") => s,
+            _ => return None,
+        };
+        seen.insert(key.clone());
+        if state.retired.contains(&key) {
+            continue;
+        }
+        // Historical rows may resolve work left open before a disconnect.
+        // Never announce old tasks or restart them from a replay.
+        if (replay || status != "running") && !state.members.contains_key(&key) {
+            continue;
+        }
+        let entry = state.members.entry(key).or_default();
+        if entry.outcome.is_some() && status == "running" {
+            continue;
+        }
+        if let Some(title) = row["title"].as_str().filter(|s| !s.is_empty())
+            && (entry.title.is_empty() || status == "running")
+        {
+            entry.title = title.chars().take(512).collect();
+        }
+        entry.kind = "terminal".into();
+        entry.status = status.into();
+        entry.active = status == "running";
+        if !entry.active {
+            merge_outcome(&mut entry.outcome, status);
+        }
+    }
+    if full {
+        for (key, entry) in &mut state.members {
+            if entry.active && !seen.contains(key) {
+                entry.active = false;
+                entry.outcome = Some("unknown".into());
+            }
+        }
+    }
+    if !replay {
+        state.reported = true;
+        state.adapter_idle = true;
+        state.idle = !open_turn;
+    }
+    Some(())
+}
+
 pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value, ts: &str) -> Result<Vec<EventDto>> {
     if !root_payload(tx, owner, id, payload)? {
         return Ok(vec![]);
@@ -129,7 +183,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
     let kind = u["sessionUpdate"].as_str().unwrap_or("");
     if !matches!(
         kind,
-        "state_update" | "terminal_update" | "tool_call_update" | "tool_call_content_chunk"
+        "state_update" | "terminal_update" | "tool_call_update" | "tool_call_content_chunk" | "grok_background_tasks"
     ) {
         return Ok(vec![]);
     }
@@ -138,6 +192,24 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
         params![owner, id],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;
+    if kind == "grok_background_tasks" {
+        if agent != "grok" || version != Some(1) {
+            return Ok(vec![]);
+        }
+        let open = tx.query_row(
+            "SELECT open_turn_id IS NOT NULL FROM sessions WHERE owner_id=?1 AND id=?2",
+            params![owner, id],
+            |row| row.get(0),
+        )?;
+        let mut state = raw.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        if grok_tasks(&mut state, u, open).is_none() {
+            return Ok(vec![]);
+        }
+        return persist(tx, owner, id, state, ts);
+    }
+    if agent == "grok" && version == Some(1) {
+        return Ok(vec![]);
+    }
     if raw.is_none() && kind != "state_update" && version != Some(2) {
         return Ok(vec![]);
     }
@@ -389,6 +461,75 @@ mod tests {
             )
             .unwrap()
     }
+    fn grok_update(full: bool, replay: bool, rows: &[(&str, &str)]) -> Value {
+        let tasks: Vec<_> = rows
+            .iter()
+            .map(|(id, status)| json!({"id":id,"title":"build","status":status}))
+            .collect();
+        json!({"sessionUpdate":"grok_background_tasks","full":full,"replay":replay,"tasks":tasks})
+    }
+
+    #[test]
+    fn grok_v1_counts_each_task_once_and_finishes_after_the_turn() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        store.conn().execute("UPDATE sessions SET lifecycle='active',acp_protocol=1,open_turn_id='t',activity='running' WHERE id='s'",[]).unwrap();
+        update(&store, 1, grok_update(false, false, &[("a", "running")]));
+        update(
+            &store,
+            2,
+            grok_update(true, false, &[("a", "running"), ("b", "running")]),
+        );
+        update(&store, 3, grok_update(false, false, &[("a", "succeeded")]));
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        assert_eq!((info.active, info.done, info.all), (1, 1, 2));
+        assert_eq!(info.items[0].title, "build");
+        let done = grok_update(true, false, &[("a", "succeeded"), ("b", "failed")]);
+        let events = update(&store, 4, done.clone());
+        assert!(!events.iter().any(|e| e.kind == "background_tasks_finished"));
+        {
+            let mut conn = store.conn();
+            let tx = conn.transaction().unwrap();
+            tx.execute("UPDATE sessions SET open_turn_id=NULL WHERE id='s'", [])
+                .unwrap();
+            let events = turn_ended(&tx, store.owner_id(), "s", "now").unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].body["succeeded"], 1);
+            assert_eq!(events[0].body["failed"], 1);
+            tx.commit().unwrap();
+        }
+        assert!(
+            !update(&store, 5, done)
+                .iter()
+                .any(|e| e.kind == "background_tasks_finished")
+        );
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+    }
+
+    #[test]
+    fn grok_replay_resolves_known_tasks_without_resurrecting_history() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        store
+            .conn()
+            .execute("UPDATE sessions SET lifecycle='active',acp_protocol=1 WHERE id='s'", [])
+            .unwrap();
+        update(&store, 1, grok_update(false, false, &[("current", "running")]));
+        store.conn().execute("UPDATE sessions SET background_state=json_set(background_state,'$.reported',json('false')) WHERE id='s'",[]).unwrap();
+        update(
+            &store,
+            2,
+            grok_update(false, true, &[("old", "running"), ("current", "failed")]),
+        );
+        let events = update(&store, 3, grok_update(true, false, &[]));
+        let summary = events.iter().find(|e| e.kind == "background_tasks_finished").unwrap();
+        assert_eq!(summary.body["failed"], 1);
+        assert_eq!(summary.body["unknown"], 0);
+        update(&store, 4, grok_update(false, false, &[("next", "running")]));
+        let events = update(&store, 5, grok_update(false, false, &[("next", "succeeded")]));
+        assert!(events.iter().any(|e| e.kind == "background_tasks_finished"));
+    }
+
     #[test]
     fn intermediate_idle_keeps_group_until_logical_turn_ends() {
         let store = Store::open_in_memory().unwrap();

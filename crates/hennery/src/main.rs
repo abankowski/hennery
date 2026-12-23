@@ -106,6 +106,7 @@ struct JoinArgs {
     /// Run this agent with your own CLI instead of the bundled one
     /// (`claude=/path/to/claude`, `codex=/path/to/codex`). Recorded in
     /// `host.toml`; repeatable. Advanced: the agent loses the pin's guarantee.
+    /// Enable standalone Grok Build with `grok=/path/to/grok`.
     #[arg(long = "use-cli", value_parser = runtime::parse_use_cli)]
     use_cli: Vec<hennery_host::runtime::agents::UseCli>,
     /// Pair only: install no adapter runtime (a host that runs only

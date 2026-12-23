@@ -5,6 +5,7 @@ describe('agentLabel', () => {
   it.each([
     ['claude', 'Claude'],
     ['codex', 'Codex'],
+    ['grok', 'Grok'],
     ['gemini-cli', 'gemini-cli'],
     ['constructor', 'constructor'],
     [undefined, 'Agent'],

@@ -186,7 +186,7 @@ pub fn cli_overrides(doctor: &Doctor) -> Finding {
         Ok(overrides) if overrides.is_empty() => verdict.ok("every agent runs its bundled CLI"),
         Ok(overrides) => {
             for (agent, path) in overrides {
-                if !CLI_VARS.iter().any(|(a, _)| *a == agent) {
+                if agent != agents::GROK && !CLI_VARS.iter().any(|(a, _)| *a == agent) {
                     verdict.warn(
                         format!("host.toml names a CLI for {agent}, which takes none; it is ignored"),
                         format!("remove {agent} from host.toml's [cli] table"),
@@ -199,7 +199,9 @@ pub fn cli_overrides(doctor: &Doctor) -> Finding {
                             "{agent} runs {} (your own CLI: the pin's guarantee does not cover it)",
                             path.display()
                         ));
-                        super::agents::override_gap(doctor, host, &agent, &path, &mut verdict);
+                        if agent != agents::GROK {
+                            super::agents::override_gap(doctor, host, &agent, &path, &mut verdict);
+                        }
                         for p in [path.as_path(), path.parent().unwrap_or(&path)] {
                             if writable_by_others(p, doctor.cx.uid) {
                                 verdict.warn(
@@ -214,9 +216,11 @@ pub fn cli_overrides(doctor: &Doctor) -> Finding {
                     }
                     Err(err) => verdict.fail(
                         format!("{agent} cannot start: its --use-cli CLI: {err:#}"),
-                        format!(
-                            "run `hennery host adapters update --use-cli {agent}=bundled`, or give a CLI that exists"
-                        ),
+                        if agent == agents::GROK {
+                            "run `hennery host adapters update --use-cli grok=disabled`, or give a valid Grok executable".to_string()
+                        } else {
+                            format!("run `hennery host adapters update --use-cli {agent}=bundled`, or give a CLI that exists")
+                        },
                     ),
                 }
             }
