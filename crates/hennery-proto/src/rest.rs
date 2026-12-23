@@ -1242,6 +1242,22 @@ pub struct PathRuleInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct PathRulesRequest {
     pub rules: Vec<PathRuleInput>,
+    /// The `revision` of the set this one replaces, as read. A set that
+    /// changed meanwhile is left as it is (409 `rules_changed`): a change
+    /// made from another page is not lost. Without it the set is replaced
+    /// whatever it holds (kept for one release).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub revision: Option<String>,
+}
+
+/// `GET /api/hosts/{id}/path-rules` and the answer of a `PUT`: a host's
+/// rules, longest prefix first, and the set's `revision`, a digest of the
+/// set as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct PathRules {
+    pub rules: Vec<PathRuleItem>,
+    pub revision: String,
 }
 
 /// `POST /api/hats/resolve` (kernel spec §8): which hat `path` resolves to

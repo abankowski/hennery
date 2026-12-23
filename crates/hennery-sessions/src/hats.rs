@@ -17,12 +17,14 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use futures::stream::{self, StreamExt};
-use hennery_kernel::hats::{HatChange, HatRecord, MAX_RULES, NewRule, PathRule, PurgeStart, RulesChange, SessionHat};
+use hennery_kernel::hats::{
+    HatChange, HatRecord, MAX_RULES, NewRule, PathRule, PurgeStart, RulesChange, SessionHat, rules_revision,
+};
 use hennery_kernel::json::ApiJson;
 use hennery_kernel::logo::{self, Refusal};
 use hennery_kernel::secret::{rfc3339, unix_now};
 use hennery_proto::rest::{
-    CreateHatRequest, HatHistory, HatItem, HatResolution, HatResolveRequest, PathRuleInput, PathRuleItem,
+    CreateHatRequest, HatHistory, HatItem, HatResolution, HatResolveRequest, PathRuleInput, PathRuleItem, PathRules,
     PathRulesRequest, PurgePreview, PurgeResult, SetHatLogoRequest, UpdateHatRequest,
 };
 
@@ -99,6 +101,14 @@ pub(crate) fn hat_item(record: HatRecord, history_limit: Option<i64>) -> HatItem
         default_for_new_hosts: record.default_for_new_hosts,
         purging: record.purging,
         logo: record.logo,
+    }
+}
+
+/// A host's set as the API answers it: the rules and the set's revision.
+fn rules_page(rules: Vec<PathRule>) -> PathRules {
+    PathRules {
+        revision: rules_revision(&rules),
+        rules: rules.into_iter().map(rule_item).collect(),
     }
 }
 
@@ -366,17 +376,20 @@ async fn hat_logo(State(state): State<AppState>, Path(id): Path<String>, request
 }
 
 /// `GET /api/hosts/{id}/path-rules`: the host's rules, longest prefix
-/// first.
+/// first, with the set's `revision` for a later `PUT`.
 async fn path_rules(State(state): State<AppState>, Path(host_id): Path<String>) -> Response {
     match state.hosts.path_rules(&host_id) {
-        Ok(Some(rules)) => Json(rules.into_iter().map(rule_item).collect::<Vec<_>>()).into_response(),
+        Ok(Some(rules)) => Json(rules_page(rules)).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "no such host"),
         Err(err) => internal(err),
     }
 }
 
 /// `PUT /api/hosts/{id}/path-rules`: replace the host's rules (kernel spec
-/// §8, the full set), 200 with the stored set. Each prefix is resolved
+/// §8, the full set), 200 with the stored set and its revision. A request
+/// that names the `revision` it read replaces only that set: 409
+/// `rules_changed` when the set changed meanwhile (plan 9 B), checked before
+/// the host is asked and again in the store's transaction. Each prefix is resolved
 /// through the host (kernel spec §5.2), and verified if it exists there; a
 /// prefix that does not exist keeps its deepest existing ancestor resolved
 /// (plan 5b decision 3). With the host away, a set with any rule is refused
@@ -391,7 +404,15 @@ async fn replace_path_rules(
     ApiJson(req): ApiJson<PathRulesRequest>,
 ) -> Response {
     match state.hosts.path_rules(&host_id) {
-        Ok(Some(_)) => {}
+        Ok(Some(current)) => {
+            if req
+                .revision
+                .as_deref()
+                .is_some_and(|read| read != rules_revision(&current))
+            {
+                return rules_changed();
+            }
+        }
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such host"),
         Err(err) => return internal(err),
     }
@@ -415,12 +436,25 @@ async fn replace_path_rules(
         Ok(rules) => rules,
         Err(why) => return why.into_response(),
     };
-    match state.hosts.replace_path_rules(&host_id, &rules) {
-        Ok(RulesChange::Done(stored)) => Json(stored.into_iter().map(rule_item).collect::<Vec<_>>()).into_response(),
+    match state
+        .hosts
+        .replace_path_rules_if(&host_id, &rules, req.revision.as_deref())
+    {
+        Ok(RulesChange::Done(stored)) => Json(rules_page(stored)).into_response(),
         Ok(RulesChange::HostNotFound) => error(StatusCode::NOT_FOUND, "not_found", "no such host"),
         Ok(RulesChange::Invalid(why)) => error(StatusCode::BAD_REQUEST, "invalid", why),
+        Ok(RulesChange::Changed(_)) => rules_changed(),
         Err(err) => internal(err),
     }
+}
+
+/// The set changed since the one the request read: nothing was written.
+fn rules_changed() -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "rules_changed",
+        "the host's folder rules changed since they were read; read them again and review your change",
+    )
 }
 
 /// Every rule's prefix resolved through its connected host, a few at once,

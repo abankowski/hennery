@@ -8,8 +8,8 @@ use hennery_kernel::hosts::{Enrollment, Hosts};
 use hennery_kernel::operator::Operator;
 use hennery_kernel::secret::unix_now;
 use hennery_proto::rest::{
-    ApiError, CreateHatRequest, HatHistory, HatItem, HostItem, PathRuleInput, PathRuleItem, PathRulesRequest,
-    SetupRequest, UpdateHatRequest, UpdateHostRequest,
+    ApiError, CreateHatRequest, HatHistory, HatItem, HostItem, PathRuleInput, PathRuleItem, PathRules,
+    PathRulesRequest, SetupRequest, UpdateHatRequest, UpdateHostRequest,
 };
 use hennery_sessions::AppState;
 use hennery_sessions::store::Store;
@@ -94,6 +94,11 @@ impl Collector {
     }
 
     async fn put_rules(&self, host_id: &str, rules: &[(&str, &str)]) -> reqwest::Response {
+        self.put_rules_read(host_id, rules, None).await
+    }
+
+    /// `put_rules` naming the revision of the set it read.
+    async fn put_rules_read(&self, host_id: &str, rules: &[(&str, &str)], revision: Option<&str>) -> reqwest::Response {
         let rules = rules
             .iter()
             .map(|(prefix, hat_id)| PathRuleInput {
@@ -103,8 +108,22 @@ impl Collector {
             .collect();
         self.client()
             .put(self.url(&format!("/api/hosts/{host_id}/path-rules")))
-            .json(&PathRulesRequest { rules })
+            .json(&PathRulesRequest {
+                rules,
+                revision: revision.map(Into::into),
+            })
             .send()
+            .await
+            .unwrap()
+    }
+
+    async fn get_rules(&self, host_id: &str) -> PathRules {
+        self.client()
+            .get(self.url(&format!("/api/hosts/{host_id}/path-rules")))
+            .send()
+            .await
+            .unwrap()
+            .json()
             .await
             .unwrap()
     }
@@ -282,9 +301,10 @@ async fn path_rules_are_saved_only_with_their_host_connected() {
         .send()
         .await
         .unwrap();
-    let listed: Vec<PathRuleItem> = resp.json().await.unwrap();
+    let listed: PathRules = resp.json().await.unwrap();
     assert_eq!(
         listed
+            .rules
             .iter()
             .map(|r| (r.prefix.as_str(), r.verified))
             .collect::<Vec<_>>(),
@@ -303,7 +323,61 @@ async fn path_rules_are_saved_only_with_their_host_connected() {
     assert_eq!(code_of(resp).await, (404, "not_found".into()));
     // The empty set needs no host: it removes them all.
     let resp = c.put_rules("host-1", &[]).await;
-    assert_eq!(resp.json::<Vec<PathRuleItem>>().await.unwrap(), []);
+    assert_eq!(
+        resp.json::<PathRules>().await.unwrap().rules,
+        Vec::<PathRuleItem>::new()
+    );
+}
+
+/// Plan 9 B: a set is replaced only from the set that was read. Two pages
+/// hold the same host's folders; the second to save sees 409
+/// `rules_changed` and nothing of its change lands, instead of the first
+/// page's change going silently. A `PUT` without the revision still
+/// replaces whatever is there (one release).
+#[tokio::test]
+async fn path_rules_are_replaced_only_from_the_set_that_was_read() {
+    let c = Collector::start().await;
+    c.pair("host-1", 0);
+    let acme: HatItem = c.create("Acme", None).await.json().await.unwrap();
+    c.state
+        .hosts
+        .replace_path_rules(
+            "host-1",
+            &[hennery_kernel::hats::NewRule {
+                prefix: "/p/acme".into(),
+                hat_id: acme.id.clone(),
+                verified: true,
+            }],
+        )
+        .unwrap();
+    let read = c.get_rules("host-1").await;
+    assert_eq!(read.rules.len(), 1);
+    assert_eq!(read.revision.len(), 32);
+    // Reading again gives the same revision: it is the set's, not the read's.
+    assert_eq!(c.get_rules("host-1").await.revision, read.revision);
+
+    // Another page replaced the set meanwhile.
+    assert_eq!(
+        code_of(c.put_rules_read("host-1", &[], Some("not-what-is-stored")).await).await,
+        (409, "rules_changed".into())
+    );
+    assert_eq!(c.get_rules("host-1").await.rules.len(), 1, "nothing was written");
+
+    // From the set as read: replaced, and the revision moves on.
+    let resp = c.put_rules_read("host-1", &[], Some(&read.revision)).await;
+    assert_eq!(resp.status(), 200);
+    let stored: PathRules = resp.json().await.unwrap();
+    assert_eq!(stored.rules, Vec::<PathRuleItem>::new());
+    assert_ne!(stored.revision, read.revision);
+    assert_eq!(c.get_rules("host-1").await.revision, stored.revision);
+
+    // The old revision is no longer the set's.
+    assert_eq!(
+        code_of(c.put_rules_read("host-1", &[], Some(&read.revision)).await).await,
+        (409, "rules_changed".into())
+    );
+    // Without a revision: replaced regardless.
+    assert_eq!(c.put_rules("host-1", &[]).await.status(), 200);
 }
 
 /// Every hat route needs the operator's session.

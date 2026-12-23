@@ -960,7 +960,7 @@ learns no hennery path (the API design of plans 8e and 8f, S6).
 | `GET/PUT/DELETE /api/hats/{id}/logo` | The hat's logo: served as a re-encoded PNG; set from a PNG `{data}` in base64; removed (§5.1; PUT and DELETE: step-up) |
 | `GET/PUT /api/hats/{id}/history` | The hat's history limit `{entries_per_turn}`: how many entries of one turn the transcript loads by itself in its sessions, 100 to 100,000, or `null` for none (§5.1; PUT: step-up) |
 | `POST /api/hats/{id}/purge` | Purge a hat (step-up, §5.5) |
-| `GET/PUT /api/hosts/{id}/path-rules` | Path rules (full set) |
+| `GET/PUT /api/hosts/{id}/path-rules` | Path rules (full set), with the set's `revision`: `GET` answers `{rules, revision}` (a digest of the stored set); `PUT` names the `revision` it read and is refused with 409 `rules_changed` when the set changed meanwhile (redesign 2026-12, plan 9 B); without it the set is replaced regardless, for one release |
 | `POST /api/hats/resolve` | `{host_id, path}` → `{canonical, exists, is_dir, hat_id, rule_id?}` |
 | `GET /api/push/vapid` | The VAPID public key a browser subscribes with |
 | `GET/POST/DELETE /api/push/subscriptions` | List (no endpoints), subscribe (step-up), unsubscribe this browser `{endpoint}` |

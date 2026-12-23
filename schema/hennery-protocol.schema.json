@@ -5523,9 +5523,35 @@
       ],
       "type": "object"
     },
+    "PathRules": {
+      "description": "`GET /api/hosts/{id}/path-rules` and the answer of a `PUT`: a host's\nrules, longest prefix first, and the set's `revision`, a digest of the\nset as stored.",
+      "properties": {
+        "revision": {
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/PathRuleItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rules",
+        "revision"
+      ],
+      "type": "object"
+    },
     "PathRulesRequest": {
       "description": "`PUT /api/hosts/{id}/path-rules` (kernel spec §8): the host's whole set\nof rules, replacing the one before. The answer is the stored set,\nlongest prefix first.",
       "properties": {
+        "revision": {
+          "description": "The `revision` of the set this one replaces, as read. A set that\nchanged meanwhile is left as it is (409 `rules_changed`): a change\nmade from another page is not lost. Without it the set is replaced\nwhatever it holds (kept for one release).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "rules": {
           "items": {
             "$ref": "#/$defs/PathRuleInput"

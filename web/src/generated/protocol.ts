@@ -1849,7 +1849,21 @@ export type PathRuleInput = { prefix: string, hat_id: string, };
  * of rules, replacing the one before. The answer is the stored set,
  * longest prefix first.
  */
-export type PathRulesRequest = { rules: Array<PathRuleInput>, };
+export type PathRulesRequest = { rules: Array<PathRuleInput>,
+/**
+ * The `revision` of the set this one replaces, as read. A set that
+ * changed meanwhile is left as it is (409 `rules_changed`): a change
+ * made from another page is not lost. Without it the set is replaced
+ * whatever it holds (kept for one release).
+ */
+revision?: string | undefined, };
+
+/**
+ * `GET /api/hosts/{id}/path-rules` and the answer of a `PUT`: a host's
+ * rules, longest prefix first, and the set's `revision`, a digest of the
+ * set as stored.
+ */
+export type PathRules = { rules: Array<PathRuleItem>, revision: string, };
 
 /**
  * `POST /api/hats/resolve` (kernel spec §8): which hat `path` resolves to

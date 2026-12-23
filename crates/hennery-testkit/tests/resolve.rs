@@ -12,7 +12,7 @@ use hennery_kernel::hats::{HatChange, NewRule};
 use hennery_kernel::hosts::{Enrollment, Hosts};
 use hennery_kernel::operator::Operator;
 use hennery_proto::frames::{Capabilities, Capability, CollectorFrame, HostFrame};
-use hennery_proto::rest::{HatResolution, PathRuleItem};
+use hennery_proto::rest::{HatResolution, PathRuleItem, PathRules};
 use hennery_proto::{HELLO_NONCE_HEADER, PROTOCOL_VERSION};
 use hennery_sessions::{AppState, store::Store};
 use serde_json::{Value, json};
@@ -819,7 +819,7 @@ async fn a_connected_host_resolves_and_verifies_rule_prefixes() {
     assert_eq!(answered, ["/tmp/x/../acme/new", "~/acme"]);
     let (status, body) = call.await.unwrap();
     assert_eq!(status, 200, "{body}");
-    let stored: Vec<PathRuleItem> = serde_json::from_value(body).unwrap();
+    let stored: Vec<PathRuleItem> = serde_json::from_value::<PathRules>(body).unwrap().rules;
     let shown: Vec<(&str, bool)> = stored.iter().map(|r| (r.prefix.as_str(), r.verified)).collect();
     assert_eq!(shown, [("/private/tmp/acme/new", false), ("/home/me/acme", true)]);
 
@@ -970,7 +970,7 @@ async fn a_real_host_resolves_symlinks_for_the_resolver_and_for_rules() {
     .await
     .unwrap();
     assert_eq!(status, 200, "{body}");
-    let stored: Vec<PathRuleItem> = serde_json::from_value(body).unwrap();
+    let stored: Vec<PathRuleItem> = serde_json::from_value::<PathRules>(body).unwrap().rules;
     let shown: Vec<(String, bool)> = stored.into_iter().map(|r| (r.prefix, r.verified)).collect();
     assert_eq!(
         shown,
