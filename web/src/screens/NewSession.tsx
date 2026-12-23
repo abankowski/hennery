@@ -705,7 +705,7 @@ export default function NewSession() {
         </div>}
       </div>
       <footer className="ns-foot">
-        {pendingStart !== null ? <p role="status">Preparing session…</p> : <p>{sentence}</p>}
+        {pendingStart !== null ? <p role="status">Preparing session…</p> : <p><span>{sentence}</span></p>}
         {error !== null && recovery?.context !== context.key && (
           <p className="form-error" role="alert">
             <bdi>{error}</bdi>
