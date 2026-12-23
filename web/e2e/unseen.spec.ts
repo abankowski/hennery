@@ -14,7 +14,7 @@ for (const width of [1280, 390]) test(`unseen is distinct from Needs you and cle
   const base: SessionSummary = { session_id: '01900000-0000-4000-8000-000000000001', title: 'Finished work', host_id: 'host', hat_id: 'hat', agent: 'claude', cwd: '/srv/project', created_at: ts, last_event_at: ts, lifecycle: 'active', activity: 'idle', question_waits: false, operator_attention: 0, parent_handled_questions: 0, presumed_parked: false }
   const row = (): SessionSummary => ({ ...base, unseen: seenId < eventId ? { event_id: eventId } : undefined })
   const waiting: SessionSummary = { ...base, session_id: 'waiting', title: 'Permission needed', activity: 'blocked', operator_attention: 1, question_waits: true, unseen: { event_id: 5 } }
-  const items: Item[] = Array.from({ length: 4 }, (_, n) => ({ id: `message-${n}`, version: eventId, ts, turn_id: 'turn', kind: 'message', text: `Result ${n}\n\n` + 'A line of the agent output. '.repeat(400) }))
+  const items: Item[] = Array.from({ length: 4 }, (_, n) => ({ id: `message-${n}`, version: eventId, first_event_id: eventId, ts, turn_id: 'turn', kind: 'message', text: `Result ${n}\n\n` + 'A line of the agent output. '.repeat(400) }))
   await context.route('**/api/**', route => {
     const request = route.request(), path = new URL(request.url()).pathname
     const json = (value: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) })

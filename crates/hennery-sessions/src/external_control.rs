@@ -247,14 +247,24 @@ pub(crate) struct Read {
 fn items_default() -> usize {
     10
 }
+/// `session_read`'s continuation (slice 9): the next page holds the
+/// session's entries before `before`, as the transcript index numbers them
+/// under `generation` of `fold_version`. A cursor from before the index
+/// (no `v`) or from another generation is `resync_required` once: the
+/// client reads again without it, as it does on any resync.
 #[derive(Deserialize, Serialize)]
 struct ReadCursor {
+    #[serde(default)]
+    v: u8,
     session_id: String,
-    before_turn: Option<String>,
-    epoch: String,
-    revision: i64,
-    end: usize,
+    #[serde(default)]
+    fold_version: i64,
+    #[serde(default)]
+    generation: i64,
+    #[serde(default)]
+    before: i64,
 }
+const READ_CURSOR_VERSION: u8 = 2;
 fn decode<T: serde::de::DeserializeOwned>(args: Value) -> Result<T> {
     serde_json::from_value(args).map_err(|_| anyhow::anyhow!("invalid_arguments"))
 }
@@ -358,7 +368,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
         }
     }
     if identity.client.read_transcript {
-        rows.push(json!({"name":"session_read","description":"Read bounded canonical transcript excerpts, newest items first by page. Stable item IDs/versions and opaque continuation. For complete large items, pass item_id and offset; append item_json chunks until next_offset is null, keeping version fixed. content_truncated marks excerpts only. Does not acknowledge operator attention.","inputSchema":{"type":"object","properties":{"session_id":id,"before_turn":id,"item_id":{"type":"string","maxLength":1024},"offset":{"type":"integer","minimum":0},"version":{"type":"integer","minimum":0},"cursor":{"type":"string","maxLength":2048},"max_items":{"type":"integer","minimum":1,"maximum":10}},"required":["session_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}));
+        rows.push(json!({"name":"session_read","description":"Read bounded canonical transcript excerpts, newest entries first, across turns of any length: each item carries its entry number and the opaque cursor continues from any point, also while the session goes on. before_turn starts before that turn. Stable item IDs/versions. For complete large items, pass item_id and offset (the item is found wherever its turn is); append item_json chunks until next_offset is null, keeping version fixed. content_truncated marks excerpts only. resync_required means the cursor is stale: read again without it. index_building means the transcript index is catching up: read again shortly. Does not acknowledge operator attention.","inputSchema":{"type":"object","properties":{"session_id":id,"before_turn":id,"item_id":{"type":"string","maxLength":1024},"offset":{"type":"integer","minimum":0},"version":{"type":"integer","minimum":0},"cursor":{"type":"string","maxLength":2048},"max_items":{"type":"integer","minimum":1,"maximum":10}},"required":["session_id"],"additionalProperties":false},"annotations":{"readOnlyHint":true,"destructiveHint":false,"idempotentHint":true,"openWorldHint":false}}));
     }
     for row in &mut rows {
         row["outputSchema"] =
@@ -524,6 +534,14 @@ fn read(state: &AppState, identity: &ExternalIdentity, q: Read) -> Result<Value>
 
 /// Bounded canonical view transport; the caller supplies its own authorization,
 /// rechecked before reading and immediately before returning any content.
+///
+/// The transcript is read by entries from the index (slice 9): newest
+/// first, `max_items` at a time, across turns of any length, so a turn the
+/// legacy page would elide is walked whole by the same cursor while the
+/// session goes on. `before_turn` starts before that turn's first entry;
+/// `item_id` finds the item wherever its turn is. An index with more to
+/// catch up than a page waits for answers `index_building`: the client
+/// reads again.
 pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str) -> Result<()>) -> Result<Value> {
     ensure!(
         short(&q.session_id) && q.before_turn.as_deref().is_none_or(short) && (1..=10).contains(&q.max_items),
@@ -535,6 +553,7 @@ pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str)
         "invalid_arguments"
     );
     ensure!(q.offset.is_none() || q.item_id.is_some(), "invalid_arguments");
+    ensure!(q.item_id.is_none() || q.cursor.is_none(), "invalid_arguments");
     authorize(&q.session_id)?;
     let cursor: Option<ReadCursor> = q
         .cursor
@@ -550,26 +569,66 @@ pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str)
         })
         .transpose()?;
     if let Some(c) = &cursor {
-        ensure!(
-            c.session_id == q.session_id && c.before_turn.as_deref().is_none_or(short),
-            "invalid_arguments"
-        );
+        ensure!(c.session_id == q.session_id, "invalid_arguments");
+        ensure!(c.v == READ_CURSOR_VERSION, "resync_required");
     }
-    let before = cursor
-        .as_ref()
-        .and_then(|c| c.before_turn.as_deref())
-        .or(q.before_turn.as_deref());
-    let raw = crate::view::read_page(&state.store, &q.session_id, before, 1, 256 * 1024)?
-        .ok_or_else(|| anyhow::anyhow!("invalid_arguments"))?;
-    let page: hennery_view::api::ItemPage = serde_json::from_str(&raw)?;
+    let store = &state.store;
+    // An index that cannot be read back is reset and built again, as for
+    // a page; one that cannot be even so is `index_unavailable`.
+    let value = crate::history::repairing(store, &q.session_id, || {
+        read_indexed(state, &q, cursor.as_ref(), &authorize)
+    })
+    .map_err(|err| {
+        if crate::history::is_corrupt(&err) {
+            tracing::warn!(session = %q.session_id, "the transcript index cannot be read: {err:#}");
+            anyhow::anyhow!("index_unavailable")
+        } else {
+            err
+        }
+    })?;
+    store.index_fine(&q.session_id);
+    Ok(value)
+}
+
+/// `read_canonical`'s read of the index, caught up first.
+fn read_indexed(
+    state: &AppState,
+    q: &Read,
+    cursor: Option<&ReadCursor>,
+    authorize: &impl Fn(&str) -> Result<()>,
+) -> Result<Value> {
+    let store = &state.store;
+    let progress = store.catch_up_within(&q.session_id, crate::view::ENTRY_PAGE_INDEX_TIME)?;
+    ensure!(progress.done, "index_building");
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    // The session was authorized, so only a delete racing this.
+    let index = store
+        .index_state_in(&tx, &q.session_id)?
+        .ok_or_else(|| anyhow::anyhow!("not_found"))?;
+    if let Some(c) = cursor {
+        ensure!(
+            c.fold_version == index.fold_version && c.generation == index.generation,
+            "resync_required"
+        );
+        ensure!(c.before >= 1 && c.before <= index.next_entry, "invalid_arguments");
+    }
+    let epoch = crate::view::epoch();
     if let Some(item_id) = q.item_id.as_deref() {
-        ensure!(q.cursor.is_none(), "invalid_arguments");
-        let item = page
-            .items
-            .iter()
-            .find(|i| i.id == item_id)
+        let entry = store
+            .entry_of_in(&tx, &q.session_id, item_id)?
             .ok_or_else(|| anyhow::anyhow!("not_found"))?;
-        let raw = serde_json::to_string(item)?;
+        let (rows, _) = store.entries_before_in(&tx, &q.session_id, Some(entry + 1), 1, usize::MAX)?;
+        let mut item = rows
+            .into_iter()
+            .next()
+            .ok_or_else(|| anyhow::anyhow!("not_found"))?
+            .item;
+        item.entry = Some(entry);
+        crate::view::overlay_in(store, &tx, &q.session_id, &mut item)?;
+        tx.commit()?;
+        drop(conn);
+        let raw = serde_json::to_string(&item)?;
         let offset = q.offset.unwrap_or(0);
         ensure!(
             offset <= raw.len() && raw.is_char_boundary(offset) && (offset == 0 || q.version.is_some()),
@@ -585,38 +644,50 @@ pub(crate) fn read_canonical(state: &AppState, q: Read, authorize: impl Fn(&str)
         }
         authorize(&q.session_id)?;
         return Ok(
-            json!({"item_id":item.id,"version":item.version,"turn_id":item.turn_id,"epoch":page.epoch,"revision":page.revision,"item_json":&raw[offset..end],"offset":offset,"next_offset":if end<raw.len(){Some(end)}else{None}}),
+            json!({"item_id":item.id,"version":item.version,"turn_id":item.turn_id,"entry":entry,"epoch":epoch,"revision":index.indexed_to,"item_json":&raw[offset..end],"offset":offset,"next_offset":if end<raw.len(){Some(end)}else{None}}),
         );
     }
-    let end = if let Some(c) = &cursor {
-        ensure!(c.epoch == page.epoch && c.revision == page.revision, "resync_required");
-        ensure!(c.end <= page.items.len(), "invalid_arguments");
-        c.end
-    } else {
-        page.items.len()
+    let before = match (cursor, q.before_turn.as_deref()) {
+        (Some(c), _) => Some(c.before),
+        (None, Some(turn)) => Some(
+            store
+                .group_first_entry_in(&tx, &q.session_id, turn)?
+                .ok_or_else(|| anyhow::anyhow!("not_found"))?,
+        ),
+        (None, None) => None,
     };
-    let start = end.saturating_sub(q.max_items);
-    let mut items = Vec::new();
+    let (rows, older) = store.entries_before_in(&tx, &q.session_id, before, q.max_items as u32, 256 * 1024)?;
+    let mut items = Vec::with_capacity(rows.len());
     let mut truncated = false;
-    for item in &page.items[start..end] {
-        let mut value = serde_json::to_value(item)?;
+    let mut first: Option<(i64, Option<String>)> = None;
+    // Oldest first, as a page reads.
+    for row in rows.into_iter().rev() {
+        let mut item = row.item;
+        item.entry = Some(row.entry);
+        crate::view::overlay_in(store, &tx, &q.session_id, &mut item)?;
+        if first.is_none() {
+            first = Some((row.entry, item.turn_id.clone()));
+        }
+        let mut value = serde_json::to_value(&item)?;
         cut_value(&mut value, &mut (12 * 1024), &mut truncated);
         items.push(value);
     }
-    let next = if start > 0 {
-        Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&ReadCursor {
+    tx.commit()?;
+    drop(conn);
+    let next = match &first {
+        Some((entry, _)) if older => Some(URL_SAFE_NO_PAD.encode(serde_json::to_vec(&ReadCursor {
+            v: READ_CURSOR_VERSION,
             session_id: q.session_id.clone(),
-            before_turn: before.map(str::to_owned),
-            epoch: page.epoch.clone(),
-            revision: page.revision,
-            end: start,
-        })?))
-    } else {
-        None
+            fold_version: index.fold_version,
+            generation: index.generation,
+            before: *entry,
+        })?)),
+        _ => None,
     };
+    let older = older && next.is_some();
     authorize(&q.session_id)?;
     Ok(
-        json!({"items":items,"revision":page.revision,"epoch":page.epoch,"next_cursor":next,"older":page.older||start>0,"before_turn":page.items.first().and_then(|i|i.turn_id.as_deref()),"content_truncated":truncated}),
+        json!({"items":items,"revision":index.indexed_to,"epoch":epoch,"next_cursor":next,"older":older,"before_turn":first.and_then(|(_, turn)| turn),"content_truncated":truncated,"history":"entries"}),
     )
 }
 

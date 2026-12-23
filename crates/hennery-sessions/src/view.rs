@@ -10,14 +10,16 @@
 //! that lags loses nothing, it reads now (the review's A-2).
 //!
 //! What one connection holds at most (the security review's B-1, B-7):
-//! - an item stream: the fold of the session's current group (by its
-//!   budget, `GROUP_MAX_BYTES` of items plus `GROUP_MAX_QUESTIONS`
-//!   questions of `QUESTION_MAX_BYTES`), the items it changed since the
-//!   last send, up to `GROUP_MAX_QUESTIONS` questions of earlier groups,
-//!   and the queue (`QUEUE_BYTES`, or one message past it), plus the
-//!   message being written. A resume adds what it sends, as JSON text, up
-//!   to `RESUME_MAX_BYTES` (past it, `resync_required`), plus one group's
-//!   items. A `catalog_changed` holds the session's catalogue as
+//! - an item stream: a window of the fold of the session's current group
+//!   (`Window::DEFAULT`: `WINDOW_MAX_ITEMS` items, `WINDOW_MAX_BYTES`; an
+//!   item the window let go is read back from the transcript index when
+//!   an event changes it, so a group of any length streams whole), the
+//!   items it changed since the last send, up to `GROUP_MAX_QUESTIONS`
+//!   questions of earlier groups the index does not have, and the queue
+//!   (`QUEUE_BYTES`, or one message past it), plus the message being
+//!   written. A resume adds what it sends, as JSON text, up to
+//!   `RESUME_MAX_BYTES` (past it, `resync_required`), plus one window. A
+//!   `catalog_changed` holds the session's catalogue as
 //!   `GET /api/sessions/{id}/catalog` serves it, read as it is sent.
 //! - the list stream: the summaries it last sent, one bounded list item
 //!   per session of the owner's, and the queue.
@@ -52,8 +54,8 @@ use hennery_view::api::{
     SessionRemoved, SessionSummary, SummaryPage, TurnContent, WaitingChanged, anchor, parse_anchor,
 };
 use hennery_view::cap::{GROUP_MAX_QUESTIONS, ID_MAX_BYTES};
-use hennery_view::{Body, Fold, Item, group_key, question_id};
-use serde::Deserialize;
+use hennery_view::{Body, Fold, Hydrate, Item, Window, group_key, question_id};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
@@ -66,6 +68,14 @@ use tokio_stream::wrappers::ReceiverStream;
 /// A page's groups when none is asked for, and the most one serves (A2).
 pub const PAGE_DEFAULT_GROUPS: u32 = 20;
 pub const PAGE_MAX_GROUPS: u32 = 100;
+/// How long an entry page waits for the session's index to catch up
+/// before it answers that the index is being built (503
+/// `index_building`), the indexing going on behind it: a first opening of
+/// a long session not yet indexed is not held for the whole of it.
+pub const ENTRY_PAGE_INDEX_TIME: Duration = Duration::from_secs(1);
+/// The most entries one page serves (`?entries=`): a client loading a
+/// long window reads it in pages of this.
+pub const PAGE_MAX_ENTRIES: u32 = 1000;
 /// Events read and folded at a time: raw events are never all held.
 const BATCH: u32 = 500;
 /// Past either, a resume sends `resync_required` and the client fetches a
@@ -303,11 +313,25 @@ async fn summaries(State(state): State<AppState>, Query(params): Query<ListParam
     }
 }
 
-/// `GET /api/view/sessions/{id}`'s query.
+/// `GET /api/view/sessions/{id}`'s query: by turns (`before_turn`,
+/// `limit`), or by entries when `entries` is given (`before`).
 #[derive(Deserialize)]
 struct PageParams {
     before_turn: Option<String>,
     limit: Option<String>,
+    entries: Option<String>,
+    before: Option<String>,
+    from: Option<String>,
+}
+
+/// Where an entry page is read: the session's last entries, those before
+/// a cursor, or those from an entry on (`?from=`, the session's start
+/// with `from=1`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EntryAt<'a> {
+    Last,
+    Before(&'a str),
+    From(i64),
 }
 
 /// `GET /api/view/sessions/{id}` (A2): whole groups of the session's items,
@@ -325,6 +349,83 @@ async fn page(State(state): State<AppState>, Path(id): Path<String>, Query(param
         Ok(true) => return not_found(),
         Ok(false) => {}
         Err(err) => return internal(err),
+    }
+    if let Some(entries) = params.entries.as_deref() {
+        let entries = match entries.parse::<u32>() {
+            Ok(entries) => entries.clamp(1, PAGE_MAX_ENTRIES),
+            Err(_) => return error(StatusCode::BAD_REQUEST, "invalid", "entries must be a whole number"),
+        };
+        let from = match params.from.as_deref() {
+            None => None,
+            Some(_) if params.before.is_some() => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    "from and before cannot both be given",
+                );
+            }
+            Some(from) => match from.parse::<i64>() {
+                Ok(from) if from >= 1 => Some(from),
+                _ => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid",
+                        "from must be an entry number, 1 or more",
+                    );
+                }
+            },
+        };
+        // Catching up and reading are the store's work: off the async
+        // threads.
+        let (store, session, before) = (state.store.clone(), id.clone(), params.before.clone());
+        let read = tokio::task::spawn_blocking(move || {
+            let at = match (&before, from) {
+                (Some(before), _) => EntryAt::Before(before.as_str()),
+                (None, Some(from)) => EntryAt::From(from),
+                (None, None) => EntryAt::Last,
+            };
+            read_entry_page(&store, &session, at, entries, PAGE_MAX_BYTES, ENTRY_PAGE_INDEX_TIME)
+        })
+        .await;
+        let read = match read {
+            Ok(read) => read,
+            Err(err) => return internal(anyhow::anyhow!("the entry page's read ended: {err}")),
+        };
+        return match read {
+            EntryRead::Page(page) => ([(header::CONTENT_TYPE, "application/json")], page).into_response(),
+            EntryRead::Building { indexed_to, revision } => {
+                keep_indexing(&state, &id);
+                let mut response = error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "index_building",
+                    format!(
+                        "the transcript index of this session is being built ({indexed_to} of {revision} events): read the page by turns and try again later"
+                    ),
+                );
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from_static("2"));
+                response
+            }
+            EntryRead::BadCursor => error(
+                StatusCode::BAD_REQUEST,
+                "invalid",
+                "before is not a cursor of this session",
+            ),
+            EntryRead::StaleCursor => error(
+                StatusCode::BAD_REQUEST,
+                "stale_cursor",
+                "the transcript was renumbered since this cursor was made: read the last page again",
+            ),
+            EntryRead::Unavailable(err) => {
+                tracing::error!(session = %id, "the transcript index is unavailable: {err:#}");
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "index_unavailable",
+                    "the transcript index of this session is unavailable: read the page by turns",
+                )
+            }
+        };
     }
     let limit = match params.limit.as_deref().map(str::parse::<u32>) {
         None => PAGE_DEFAULT_GROUPS,
@@ -427,6 +528,261 @@ pub(crate) fn read_page(
     }
     page.push('}');
     Ok(Some(page))
+}
+
+/// What `read_entry_page` answers.
+#[derive(Debug)]
+pub(crate) enum EntryRead {
+    /// The page, as `EntryPage`'s JSON.
+    Page(String),
+    /// `before` is not a cursor of this session.
+    BadCursor,
+    /// `before` is of another generation of the session's index.
+    StaleCursor,
+    /// The session's index cannot be caught up, nor rebuilt: the page by
+    /// turns is the way to the session (503 `index_unavailable`).
+    Unavailable(anyhow::Error),
+    /// The index did not catch up within the page's time: how far it is
+    /// (`indexed_to`) of the session's events (`revision`); the page by
+    /// turns meanwhile (503 `index_building`).
+    Building { indexed_to: i64, revision: i64 },
+}
+
+/// The sessions an entry page left the index of to be built behind it.
+static INDEXING: OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = OnceLock::new();
+
+/// Go on indexing the session behind a page that could not wait for it,
+/// once at a time per session, so the next page finds it further on
+/// without waiting for the scan.
+fn keep_indexing(state: &AppState, id: &str) {
+    let indexing = INDEXING.get_or_init(Default::default);
+    if !indexing.lock().expect("indexing set").insert(id.to_string()) {
+        return;
+    }
+    let (store, session) = (state.store.clone(), id.to_string());
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = store.catch_up(&session) {
+            tracing::warn!(session = %session, "the transcript index failed: {err:#}");
+        }
+        indexing.lock().expect("indexing set").remove(&session);
+    });
+}
+
+/// An entry page's cursor (`EntryPage::before`): bound to the session,
+/// the fold and the index's generation, never to the collector's boot,
+/// so a restart keeps it good.
+#[derive(Serialize, Deserialize)]
+struct EntryCursor {
+    v: u8,
+    s: String,
+    f: i64,
+    g: i64,
+    /// The page holds the entries before this one.
+    b: i64,
+}
+
+const ENTRY_CURSOR_VERSION: u8 = 1;
+const ENTRY_CURSOR_MAX_BYTES: usize = 512;
+
+fn encode_cursor(cursor: &EntryCursor) -> Result<String> {
+    use base64::Engine;
+    Ok(base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor)?))
+}
+
+fn decode_cursor(raw: &str) -> Option<EntryCursor> {
+    use base64::Engine;
+    if raw.len() > ENTRY_CURSOR_MAX_BYTES {
+        return None;
+    }
+    let bytes = base64::engine::general_purpose::URL_SAFE_NO_PAD.decode(raw).ok()?;
+    let cursor: EntryCursor = serde_json::from_slice(&bytes).ok()?;
+    (cursor.v == ENTRY_CURSOR_VERSION).then_some(cursor)
+}
+
+/// A page of `entries` entries at `at`: the session's last, those before
+/// a cursor, or those from an entry on, as `EntryPage`'s JSON. The index
+/// is caught up first, so the page holds every applied event (its
+/// `revision`). Past `budget` bytes of items a page's far end is left
+/// out (`older` for a page read back; a page read from an entry on keeps
+/// its oldest and leaves its newest).
+///
+/// The session opens whatever the index's state: an index that cannot
+/// be read back is reset and built again (once in
+/// `history::REBUILD_AGAIN_AFTER`, `history::repairing`), and one that
+/// cannot be caught up even so is `Unavailable`, which sends the client
+/// to the page by turns; neither is an error of the request. One with
+/// more to catch up than `time` allows is `Building`, the page by turns
+/// meanwhile.
+pub(crate) fn read_entry_page(
+    store: &Store,
+    id: &str,
+    at: EntryAt<'_>,
+    entries: u32,
+    budget: usize,
+    time: Duration,
+) -> EntryRead {
+    match crate::history::repairing(store, id, || read_entry_page_once(store, id, at, entries, budget, time)) {
+        Ok(page) => {
+            if matches!(page, EntryRead::Page(_)) {
+                store.index_fine(id);
+            }
+            page
+        }
+        Err(err) => EntryRead::Unavailable(err),
+    }
+}
+
+/// `read_entry_page`'s one attempt: catch the index up, within `time`,
+/// then read.
+fn read_entry_page_once(
+    store: &Store,
+    id: &str,
+    at: EntryAt<'_>,
+    entries: u32,
+    budget: usize,
+    time: Duration,
+) -> Result<EntryRead> {
+    let progress = store.catch_up_within(id, time)?;
+    if !progress.done {
+        return Ok(EntryRead::Building {
+            indexed_to: progress.indexed_to,
+            revision: store.revision(id)?,
+        });
+    }
+    // One read transaction for the state, the entries, the turn and the
+    // questions: a re-fold meanwhile (a new generation) cannot give a
+    // page from two.
+    let mut conn = store.conn();
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+    let page = read_entry_page_in(store, &tx, id, at, entries, budget)?;
+    tx.commit()?;
+    Ok(page)
+}
+
+/// `read_entry_page`'s read, on `conn`, in the caller's transaction.
+pub(crate) fn read_entry_page_in(
+    store: &Store,
+    conn: &rusqlite::Connection,
+    id: &str,
+    at: EntryAt<'_>,
+    entries: u32,
+    budget: usize,
+) -> Result<EntryRead> {
+    let Some(state) = store.index_state_in(conn, id)? else {
+        // A session that is not the owner's, or a tombstone: the route
+        // answered 404 before this (A1), so only a delete racing it.
+        return Ok(EntryRead::BadCursor);
+    };
+    let before_entry = match at {
+        EntryAt::Last | EntryAt::From(_) => None,
+        EntryAt::Before(raw) => {
+            let Some(cursor) = decode_cursor(raw) else {
+                return Ok(EntryRead::BadCursor);
+            };
+            if cursor.s != id || cursor.b < 1 || cursor.b > state.next_entry {
+                return Ok(EntryRead::BadCursor);
+            }
+            if cursor.f != state.fold_version || cursor.g != state.generation {
+                return Ok(EntryRead::StaleCursor);
+            }
+            Some(cursor.b)
+        }
+    };
+    // Read within the budget (the far end left out, the near one kept
+    // whatever it weighs) and each written out once: the page never
+    // holds an item's text twice (the security review's 6c). A page read
+    // back comes newest first and is turned round below.
+    let (rows, older, backwards) = match at {
+        EntryAt::From(from) => {
+            let (rows, older) = store.entries_from_in(conn, id, from, entries, budget)?;
+            (rows, older, false)
+        }
+        _ => {
+            let (rows, older) = store.entries_before_in(conn, id, before_entry, entries, budget)?;
+            (rows, older, true)
+        }
+    };
+    let mut written: Vec<(i64, String, String)> = Vec::new();
+    let mut ids: Vec<String> = Vec::new();
+    for row in rows {
+        let mut item = row.item;
+        item.entry = Some(row.entry);
+        overlay_in(store, conn, id, &mut item)?;
+        ids.push(item.id.clone());
+        written.push((row.entry, row.group_id, serde_json::to_string(&item)?));
+    }
+    if backwards {
+        written.reverse();
+    }
+    let first = written.first().map(|(entry, group, _)| (*entry, group.clone()));
+    let turn = match &first {
+        Some((entry, group)) => store.page_turn_in(conn, id, group, *entry)?,
+        None => None,
+    };
+    // The cursor of the page before: at the first entry held, or, for a
+    // page from past the end that holds nothing, at the end, so a page
+    // that is `older` always has one.
+    let before_at = match (&first, older, at) {
+        (Some((entry, _)), true, _) => Some(*entry),
+        (None, true, EntryAt::From(from)) => Some(from.min(state.next_entry)),
+        _ => None,
+    };
+    let before = match before_at {
+        Some(entry) => Some(encode_cursor(&EntryCursor {
+            v: ENTRY_CURSOR_VERSION,
+            s: id.to_string(),
+            f: state.fold_version,
+            g: state.generation,
+            b: entry,
+        })?),
+        None => None,
+    };
+    // The open questions the page does not hold, each as the store has
+    // it (never one left out, up to the cap: the security review's B-2).
+    let mut pinned = Vec::new();
+    for pending in store.open_pending_in(conn, id, u32::MAX)? {
+        if !shown(&pending.pending_id) || ids.iter().any(|id| *id == question_id(&pending.pending_id)) {
+            continue;
+        }
+        if pinned.len() == GROUP_MAX_QUESTIONS {
+            break;
+        }
+        if let Some(mut item) = store.question_snapshot_in(conn, id, &pending.pending_id)? {
+            item.entry = store.entry_of_in(conn, id, &item.id)?;
+            pinned.push(item);
+        }
+    }
+    let mut page = String::from("{\"items\":[");
+    for (at, (_, _, text)) in written.iter().enumerate() {
+        if at > 0 {
+            page.push(',');
+        }
+        page.push_str(text);
+    }
+    page.push_str("],\"pinned\":");
+    page.push_str(&serde_json::to_string(&pinned)?);
+    if let Some(turn) = turn {
+        page.push_str(",\"turn\":");
+        page.push_str(&serde_json::to_string(&turn)?);
+    }
+    page.push_str(&format!(
+        ",\"revision\":{},\"epoch\":{},\"older\":{older}",
+        state.indexed_to,
+        serde_json::to_string(epoch())?
+    ));
+    if let Some(before) = before {
+        page.push_str(&format!(",\"before\":{}", serde_json::to_string(&before)?));
+    }
+    page.push_str(&format!(
+        ",\"entries\":{},\"generation\":{}",
+        state.next_entry - 1,
+        state.generation
+    ));
+    if let Some(limit) = store.session_history_limit_in(conn, id)? {
+        page.push_str(&format!(",\"limit\":{limit}"));
+    }
+    page.push('}');
+    Ok(EntryRead::Page(page))
 }
 
 /// A page's groups, oldest first, each as its items' JSON.
@@ -534,7 +890,21 @@ fn overlay(store: &Store, id: &str, item: &mut Item) -> Result<()> {
     let Body::Question(question) = &item.body else {
         return Ok(());
     };
-    if let Some(current) = store.question_snapshot(id, &question.pending_id)? {
+    if let Some(mut current) = store.question_snapshot(id, &question.pending_id)? {
+        // The record knows no entry: the item's stays (a page numbers it).
+        current.entry = item.entry;
+        *item = current;
+    }
+    Ok(())
+}
+
+/// `overlay` on the caller's connection, in the caller's transaction.
+pub(crate) fn overlay_in(store: &Store, conn: &rusqlite::Connection, id: &str, item: &mut Item) -> Result<()> {
+    let Body::Question(question) = &item.body else {
+        return Ok(());
+    };
+    if let Some(mut current) = store.question_snapshot_in(conn, id, &question.pending_id)? {
+        current.entry = item.entry;
         *item = current;
     }
     Ok(())
@@ -729,12 +1099,62 @@ async fn item_stream(
     sse(&state, operator_session, rx)
 }
 
-/// One item stream's state (A6): the fold of the session's current group,
-/// and what it has read but not yet sent.
+/// A stream's fold reads an item its window let go from the transcript
+/// index, as the index has it: caught up to before the event at hand
+/// (`before`) first, and when the index is ahead of the stream (both are
+/// rung by the hub) as it stands past there, which the fold sends so and
+/// skips the item's events up to (the client takes the newer version
+/// either way), rather than fold the turn again from its events under the
+/// store's lock. One the index says this or a later event made is not
+/// there yet. One the index cannot read sets `resync`, and the stream
+/// resyncs rather than send a wrong item.
+struct StreamHydrate {
+    store: Arc<Store>,
+    id: String,
+    /// The event being applied: the item is wanted as of before it.
+    before: Arc<std::sync::atomic::AtomicI64>,
+    resync: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Hydrate for StreamHydrate {
+    fn hydrate(&self, item_id: &str) -> Option<(Item, Vec<u8>)> {
+        use std::sync::atomic::Ordering;
+        let before = self.before.load(Ordering::Relaxed);
+        let read = || -> Result<Option<(Item, Vec<u8>)>> {
+            let indexed_to = self.store.index_state(&self.id)?.map_or(0, |state| state.indexed_to);
+            if indexed_to < before - 1 {
+                self.store.catch_up(&self.id)?;
+            }
+            let Some(indexed) = self.store.indexed_item(&self.id, item_id)? else {
+                return Ok(None);
+            };
+            if indexed.first_event_id >= before {
+                return Ok(None);
+            }
+            Ok(Some((indexed.item, indexed.terminal_bytes)))
+        };
+        match read() {
+            Ok(kept) => kept,
+            Err(err) => {
+                tracing::warn!(session = %self.id, "an item stream cannot read {item_id} back: {err:#}");
+                self.resync.store(true, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+}
+
+/// One item stream's state (A6): the fold of the session's current group
+/// within a window (`Window::DEFAULT`, items it let go read back from
+/// the index), and what it has read but not yet sent.
 struct ItemStream {
     store: Arc<Store>,
     id: String,
-    fold: Fold,
+    fold: Fold<StreamHydrate>,
+    /// The event the fold is applying (`StreamHydrate::before`).
+    applying: Arc<std::sync::atomic::AtomicI64>,
+    /// The fold could not read an item back as it stood: resync.
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
     /// The last event read: every upsert of the events up to it is sent
     /// or held.
     cursor: i64,
@@ -761,14 +1181,28 @@ struct ItemStream {
     /// `GROUP_MAX_QUESTIONS`: the stream resyncs rather than leave any out
     /// (the security review's B-2).
     overflow: bool,
+    /// The most items the fold held at once during the resume (`Fold::held`,
+    /// after each batch): the window and a batch at most, whatever the
+    /// turn's length.
+    peak_held: usize,
 }
 
 impl ItemStream {
     fn new(store: Arc<Store>, id: String) -> Self {
+        let applying = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let unreadable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hydrate = StreamHydrate {
+            store: store.clone(),
+            id: id.clone(),
+            before: applying.clone(),
+            resync: unreadable.clone(),
+        };
         Self {
             store,
             id,
-            fold: Fold::new(),
+            fold: Fold::windowed(Window::DEFAULT, hydrate),
+            applying,
+            unreadable,
             cursor: 0,
             group_start: 0,
             outside: Vec::new(),
@@ -779,6 +1213,7 @@ impl ItemStream {
             catalog: false,
             queue: false,
             overflow: false,
+            peak_held: 0,
         }
     }
 
@@ -877,11 +1312,16 @@ impl ItemStream {
         (self.group_start, _) = self.store.group_start_at(&self.id, first)?;
         let window = self.group_start;
         self.cursor = window - 1;
-        // Group by group (the security review's B-1): a group's changes are
-        // taken when the next begins (locality: nothing later changes
-        // them), written out and counted against `budget`.
+        // Batch by batch (the security review's B-1): what changed, and
+        // what the window let go changed, is taken after every batch and
+        // at a group's end, dropped at once when its version is at or
+        // before the anchor, else written out, each item once (a later
+        // change replaces the message), and counted against `budget`. So
+        // a turn of any length is held no further than the fold's window
+        // and one batch.
         let mut burst = Burst {
             messages: Vec::new(),
+            sent: HashMap::new(),
             bytes: 0,
             budget,
         };
@@ -900,24 +1340,31 @@ impl ItemStream {
                 self.catalog |= event.event_id > after && changes_catalogue(event);
                 self.queue |= event.event_id > after && event.kind == "queue_changed";
                 if event.kind == "user_turn" {
-                    let ended = self.fold.take().into_iter().filter(|item| item.version > after);
-                    if !burst.add(self.messages(ended.collect())?) {
+                    if !self.take_changed(after, &mut burst)? {
                         return Ok(None);
                     }
                     self.group_start = event.event_id;
                 }
-                self.fold.apply(event, &unanswerable);
+                self.fold_event(event);
+                if self.unreadable.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(None);
+                }
             }
-        }
-        let last = self.fold.take().into_iter().filter(|item| item.version > after);
-        if !burst.add(self.messages(last.collect())?) {
-            return Ok(None);
+            self.peak_held = self.peak_held.max(self.fold.held());
+            if !self.take_changed(after, &mut burst)? {
+                return Ok(None);
+            }
         }
         self.cursor = self.cursor.max(revision);
         let mut stored = 0;
         for pending_id in self.store.pending_touched_after(&self.id, after)? {
+            // One asked in the window is the fold's (or was elided there),
+            // as is one of an earlier group the fold read back from the
+            // index and sent.
+            if burst.sent.contains_key(&question_id(&pending_id)) {
+                continue;
+            }
             let opened = self.store.pending_opened_at(&self.id, &pending_id)?;
-            // One asked in the window is the fold's (or was elided there).
             if opened.is_none_or(|(opened, _)| opened >= window) {
                 continue;
             }
@@ -945,6 +1392,19 @@ impl ItemStream {
             return Ok(None);
         }
         Ok(Some(burst.messages))
+    }
+
+    /// Take what the fold changed, drop what stood changed at or before
+    /// the anchor, and write the rest into the burst. Whether the burst is
+    /// still within its budget.
+    fn take_changed(&mut self, after: i64, burst: &mut Burst) -> Result<bool> {
+        let changed: Vec<Item> = self
+            .fold
+            .take()
+            .into_iter()
+            .filter(|item| item.version > after)
+            .collect();
+        burst.add_items(self, changed)
     }
 
     fn queue_changed(&self) -> Result<Out> {
@@ -1007,7 +1467,11 @@ impl ItemStream {
             self.overflow = true;
             return Ok(());
         }
-        let changed = self.fold.apply(event, &unanswerable);
+        let changed = self.fold_event(event);
+        if self.unreadable.load(std::sync::atomic::Ordering::Relaxed) {
+            self.overflow = true;
+            return Ok(());
+        }
         self.cursor = event.event_id;
         if event.kind == "queue_changed" {
             self.queue = true;
@@ -1027,10 +1491,12 @@ impl ItemStream {
                 self.urgent = true;
             }
         }
-        // A question of an earlier group: not the fold's; its item is the
-        // store's. One of this group that is not in the fold was elided.
+        // A question of an earlier group the fold could not read back
+        // from the index: its item is the store's. One of this group that
+        // is not in the fold was elided.
         if let Some(pending_id) = question_event(event)
             && shown(pending_id)
+            && !self.fold.touched().contains(&question_id(pending_id))
             && self.fold.current().get(&question_id(pending_id)).is_none()
             && !self.outside.iter().any(|p| p == pending_id)
             && self
@@ -1047,6 +1513,15 @@ impl ItemStream {
             self.urgent = true;
         }
         Ok(())
+    }
+
+    /// Apply one event to the fold, the fold's reads back as of before
+    /// it. Whether it made or changed an item; the caller checks
+    /// `unreadable` after it.
+    fn fold_event(&mut self, event: &EventDto) -> bool {
+        self.applying
+            .store(event.event_id, std::sync::atomic::Ordering::Relaxed);
+        self.fold.apply(event, &unanswerable)
     }
 
     /// Send what changed since the last send: the fold's items, the held
@@ -1095,11 +1570,35 @@ impl ItemStream {
 /// What a resume sends, as it is written, and its budget.
 struct Burst {
     messages: Vec<Out>,
+    /// The items the fold gave, by id: where each one's message is.
+    sent: HashMap<String, usize>,
     bytes: usize,
     budget: usize,
 }
 
 impl Burst {
+    /// Add the fold's `items` as `stream` writes them out, an item given
+    /// before replaced where it was (the client takes the newer version
+    /// either way); whether the burst is still within its budget.
+    fn add_items(&mut self, stream: &ItemStream, items: Vec<Item>) -> Result<bool> {
+        for item in items {
+            let id = item.id.clone();
+            let message = stream.messages(vec![item])?.pop().expect("one item, one message");
+            match self.sent.get(&id) {
+                Some(&at) => {
+                    self.bytes = self.bytes - self.messages[at].bytes + message.bytes;
+                    self.messages[at] = message;
+                }
+                None => {
+                    self.sent.insert(id, self.messages.len());
+                    self.bytes += message.bytes;
+                    self.messages.push(message);
+                }
+            }
+        }
+        Ok(self.bytes <= self.budget)
+    }
+
     /// Add `messages`; whether the burst is still within its budget.
     fn add(&mut self, messages: Vec<Out>) -> bool {
         for message in messages {
@@ -1343,6 +1842,50 @@ async fn hold(doorbell: &mut broadcast::Receiver<EventDto>, tx: &Outbox) -> bool
 mod tests {
     use super::*;
     use hennery_view::api::ItemPage;
+
+    /// An item stream's fold holds a window of its group, not the group:
+    /// past `WINDOW_MAX_ITEMS` items the oldest leave it, every one of
+    /// them having been handed out to send.
+    #[test]
+    fn an_item_stream_holds_a_window_of_its_group() {
+        let (_dir, state, _) = stream_state();
+        let mut stream = ItemStream::new(state.store.clone(), "s".into());
+        let event = |id: i64, kind: &str, body: serde_json::Value| EventDto {
+            event_id: id,
+            session_id: "s".into(),
+            host_seq: None,
+            kind: kind.into(),
+            body,
+            ts: "2026-10-01T00:00:00.000Z".into(),
+        };
+        stream
+            .apply(&event(
+                1,
+                "user_turn",
+                serde_json::json!({"turn_id": "t1", "content": [{"type": "text", "text": "go"}]}),
+            ))
+            .unwrap();
+        let made = hennery_view::cap::WINDOW_MAX_ITEMS as i64 * 3;
+        let mut sent = 0;
+        for n in 0..made {
+            stream
+                .apply(&event(
+                    n + 2,
+                    "acp_update",
+                    serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": format!("c{n}"), "title": "Run", "status": "completed"}}}),
+                ))
+                .unwrap();
+            assert!(stream.fold.current().len() <= hennery_view::cap::WINDOW_MAX_ITEMS);
+            if n % 100 == 99 {
+                sent += stream.fold.take().len();
+            }
+        }
+        sent += stream.fold.take().len();
+        // The prompt and every call, each handed out once.
+        assert_eq!(sent as i64, made + 1);
+        assert!(!stream.overflow);
+    }
 
     fn stream_state() -> (tempfile::TempDir, AppState, Authenticated) {
         let dir = tempfile::tempdir().unwrap();
@@ -1640,6 +2183,9 @@ mod tests {
             State(state),
             Path("s".into()),
             Query(PageParams {
+                entries: None,
+                before: None,
+                from: None,
                 before_turn: None,
                 limit: None,
             }),
@@ -1791,16 +2337,20 @@ mod tests {
             "user_turn",
             serde_json::json!({"turn_id": "t1", "content": []}),
         );
-        for (n, turn) in ["t1", "t2", "t3"].iter().enumerate() {
-            if n > 0 {
-                write(
-                    &conn,
-                    &store,
-                    "user_turn",
-                    serde_json::json!({"turn_id": turn, "content": []}),
-                );
-            }
-            write(&conn, &store, "acp_update", tool(&format!("c{n}")));
+        write(&conn, &store, "acp_update", tool("c0"));
+        // A batch of events that make no item: the later groups lie in
+        // the next batch read.
+        for _ in 0..BATCH {
+            write(&conn, &store, "git_state", serde_json::json!({}));
+        }
+        for (n, turn) in ["t2", "t3"].iter().enumerate() {
+            write(
+                &conn,
+                &store,
+                "user_turn",
+                serde_json::json!({"turn_id": turn, "content": []}),
+            );
+            write(&conn, &store, "acp_update", tool(&format!("c{}", n + 1)));
         }
         let anchor = anchor_now(start.event_id);
         let resume = |budget| {
@@ -1821,20 +2371,100 @@ mod tests {
         assert_eq!(texts(&resume(bytes).unwrap()), ids);
         assert!(resume(bytes - 1).is_none());
 
-        // Past it at a group's end, it reads no further: what it holds is
+        // Past it after a batch, it reads no further: what it holds is
         // bounded as it goes, not only judged at the end.
         let first: usize = whole[0].bytes;
-        for _ in 0..BATCH {
-            write(&conn, &store, "git_state", serde_json::json!({}));
-        }
         let reads = |budget| {
             let before = store.view_reads();
             assert!(resume(budget).is_none());
             store.view_reads() - before
         };
-        // Past it in the first group, against past it only in the last.
+        // Past it in the first batch, against past it only in the last.
         let (early, late) = (reads(first - 1), reads(bytes - 1));
         assert!(early < late, "{early} reads, then {late}");
+    }
+
+    /// A resume over a long turn holds no more than the fold's window and
+    /// one batch: what the window lets go is taken after every batch, and
+    /// what stood changed at or before the anchor is dropped at once, so
+    /// the turn is never held whole however long it is. The items changed
+    /// past the anchor are sent, each once.
+    #[test]
+    fn a_resume_over_a_long_turn_holds_a_window_and_a_batch_at_most() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        let made = hennery_view::cap::WINDOW_MAX_ITEMS * 10;
+        let mut last = 0;
+        for n in 0..made {
+            last = write(&conn, &store, "acp_update", tool(&format!("c{n}"))).event_id;
+        }
+        let anchor = anchor_now(last - 10);
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        let burst = stream.resume(Some(&anchor), usize::MAX).unwrap().unwrap();
+        let ids = texts(&burst);
+        assert_eq!(ids.len(), 10, "{ids:?}");
+        for (text, n) in ids.iter().zip(made - 10..made) {
+            assert!(text.contains(&format!("t1:tool:c{n}")), "{text}");
+        }
+        assert!(
+            stream.peak_held <= hennery_view::cap::WINDOW_MAX_ITEMS + BATCH as usize,
+            "{} items held at once",
+            stream.peak_held
+        );
+    }
+
+    /// An item the window let go, changed while the index is ahead of the
+    /// stream: the stream reads it as the index has it and skips its
+    /// events up to there, never folding the turn again from its events
+    /// under the store's lock. A turn of twenty thousand entries: the read
+    /// is bounded in time, and the item goes out at the index's version.
+    #[test]
+    fn a_stream_behind_the_index_reads_an_item_as_the_index_has_it() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        for n in 0..20_000 {
+            write(&conn, &store, "acp_update", tool(&format!("c{n}")));
+        }
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        for event in store.events_between("s", 0, i64::MAX, u32::MAX).unwrap() {
+            stream.apply(&event).unwrap();
+            if event.event_id % 500 == 0 {
+                stream.fold.take();
+            }
+        }
+        stream.fold.take();
+        assert!(store.catch_up("s").unwrap().done);
+        // The first call, done: stored and indexed before the stream reads it.
+        let done = write(
+            &conn,
+            &store,
+            "acp_update",
+            serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a",
+                "update": {"sessionUpdate": "tool_call_update", "toolCallId": "c0", "status": "completed"}}}),
+        );
+        assert!(store.catch_up("s").unwrap().done);
+        let started = std::time::Instant::now();
+        stream.apply(&done).unwrap();
+        let took = started.elapsed();
+        assert!(!stream.overflow);
+        let sent = stream.fold.take();
+        assert_eq!(sent.len(), 1, "{sent:?}");
+        assert_eq!((sent[0].id.as_str(), sent[0].version), ("t1:tool:c0", done.event_id));
+        let hennery_view::Body::ToolCall(call) = &sent[0].body else {
+            panic!("{:?}", sent[0]);
+        };
+        assert_eq!(call.status.as_deref(), Some("completed"));
+        assert!(took < Duration::from_millis(100), "the read took {took:?}");
     }
 
     /// The security review's B-7: a stream's queue holds `cap` bytes; a

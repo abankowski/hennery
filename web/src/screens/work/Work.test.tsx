@@ -647,7 +647,10 @@ it('adds and replaces instructions for the next round and can start a paused tic
   await userEvent.type(screen.getByLabelText('Instruction'), 'Use the staging database')
   await userEvent.click(screen.getByLabelText('Start the next round now'))
   await userEvent.click(screen.getByRole('button', { name: 'Add to next round' }))
-  expect(await screen.findByText('Use the staging database')).toBeVisible()
+  // A controlled textarea's text content is its value, so the typed text
+  // matches the field until the answer takes it down: the list's entry is
+  // the one wanted.
+  expect(await screen.findByText('Use the staging database', { ignore: 'script, style, textarea' })).toBeVisible()
   await userEvent.click(screen.getByRole('button', { name: 'Change instruction' }))
   expect(screen.getByLabelText('Instruction')).toHaveValue('')
   await userEvent.type(screen.getByLabelText('Instruction'), 'Only write the report')

@@ -592,13 +592,27 @@ pub(crate) async fn start_in_hat(
             "the project now belongs to a different hat; review its path rules before starting a session like this one",
         );
     }
-    // The launcher prefills the hat's saved defaults for this agent and sends
-    // the merged result; an external create names only what it chose, so the
-    // same defaults fill in underneath here. Clones carry their source's
-    // configuration and are left alone, as in the launcher.
+    // What a new session gets (redesign 2026-12 §9): Host > All hats > hat >
+    // session. The launcher composes that itself from the saved values and
+    // says "agent default" by leaving a field out, so a start from the web
+    // is sent as it came (as in 0.18.0). An external `session_create` names
+    // only what it chose: the saved values, the hat's over the owner's, fill
+    // in underneath. An agent's own create and Work fill in before they get
+    // here; clones carry their source's configuration and are left alone.
     if external.as_ref().is_some_and(|c| c.tool == "session_create") {
-        match state.hosts.session_defaults(&hat.hat_id, &req.agent) {
-            Ok(Some(defaults)) => fill_defaults(&mut req.config, defaults.config, req.protocol_explicit),
+        match state.hosts.effective_session_defaults(&hat.hat_id, &req.agent) {
+            Ok(Some(defaults)) => {
+                // What the host's saved catalogue for the folder does not
+                // offer is left to the agent, as the launcher leaves it.
+                let defaults = match state
+                    .store
+                    .saved_runtime_catalog(&req.host_id, &hat.hat_id, &cwd, &req.agent)
+                {
+                    Ok(catalog) => offered_defaults(&catalog, defaults),
+                    Err(_) => defaults,
+                };
+                fill_defaults(&mut req.config, defaults, req.protocol_explicit);
+            }
             Ok(None) => {}
             Err(err) => return internal(err),
         }
@@ -716,6 +730,34 @@ pub(crate) async fn start_in_hat(
 
 /// Every model, mode and axis the request leaves unset takes the saved
 /// default; what it names wins. Cache retention is not a saved default.
+/// The saved values a start fills in from, less a model or an axis the
+/// host's saved catalogue for the folder knows and does not offer any more:
+/// the agent's own value applies there, as the launcher lets it ("Saved X
+/// is unavailable on this host; using agent default"). A value of the
+/// security profile (the mode, a security axis) stays and is requested: the
+/// host must confirm it. Without a saved catalogue everything stays.
+pub(crate) fn offered_defaults(
+    catalog: &hennery_proto::delegation_host::HostCatalog,
+    mut defaults: SessionConfig,
+) -> SessionConfig {
+    use hennery_proto::frames::ConfigValue;
+    if catalog.config_options.is_empty() {
+        return defaults;
+    }
+    let security = |key: &str| key == "mode" || catalog.security.axes.contains_key(key);
+    use crate::delegation_runtime::Offers;
+    let offered = |key: &str, value: &ConfigValue| catalog.offers(key, value);
+    if defaults
+        .model
+        .as_ref()
+        .is_some_and(|model| !offered("model", &ConfigValue::Id(model.clone())))
+    {
+        defaults.model = None;
+    }
+    defaults.axes.retain(|key, value| security(key) || offered(key, value));
+    defaults
+}
+
 pub(crate) fn fill_defaults(config: &mut SessionConfig, defaults: SessionConfig, protocol_explicit: bool) {
     if !protocol_explicit {
         config.protocol = defaults.protocol;
@@ -3402,5 +3444,52 @@ mod acp_protocol_defaults_tests {
             fill_defaults(&mut req.config, defaults, req.protocol_explicit);
             assert_eq!(req.config.protocol, expected);
         }
+    }
+
+    /// A saved value the host's catalogue knows and does not offer is left to
+    /// the agent; a security value stays; without a catalogue all stay.
+    #[test]
+    fn saved_defaults_are_filled_only_where_the_catalogue_offers_them() {
+        use hennery_proto::delegation_host::{CatalogFreshness, HostCatalog, SecurityClassification};
+        use hennery_proto::frames::ConfigValue;
+        let saved = || SessionConfig {
+            model: Some("retired".into()),
+            mode: Some("bypass".into()),
+            axes: [
+                ("fast".to_string(), ConfigValue::Bool(true)),
+                ("effort".to_string(), ConfigValue::Id("high".into())),
+                ("sandbox".to_string(), ConfigValue::Bool(false)),
+            ]
+            .into_iter()
+            .collect(),
+            ..Default::default()
+        };
+        let catalog = HostCatalog {
+            agent: "a".into(),
+            adapter_revision: "r".into(),
+            config_options: vec![
+                serde_json::json!({"id":"model","type":"select","options":[{"value":"small"}]}),
+                serde_json::json!({"id":"mode","type":"select","options":[{"value":"default"}]}),
+                serde_json::json!({"id":"effort","type":"select","options":[{"value":"high"}]}),
+            ],
+            defaults: SessionConfig::default(),
+            security: SecurityClassification {
+                known: true,
+                axes: [("sandbox".to_string(), vec![ConfigValue::Bool(true)])]
+                    .into_iter()
+                    .collect(),
+            },
+            freshness: CatalogFreshness::Cached,
+            saved_at: Some(1),
+        };
+        let pruned = offered_defaults(&catalog, saved());
+        assert_eq!(pruned.model, None);
+        assert_eq!(pruned.mode.as_deref(), Some("bypass"));
+        assert_eq!(pruned.axes.keys().cloned().collect::<Vec<_>>(), ["effort", "sandbox"]);
+        let unknown = HostCatalog {
+            config_options: vec![],
+            ..catalog
+        };
+        assert_eq!(offered_defaults(&unknown, saved()), saved());
     }
 }

@@ -124,8 +124,9 @@ it.each(['start', 'shortcut', 'edit', 'outside', 'failure', 'blocked', 'again', 
   if (action === 'edit') await user.type(screen.getByRole('textbox', { name: /^First message/ }), 'Changed')
   if (action === 'outside') fireEvent.pointerDown(document.body)
   await act(async () => { finish(action === 'failure' ? json(503, { message: 'Resolution unavailable' }) : json(200, { ...RESOLVED, canonical: path })) })
-  if (action === 'edit' || action === 'outside' || action === 'failure' || action === 'submit-tab' || action === 'submit-escape') {
-    if (action === 'failure') await screen.findByRole('alert')
+  if (action === 'edit' || action === 'outside' || action === 'failure' || action === 'blocked' || action === 'submit-tab' || action === 'submit-escape') {
+    // Blocked: the folder's catalogue does not offer the model chosen, which is known only once the folder resolved.
+    if (action === 'failure' || action === 'blocked') await screen.findAllByRole('alert')
     else await waitFor(() => expect(startButton()).toBeEnabled())
     await waitFor(() => expect(screen.queryByText('Preparing session…', { exact: true })).toBeNull())
     expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(0)
@@ -137,12 +138,121 @@ it.each(['start', 'shortcut', 'edit', 'outside', 'failure', 'blocked', 'again', 
   }
 })
 
+it.each(['hat', 'mode'] as const)('a browse pending start does not go when the folder resolves to another %s than was shown: the settings show, and wait for another Start', async (what) => {
+  const path = '/srv/work/cat/child'
+  const modes = [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }]
+  const catalog = (mode: string) => json(200, { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: { mode }, security: { known: true, axes: {} }, config_options: modes })
+  const server = mount({
+    'POST /api/hats/resolve': [json(200, RESOLVED), json(200, { ...RESOLVED, canonical: path, hat_id: what === 'hat' ? 'hat-b' : 'hat-a' })],
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat': json(200, { path: RESOLVED.canonical, entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, { path, parent: RESOLVED.canonical, entries: [], truncated: false }),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': catalog('default'),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat%2Fchild': catalog(what === 'mode' ? 'bypass' : 'default'),
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Default'))
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  const alert = await screen.findByText(what === 'hat' ? /^The folder is under another hat than was shown/ : /^The session settings for this folder differ from those shown/)
+  expect(alert.closest('[role="alert"]')).not.toBeNull()
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(0)
+  expect(await projectField()).toHaveValue(path)
+  // The settings as they are now, open to be seen.
+  expect(screen.getByRole('button', { name: 'Session settings' })).toHaveAttribute('aria-expanded', 'true')
+  if (what === 'mode') expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Bypass')
+  expect(screen.queryByText('Preparing session…', { exact: true })).toBeNull()
+})
+
+it('a browse pending start pressed while the catalogue still loads goes once the folder resolves, the saved values being the same', async () => {
+  const path = '/srv/work/cat/child'
+  const server = mount({
+    'POST /api/hats/resolve': [json(200, RESOLVED), json(200, { ...RESOLVED, canonical: path })],
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat': json(200, { path: RESOLVED.canonical, entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, { path, parent: RESOLVED.canonical, entries: [], truncated: false }),
+    // The catalogue of the folder browsed from never comes; the folder chosen has one.
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': () => new Promise<Response>(() => {}),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat%2Fchild': base()['GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat'],
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path }))
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
+})
+
+it('a browse pending start pressed while the field’s folder still resolves stops, no hat having been shown, and the next Start goes', async () => {
+  const path = '/srv/work/catx/child'
+  const server = mount({
+    // "/srv/work/cat" resolves; "/srv/work/catx", typed after, never does; the folder chosen in the browser does.
+    'POST /api/hats/resolve': (body: unknown) => { const asked = (body as { path?: string }).path; return asked === '/srv/work/catx' ? new Promise<Response>(() => {}) : json(200, { ...RESOLVED, canonical: asked === path ? path : RESOLVED.canonical }) },
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcatx': json(200, { path: '/srv/work/catx', entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcatx%2Fchild': json(200, { path, parent: '/srv/work/catx', entries: [], truncated: false }),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcatx%2Fchild': base()['GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat'],
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.type(await projectField(), 'x')
+  await waitFor(() => expect(server.sent.filter(s => s.path === '/api/hats/resolve').at(-1)?.body).toMatchObject({ path: '/srv/work/catx' }))
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  const alert = await screen.findByText(/^No hat was shown when Start was pressed/)
+  expect(alert.closest('[role="alert"]')).not.toBeNull()
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(0)
+  expect(await projectField()).toHaveValue(path)
+  // The folder resolved under its hat, shown now: Start goes with it.
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.click(startButton())
+  await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path }))
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
+})
+
+it.each([['bypass', 0], ['default', 1]] as const)('a browse pending start pressed before the catalogue was known stops when the agent’s own default mode is %s, outside its baseline', async (mode, posts) => {
+  const path = '/srv/work/cat/child'
+  const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: { mode }, security: { known: true, axes: { mode: ['default'] } }, config_options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: mode, options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }] }
+  const server = mount({
+    'POST /api/hats/resolve': [json(200, RESOLVED), json(200, { ...RESOLVED, canonical: path })],
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat': json(200, { path: RESOLVED.canonical, entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, { path, parent: RESOLVED.canonical, entries: [], truncated: false }),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': () => new Promise<Response>(() => {}),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, catalog),
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  if (posts === 0) {
+    const alert = await screen.findByText(/^The settings for this folder give the agent more permission than was shown/)
+    expect(alert.closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Bypass')
+    await new Promise(resolve => setTimeout(resolve, 50))
+  } else {
+    await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path, mode: 'default' }))
+  }
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(posts)
+})
+
 function base(): Record<string, Answer | Answer[]> {
   const config_options = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }] }]
   const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', config_options, defaults: {}, security: { known: true, axes: {} } }
   const settings: Record<string, Answer> = {}
   for (const hostId of ['h1', 'h4']) for (const agent of ['claude', 'codex', 'my-agent']) settings[`GET /api/hosts/${hostId}/runtime-catalog?agent=${agent}&cwd=%2Fsrv%2Fwork%2Fcat`] = json(200, { ...catalog, agent })
   for (const agent of ['claude', 'codex', 'my-agent']) for (const hatId of ['hat-a','hat-b']) settings[`GET /api/hats/${hatId}/session-defaults?agent=${agent}`] = json(200, { hat_id: hatId, agent, revision: 0, config: {} })
+  for (const agent of ['claude', 'codex', 'my-agent']) settings[`GET /api/session-defaults?agent=${agent}`] = json(200, { agent, revision: 0, config: {} })
   return {
     ...settings,
     'GET /api/view/sessions/s-1?limit=1': json(200, { items: [] }),
@@ -610,6 +720,74 @@ describe('start', () => {
     expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
   })
 
+  it('does not start when the values for all hats cannot be read, and says so', async () => {
+    const server = mount({ 'GET /api/session-defaults?agent=claude': json(503, { code: 'unavailable', message: 'the launcher store is locked' }) })
+    await fill('/srv/work/cat', 'Fix the tests')
+    // The failure shows without a click, and Start waits for a read that succeeds.
+    expect(await screen.findByText(/^The values for all hats could not be read: /)).toBeVisible()
+    expect(startButton()).toBeDisabled()
+    expect(posts(server.sent)).not.toContain('/api/sessions')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
+  })
+
+  it('cannot start before the saved values were read, and starts once they were', async () => {
+    let release!: () => void
+    const held = new Promise<Response>(resolve => { release = () => resolve(json(200, { agent: 'claude', revision: 3, config: { mode: 'bypass' } })) })
+    const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: {}, security: { known: true, axes: {} }, config_options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }] }
+    const server = mount({
+      'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': json(200, catalog),
+      'GET /api/session-defaults?agent=claude': [() => held, json(200, { agent: 'claude', revision: 3, config: { mode: 'bypass' } })],
+    })
+    const user = await fill('/srv/work/cat', 'Fix the tests')
+    await screen.findByRole('button', { name: 'Session settings' })
+    expect(startButton()).toBeDisabled()
+    await act(async () => { release(); await held })
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Bypass')
+    await user.click(startButton())
+    await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+    expect(server.sent.find(s => s.path === '/api/sessions')?.body).toEqual({ host_id: 'h1', agent: 'claude', cwd: '/srv/work/cat', mode: 'bypass' })
+  })
+
+  it('a start whose fresh read differs from the settings shown shows the new ones and waits for another Start', async () => {
+    const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: {}, security: { known: true, axes: {} }, config_options: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }] }
+    const server = mount({
+      'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': json(200, catalog),
+      'GET /api/session-defaults?agent=claude': [json(200, { agent: 'claude', revision: 1, config: { model: 'a' } }), json(200, { agent: 'claude', revision: 2, config: { model: 'b' } })],
+    })
+    const user = await fill('/srv/work/cat', 'Fix the tests')
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('A')
+    await user.click(startButton())
+    expect(await screen.findByText(/^The saved values changed since they were shown/)).toBeVisible()
+    expect(posts(server.sent)).not.toContain('/api/sessions')
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('B')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    await user.click(startButton())
+    await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+    expect(server.sent.find(s => s.path === '/api/sessions')?.body).toEqual({ host_id: 'h1', agent: 'claude', cwd: '/srv/work/cat', model: 'b' })
+  })
+
+  it('opened for another project with no message, it leaves the message held for the first until something is typed', async () => {
+    // "Use Claude instead" after a first message that could not be read: the
+    // link names project B, the draft held is project A's.
+    const typed = { owner: 'launcher', host: 'h1', cwd: '/srv/work/other', agent: 'codex', otherName: '', prompt: 'Half-written for another project', picks: {} }
+    sessionStorage.setItem('hennery.draft.__launcher__', JSON.stringify(typed))
+    mount({}, newSessionHref('h1', '/srv/work/cat', 'claude'))
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    expect(await projectField()).toHaveValue('/srv/work/cat')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('')
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toEqual(typed)
+    // Typed here: this form's draft takes the place.
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText(/^First message/), 'For the cat')
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ host: 'h1', cwd: '/srv/work/cat', agent: 'claude', prompt: 'For the cat' }))
+    // Cleared on purpose: a draft of this form's own is written over, empty.
+    await user.clear(screen.getByLabelText(/^First message/))
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ cwd: '/srv/work/cat', prompt: '' }))
+  })
+
   it('a start whose delivery is unknown opens its session with a notice and keeps the prompt', async () => {
     const server = mount({
       'POST /api/sessions': json(503, {
@@ -672,6 +850,28 @@ describe('start', () => {
       await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
       expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ host_id: 'h1', agent: 'claude', workspace: { existing: 'w1' } })
       expect(server.sent.find(s => s.path === '/api/sessions/s-1/prompt')?.body).toEqual({ content: [{ type: 'text', text: 'Fix the tests' }] })
+    })
+    it('a start held back by a change of the saved values keeps the worktree, and the next Start uses it', async () => {
+      const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: {}, security: { known: true, axes: {} }, config_options: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }] }
+      const server = mount({
+        ...WORKTREE,
+        'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': json(200, catalog),
+        // Shown, read at the first start, then changed under "Start without it".
+        'GET /api/session-defaults?agent=claude': [json(200, { agent: 'claude', revision: 1, config: { model: 'a' } }), json(200, { agent: 'claude', revision: 1, config: { model: 'a' } }), json(200, { agent: 'claude', revision: 2, config: { model: 'b' } })],
+        'POST /api/sessions': [json(409, { code: 'workspace_prep_failed', message: 'npm ci failed', workspace: failure }), json(202, { session_id: 's-1' })],
+      })
+      const user = await fill('/srv/work/cat', 'Fix the tests')
+      await waitFor(() => expect(startButton()).toBeEnabled())
+      await user.click(startButton())
+      expect(await screen.findByRole('alert')).toHaveTextContent('npm ci failed')
+      await user.click(screen.getByRole('button', { name: 'Start without it' }))
+      expect(await screen.findByText(/^The saved values changed since they were shown/)).toBeVisible()
+      expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
+      // The worktree is still kept: the next Start goes with it, and the new values.
+      expect(screen.getByRole('button', { name: 'Start without it' })).toBeEnabled()
+      await user.click(screen.getByRole('button', { name: 'Start without it' }))
+      await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+      expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ model: 'b', workspace: { existing: 'w1' } })
     })
     it('says that “Run it again” has an unknown outcome and when to try once more, keeping the worktree', async () => {
       const unknown = 'the host did not answer, so the outcome is unknown: the preparation may still be running there. The worktree can be tried again in about 3 minutes'
@@ -829,6 +1029,8 @@ describe('in the app', () => {
           return base()['GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat'] as Response
         case 'GET /api/hats/hat-b/session-defaults':
           return json(200, { hat_id: 'hat-b', agent: 'claude', revision: 0, config: {} })
+        case 'GET /api/session-defaults':
+          return json(200, { agent: 'claude', revision: 0, config: {} })
         case 'POST /api/hats/resolve':
           return json(200, { ...RESOLVED, hat_id: 'hat-b' })
         case 'POST /api/sessions':

@@ -1,8 +1,9 @@
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionCatalog } from '../generated/protocol'
-import type { Item, ItemPage } from '../generated/view'
+import type { EntryPage, Item, ItemPage } from '../generated/view'
 import { json, liveStream, routed, type Call, type LiveStream } from '../test-stream'
+import { ASIDE_MAX } from './items'
 import { SessionItemsController, useSessionItems } from './useSessionItems'
 import { deferred } from '../test-locks'
 
@@ -12,8 +13,8 @@ const PAGE_PATH = '/api/view/sessions/s%2F1%20x'
 const STREAM_PATH = '/api/stream/view/sessions/s%2F1%20x'
 const CATALOG_PATH = '/api/sessions/s%2F1%20x/catalog'
 
-function message(id: string, turn: string | undefined, version = 1, ts = '2026-10-02T10:00:00.000Z'): Item {
-  return { id, version, ts, ...(turn === undefined ? {} : { turn_id: turn }), kind: 'message', text: id } as Item
+function message(id: string, turn: string | undefined, version = 1, ts = '2026-10-02T10:00:00.000Z', first_event_id = version): Item {
+  return { id, version, first_event_id, ts, ...(turn === undefined ? {} : { turn_id: turn }), kind: 'message', text: id } as Item
 }
 
 function page(items: Item[], revision: number, older = false): ItemPage {
@@ -27,14 +28,17 @@ function catalog(model: string): SessionCatalog {
 const FAST = { retryMs: () => 5, resyncedMs: 400 }
 
 /** A server for one session: pages served in turn (the last repeats), a
- *  catalogue, and a new live stream per connection. */
-function server(pages: (ItemPage | number)[], options: { older?: Record<string, ItemPage | number> } = {}) {
+ *  catalogue, and a new live stream per connection. Pages by entries
+ *  (`?entries=`) go to `options.entries`; with none, the index is
+ *  unavailable (503), and the session is read by turns, as these pages are. */
+function server(pages: (ItemPage | number)[], options: { older?: Record<string, ItemPage | number>; entries?: (url: URL) => Response | Promise<Response> } = {}) {
   const streams: LiveStream[] = []
   const catalogs: SessionCatalog[] = [catalog('m1')]
   const answer = (value: ItemPage | number) => (typeof value === 'number' ? json({ code: 'x', message: 'x' }, value) : json(value))
   const t = routed((call: Call) => {
     const url = new URL(call.path, 'http://h')
     if (url.pathname === PAGE_PATH) {
+      if (url.searchParams.has('entries')) return options.entries?.(url) ?? json({ code: 'index_unavailable', message: 'no index' }, 503)
       const before = url.searchParams.get('before_turn')
       if (before !== null) return answer(options.older?.[before] ?? 500)
       return answer(pages.length > 1 ? pages.shift()! : pages[0])
@@ -47,8 +51,10 @@ function server(pages: (ItemPage | number)[], options: { older?: Record<string, 
     }
     return json({ code: 'not_found', message: 'no' }, 404)
   })
-  const of = (path: string) => t.calls.filter((c) => new URL(c.path, 'http://h').pathname === path)
-  return { ...t, streams, catalogs, of }
+  /** The calls to `path`, the pages by entries left out (`entriesOf`). */
+  const of = (path: string) => t.calls.filter((c) => { const u = new URL(c.path, 'http://h'); return u.pathname === path && !u.searchParams.has('entries') })
+  const entriesOf = () => t.calls.filter((c) => { const u = new URL(c.path, 'http://h'); return u.pathname === PAGE_PATH && u.searchParams.has('entries') }).map(c => new URL(c.path, 'http://h'))
+  return { ...t, streams, catalogs, of, entriesOf }
 }
 
 afterEach(() => {
@@ -60,7 +66,7 @@ describe('useSessionItems', () => {
   it.each(['permission', 'elicitation'] as const)('recovers a pending %s after a silent gap by replay or resync', async kind => {
     vi.useFakeTimers()
     const question: Item = {
-      id: 'question:p', version: 12, ts: '2026-10-02T10:00:01.000Z', turn_id: 't1',
+      id: 'question:p', version: 12, first_event_id: 12, ts: '2026-10-02T10:00:01.000Z', turn_id: 't1',
       kind: 'question', pending_id: 'p', question_kind: kind,
       request: kind === 'permission'
         ? { type: 'permission', title: 'Write notes', options: [{ option_id: 'yes', name: 'Allow', option_kind: 'allow_once' }] }
@@ -100,12 +106,12 @@ describe('useSessionItems', () => {
   it.each(['http-first', 'sse-first', 'removed'])('fences a bounded old-card read against the stream: %s', async order => {
     const response = deferred<Response>()
     const stream = liveStream()
-    const q = (version: number) => ({ id: 'question:p', kind: 'question', pending_id: 'p', version, turn_id: 'old', ts: '2020-01-01T00:00:00Z' } as Item)
+    const q = (version: number) => ({ id: 'question:p', kind: 'question', pending_id: 'p', version, first_event_id: 5, turn_id: 'old', ts: '2020-01-01T00:00:00Z' } as Item)
     const t = routed(call => {
       if (call.path.includes('/questions/')) return response.promise
       if (call.path === STREAM_PATH) return stream.response
       if (call.path === CATALOG_PATH) return json(catalog('m'))
-      return json(page([message('tail', 'new')], 10, true))
+      return json(page([message('tail', 'new', 1, '2026-10-02T10:00:00.000Z', 100)], 10, true))
     })
     const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: t.wrapper })
     await waitFor(() => expect(result.current.stream).toBe('open'))
@@ -347,7 +353,7 @@ describe('useSessionItems', () => {
     })
     const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: t.wrapper })
     await waitFor(() => expect(streams).toHaveLength(1))
-    let older: Promise<void> = Promise.resolve()
+    let older: Promise<boolean> = Promise.resolve(false)
     act(() => {
       older = result.current.loadOlder()
     })
@@ -457,7 +463,7 @@ describe('useSessionItems', () => {
     const s = heldServer(page([message('c', 't3')], 10, true))
     const { result, unmount } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
     await waitFor(() => expect(result.current.stream).toBe('open'))
-    let older: Promise<void> = Promise.resolve()
+    let older: Promise<boolean> = Promise.resolve(false)
     act(() => {
       older = result.current.loadOlder()
     })
@@ -488,7 +494,7 @@ describe('useSessionItems', () => {
     const s = heldServer(page([message('c', 't3')], 10, true))
     const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
     await waitFor(() => expect(result.current.stream).toBe('open'))
-    let older: Promise<void> = Promise.resolve()
+    let older: Promise<boolean> = Promise.resolve(false)
     act(() => {
       older = result.current.loadOlder()
     })
@@ -567,4 +573,398 @@ it.each(['queued', 'uncertain'])('a %s queue stream snapshot wins over a delayed
     await waitFor(() => expect(one.getSnapshot().queue).toEqual([]))
     await waitFor(() => expect(two.getSnapshot().queue).toEqual([]))
   } finally { one.stop(); two.stop() }
+})
+
+// Pages by entries (redesign 2026-12 §5.1).
+describe('useSessionItems by entries', () => {
+  // An entry's item was made by event 1000 + its number.
+  const at = (id: string, entry: number, turn = 't9'): Item => ({ ...message(id, turn, 1, `2026-10-02T10:${String(Math.floor(entry / 60)).padStart(2, '0')}:${String(entry % 60).padStart(2, '0')}.000Z`, 1000 + entry), entry })
+  /** Entries `from..=to` of turn `turn`, as `e<entry>`. */
+  const range = (from: number, to: number, turn = 't9') => Array.from({ length: to - from + 1 }, (_, i) => at(`e${from + i}`, from + i, turn))
+  function entryPage(items: Item[], over: Partial<EntryPage> = {}): EntryPage {
+    const older = over.older ?? items[0]?.entry !== 1
+    const first = items[0]?.entry ?? 1
+    return { items, pinned: [], revision: 10, epoch: 'e1', older, before: older ? `c${first}` : undefined, entries: 300, generation: 1, turn: { group_id: 't9', entry: 1, text: 'Do it', started_at: '2026-10-02T10:00:00.000Z', entries_before: first - 1, entries: 300 }, ...over }
+  }
+  /** A server by entries: the newest page(s) in turn, older pages by the
+   *  cursor `c<entry>` (the entries before `<entry>`, `entries` of them),
+   *  answered from `all`; `fail` answers a cursor with a status or an
+   *  error body. */
+  function entriesServer(all: Item[], options: { first?: (EntryPage | number)[]; fail?: Record<string, number | { status: number; code: string }>; hold?: Record<string, Promise<Response>> } = {}) {
+    const first = [...(options.first ?? [])]
+    const answer = (value: EntryPage | number) => (typeof value === 'number' ? json({ code: value === 503 ? 'index_building' : 'x', message: 'x' }, value) : json(value))
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        const n = Number(url.searchParams.get('entries'))
+        if (before === null) return first.length ? answer(first.length > 1 ? first.shift()! : first[0]) : json(entryPage(all.slice(-n)))
+        const held = options.hold?.[before]
+        if (held) return held
+        const fail = options.fail?.[before]
+        if (fail !== undefined) return typeof fail === 'number' ? answer(fail) : json({ code: fail.code, message: 'x' }, fail.status)
+        const to = Number(before.slice(1))
+        const items = all.filter(item => item.entry! < to).slice(-n)
+        return json(entryPage(items))
+      },
+    })
+    return s
+  }
+
+  it('opens with the newest 100 entries, and the stream from the page’s anchor', async () => {
+    const s = entriesServer(range(1, 250))
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100'])
+    expect(result.current.mode).toBe('entries')
+    expect(result.current.items).toHaveLength(100)
+    expect(result.current.items[0].id).toBe('e151')
+    expect(result.current.older).toBe(true)
+    expect(result.current.turn?.entries_before).toBe(150)
+    expect(result.current.indexing).toBe(false)
+    expect(s.of(STREAM_PATH)[0].headers['Last-Event-ID']).toBe('e1:10')
+    // No page by turns was asked for.
+    expect(s.of(PAGE_PATH)).toHaveLength(0)
+  })
+
+  it('loads the 100 entries before the first held by cursor, none twice, down to the start', async () => {
+    const s = entriesServer(range(1, 250))
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    await act(() => result.current.loadOlder())
+    expect(s.entriesOf()[1].search).toBe('?entries=100&before=c151')
+    expect(result.current.items).toHaveLength(200)
+    expect(result.current.items[0].id).toBe('e51')
+    expect(result.current.turn?.entries_before).toBe(50)
+    await act(() => result.current.loadOlder())
+    expect(s.entriesOf()[2].search).toBe('?entries=100&before=c51')
+    expect(result.current.items.map(i => i.id)).toEqual(range(1, 250).map(i => i.id))
+    expect(result.current.older).toBe(false)
+    // Nothing older: no request.
+    await act(() => result.current.loadOlder())
+    expect(s.entriesOf()).toHaveLength(3)
+    expect(result.current.loads).toBe(1)
+  })
+
+  it('a failed older page is not asked for again until “Try again”', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = entriesServer(range(1, 250), { fail: { c151: 500 } })
+      const controller = new SessionItemsController(s.client, ID, () => undefined, FAST)
+      controller.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().store.items).toHaveLength(100)
+      await controller.loadOlder()
+      expect(controller.getSnapshot().olderError).toBe(true)
+      expect(controller.getSnapshot().loadingOlder).toBe(false)
+      // The view's page error is not a session error.
+      expect(controller.getSnapshot().error).toBeNull()
+      await vi.advanceTimersByTimeAsync(60_000)
+      expect(s.entriesOf()).toHaveLength(2)
+      // Scrolling asks again? No: `loadOlder` while in error still asks
+      // (the view withholds it); “Try again” clears the error first.
+      delete (s as unknown as { fail?: unknown }).fail
+      const ok = await controller.retryOlder()
+      expect(ok).toBe(false)
+      expect(controller.getSnapshot().olderError).toBe(true)
+      controller.stop()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('“Try again” after a failure loads the page', async () => {
+    let failures = 1
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        if (before === null) return json(entryPage(range(151, 250)))
+        if (failures-- > 0) return json({ code: 'x', message: 'x' }, 500)
+        return json(entryPage(range(51, 150)))
+      },
+    })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    await act(() => result.current.loadOlder())
+    expect(result.current.olderError).toBe(true)
+    await act(() => result.current.retryOlder())
+    expect(result.current.olderError).toBe(false)
+    expect(result.current.items).toHaveLength(200)
+  })
+
+  it('a stale cursor reads the newest page afresh once; a second in a row is a failure, with no loop', async () => {
+    const s = entriesServer(range(1, 250), { fail: { c151: { status: 400, code: 'stale_cursor' } } })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    await act(() => result.current.loadOlder())
+    await waitFor(() => expect(result.current.loads).toBe(2))
+    // The newest page again, nothing older; the stream stayed.
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100'])
+    expect(result.current.olderError).toBe(false)
+    expect(result.current.items).toHaveLength(100)
+    expect(s.of(STREAM_PATH)).toHaveLength(1)
+    await act(() => result.current.loadOlder())
+    expect(result.current.olderError).toBe(true)
+    expect(s.entriesOf()).toHaveLength(4)
+    expect(result.current.loads).toBe(2)
+  })
+
+  it('while the index is built: the page by turns, then the page by entries behind it, switched to when the view says', async () => {
+    vi.useFakeTimers()
+    try {
+      let building = 2
+      const s = server([page([message('a', 't8'), message('b', 't9'), message('c', 't9')], 10, true)], {
+        entries: () => {
+          if (building-- > 0) return new Response(JSON.stringify({ code: 'index_building', message: 'x' }), { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } })
+          return json(entryPage([at('b', 151), at('c', 152)], { older: true, before: 'c151', revision: 11 }))
+        },
+      })
+      const controller = new SessionItemsController(s.client, ID, () => undefined, FAST)
+      controller.start()
+      await vi.advanceTimersByTimeAsync(0)
+      const snap = () => controller.getSnapshot()
+      expect(snap().store.mode).toBe('turns')
+      expect(snap().store.items.map(i => i.id)).toEqual(['a', 'b', 'c'])
+      expect(snap().indexing).toBe(true)
+      expect(snap().loading).toBe(false)
+      expect(s.entriesOf()).toHaveLength(1)
+      // Retry-After: 2 s, then again.
+      await vi.advanceTimersByTimeAsync(1999)
+      expect(s.entriesOf()).toHaveLength(1)
+      await vi.advanceTimersByTimeAsync(1)
+      expect(s.entriesOf()).toHaveLength(2)
+      expect(snap().ready).toBe(false)
+      // Retry-After again, but never sooner than the wait grown (4 s).
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(s.entriesOf()).toHaveLength(2)
+      await vi.advanceTimersByTimeAsync(2000)
+      expect(s.entriesOf()).toHaveLength(3)
+      expect(snap().ready).toBe(true)
+      expect(snap().store.mode).toBe('turns')
+      // The stream brought something meanwhile.
+      s.streams[0].event('item', message('d', 't9', 12), 'e1:12')
+      await vi.advanceTimersByTimeAsync(0)
+      // The view's first shown row is `a`, which the page by entries does
+      // not hold: no switch yet.
+      expect(controller.switchTo('a')).toBe(false)
+      expect(snap().store.mode).toBe('turns')
+      expect(controller.switchTo('b')).toBe(true)
+      expect(snap().store.mode).toBe('entries')
+      expect(snap().store.items.map(i => i.id)).toEqual(['b', 'c', 'd'])
+      expect(snap().indexing).toBe(false)
+      expect(snap().ready).toBe(false)
+      // Not a new first page: the view keeps its window.
+      expect(snap().loads).toBe(1)
+      // Older pages go by cursor from here.
+      s.calls.length = 0
+      void controller.loadOlder()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100&before=c151'])
+      controller.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('an index that is unavailable leaves the session by turns, asking nothing more', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = server([page([message('a', 't8')], 10, true)])
+      const controller = new SessionItemsController(s.client, ID, () => undefined, FAST)
+      controller.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().store.mode).toBe('turns')
+      expect(controller.getSnapshot().indexing).toBe(false)
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(s.entriesOf()).toHaveLength(1)
+      controller.stop()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('gives up probing after the timing’s last wait', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = server([page([message('a', 't8')], 10, true)], { entries: () => json({ code: 'index_building', message: 'x' }, 503) })
+      const controller = new SessionItemsController(s.client, ID, () => undefined, { ...FAST, probeMs: attempt => (attempt < 2 ? 10 : undefined) })
+      controller.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().indexing).toBe(true)
+      await vi.advanceTimersByTimeAsync(100)
+      expect(s.entriesOf()).toHaveLength(3)
+      expect(controller.getSnapshot().indexing).toBe(false)
+      controller.stop()
+    } finally { vi.useRealTimers() }
+  })
+
+  it('gives up probing when the attempts run out, whatever Retry-After the server names', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = server([page([message('a', 't8')], 10, true)], {
+        entries: () => new Response(JSON.stringify({ code: 'index_building', message: 'x' }), { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } }),
+      })
+      const controller = new SessionItemsController(s.client, ID, () => undefined, { ...FAST, probeMs: attempt => (attempt < 2 ? 10 : undefined) })
+      controller.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().indexing).toBe(true)
+      // Two probes, each after the server's two seconds (longer than the
+      // timing's wait), then no more: the attempts are spent.
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(s.entriesOf()).toHaveLength(3)
+      expect(controller.getSnapshot().indexing).toBe(false)
+      controller.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
+  it('loadUntil loads pages of up to 1,000 until the entry is held, with progress, and stops when asked', async () => {
+    const all = range(1, 2500)
+    const held = deferred<Response>()
+    const s = entriesServer(all, { hold: { c1401: held.promise } })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    expect(result.current.items[0].entry).toBe(2401)
+    let reached!: Promise<unknown>
+    act(() => { reached = result.current.loadUntil(1200) })
+    await waitFor(() => expect(result.current.items[0].entry).toBe(1401))
+    // The first page: a thousand; then what is left to the target, at least a hundred.
+    expect(s.entriesOf().slice(1).map(u => u.search)).toEqual(['?entries=1000&before=c2401', '?entries=201&before=c1401'])
+    expect(result.current.jump).toEqual({ target: 1200, loaded: 1000, total: 1201 })
+    act(() => result.current.cancelJump())
+    expect(result.current.jump).toBeNull()
+    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 1401).slice(-201)))); expect(await reached).toBeUndefined() })
+    // The page that was in flight is still taken (nothing is lost), but the jump went no further.
+    await waitFor(() => expect(result.current.items[0].entry).toBe(1200))
+    expect(s.entriesOf()).toHaveLength(3)
+    // Already held: no request.
+    await act(async () => expect((await result.current.loadUntil(1500))?.entry).toBe(1500))
+    expect(s.entriesOf()).toHaveLength(3)
+  })
+
+  it('stream events during an older page’s load: no duplicates, no gaps', async () => {
+    const all = range(1, 250)
+    const held = deferred<Response>()
+    const s = entriesServer(all, { hold: { c151: held.promise } })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    act(() => { void result.current.loadOlder() })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(true))
+    act(() => {
+      s.streams[0].event('item', { ...message('e250', 't9', 11), text: 'changed' }, 'e1:11')
+      s.streams[0].event('item', { ...at('e251', 251), version: 12 }, 'e1:12')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e251'))
+    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false))
+    const ids = result.current.items.map(i => i.id)
+    expect(ids).toEqual([...range(51, 250).map(i => i.id), 'e251'])
+    expect(new Set(ids).size).toBe(ids.length)
+    expect((result.current.items.find(i => i.id === 'e250') as Item & { text: string }).text).toBe('changed')
+  })
+
+  it('a page whose read again fails is not applied, and “Try again” asks for the same page', async () => {
+    const all = range(1, 250)
+    const held = deferred<Response>()
+    let reads = 0
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        if (before === null) return json(entryPage(all.slice(-100)))
+        reads++
+        if (reads === 1) return held.promise
+        if (reads === 2) return json({ code: 'x', message: 'x' }, 500)
+        return json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))
+      },
+    })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    act(() => { void result.current.loadOlder() })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(true))
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`x${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${10 + i}`)
+      s.streams[0].event('item', at('e251', 251), 'e1:300')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e251'))
+    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false))
+    // The first read came back, the second failed: nothing of either is
+    // applied, the cursor stands where it was.
+    expect(result.current.olderError).toBe(true)
+    expect(result.current.items[0].id).toBe('e151')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100&before=c151'])
+    await act(() => result.current.retryOlder())
+    expect(s.entriesOf().map(u => u.search).at(-1)).toBe('?entries=100&before=c151')
+    expect(result.current.olderError).toBe(false)
+    expect(result.current.items.map(i => i.id)).toEqual([...range(51, 250).map(i => i.id), 'e251'])
+  })
+
+  it('a page read again while items kept aside were let go once more is not applied either, and “Try again” asks for it', async () => {
+    const all = range(1, 250)
+    const first = deferred<Response>(), second = deferred<Response>()
+    let reads = 0
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        if (before === null) return json(entryPage(all.slice(-100)))
+        reads++
+        if (reads === 1) return first.promise
+        if (reads === 2) return second.promise
+        return json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))
+      },
+    })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    act(() => { void result.current.loadOlder() })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(true))
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`x${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${10 + i}`)
+      s.streams[0].event('item', at('e251', 251), 'e1:300')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e251'))
+    await act(async () => { first.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(reads).toBe(2))
+    // Items aside go once more while the page is read again.
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`y${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${400 + i}`)
+      s.streams[0].event('item', at('e252', 252), 'e1:700')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e252'))
+    await act(async () => { second.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false))
+    // Neither read is applied: the page may lack a change of the items let go.
+    expect(result.current.olderError).toBe(true)
+    expect(result.current.items[0].id).toBe('e151')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100&before=c151'])
+    await act(() => result.current.retryOlder())
+    expect(s.entriesOf().map(u => u.search).at(-1)).toBe('?entries=100&before=c151')
+    expect(result.current.olderError).toBe(false)
+    expect(result.current.items[0].id).toBe('e51')
+  })
+
+  it('a page read while items kept aside were let go is read again, once', async () => {
+    const all = range(1, 250)
+    const held = deferred<Response>()
+    let reads = 0
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        if (before === null) return json(entryPage(all.slice(-100)))
+        reads++
+        if (reads === 1) return held.promise
+        return json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))
+      },
+    })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    act(() => { void result.current.loadOlder() })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(true))
+    // The stream: more items from above the loaded range than are kept.
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`x${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${10 + i}`)
+      s.streams[0].event('item', at('e251', 251), 'e1:300')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e251'))
+    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false))
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100&before=c151'])
+    expect(result.current.items.map(i => i.id)).toEqual([...range(51, 250).map(i => i.id), 'e251'])
+    // The next page is read once: nothing was let go meanwhile.
+    await act(() => result.current.loadOlder())
+    expect(s.entriesOf()).toHaveLength(4)
+  })
 })

@@ -9,7 +9,7 @@ import type { Item, ReviewResult } from '../generated/view'
 import { needsOperator, statusOf } from '../lib/status'
 
 const review: ReviewResult = { event_id: 10, turn_id: 'turn', outcome: 'completed' }
-const message: Item = { id: 'result', version: 9, ts: '', turn_id: 'turn', kind: 'message', text: 'Continue?' }
+const message: Item = { id: 'result', version: 9, first_event_id: 9, ts: '', turn_id: 'turn', kind: 'message', text: 'Continue?' }
 const rect = (top: number, bottom: number) => ({ x: 0, y: top, top, bottom, left: 0, right: 300, width: 300, height: bottom - top, toJSON: () => ({}) })
 
 it('places the manual action after its result and before the next turn', async () => {
@@ -127,7 +127,7 @@ it('reads a result whose next turn already started, as a queued prompt does', as
   vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
     return this.classList.contains('transcript') ? rect(0, 300) : rect(199, 200)
   })
-  const next: Item = { id: 'next', version: 1, ts: '', turn_id: 'later', kind: 'message', text: 'Queued follow-up' }
+  const next: Item = { id: 'next', version: 1, first_event_id: 1, ts: '', turn_id: 'later', kind: 'message', text: 'Queued follow-up' }
   const server = routed(call => call.method === 'POST' ? new Response(null, { status: 204 })
     : call.path.includes('before_turn=later') ? json({ items: [message], revision: 12, epoch: 'e', older: false })
       : json({ items: [next], revision: 12, epoch: 'e', older: true }))

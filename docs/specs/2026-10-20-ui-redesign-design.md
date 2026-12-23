@@ -837,6 +837,26 @@ No kernel import of sessions/gateway is introduced.
 |---|---|
 | `GET /api/hats/{id}/session-defaults?agent=<id>` | 200 typed owned record, sparse empty/revision 0 when unset; cookie/operator-only, no step-up |
 | `PUT /api/hats/{id}/session-defaults?agent=<id>` | Replace this agent's sparse config atomically using supplied revision; 200 stored record; cookie, Origin and fresh step-up on **every** write |
+| `GET /api/session-defaults?agent=<id>` | 200 `OwnerSessionDefaults {agent, revision, config}`, the owner's values for all hats; sparse empty/revision 0 when unset; cookie/operator-only, no step-up |
+| `PUT /api/session-defaults?agent=<id>` | Replace the all-hats sparse config using the supplied revision; 409 `defaults_changed` when it moved; same guards as the hat write |
+
+What a new session gets is Host > All hats > hat > session (redesign
+2026-12 §9). The launcher composes it (`resolveDefaults`: the catalogue's
+values, the all-hats values, the hat's, the picks) and sends it whole; it
+says "agent default" by leaving a field out, so the collector sends a web
+start on as it came, as in 0.18.0. An external `session_create` names only
+what it chose: the collector fills in the hat's saved value over the
+all-hats value underneath, less a saved model or axis the host's saved
+catalogue for the folder does not offer (a saved mode or security axis is
+still requested). An agent's own create and Work compose theirs the same
+way before the start; clones ("new like this", `session_clone`), existing
+sessions and resumes are left alone. A record that names its protocol
+carries it even as `v1` (`config_value`), so a hat's explicit `v1` is its
+own value, shown as "Set here", and beats the all-hats protocol. The
+all-hats values live in schema component `launcher`
+(`owner_session_defaults`), which a binary without it ignores, so a release
+before this one still opens the database and starts sessions from the hat
+records alone.
 
 No collection-wide PUT or new DELETE endpoint. UI saves a deliberately
 edited hat/agent record; unrelated agent/hat defaults cannot be overwritten.

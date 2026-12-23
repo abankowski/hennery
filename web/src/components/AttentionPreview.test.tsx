@@ -6,7 +6,7 @@ import { routed, json } from '../test-stream'
 import AttentionPreview, { AttentionPreviews, PreviewReader } from './AttentionPreview'
 import { clearDismissedAttention } from '../lib/dismissedAttention'
 const session = (id: string): SessionSummary => ({ session_id: id, host_id: 'h', hat_id: 'hat', agent: 'claude', cwd: '/project', lifecycle: 'active', activity: 'blocked', presumed_parked: false, question_waits: true, operator_attention: 1, parent_handled_questions: 0, created_at: '2026-10-20T10:00:00Z', last_event_at: '2026-10-20T10:00:00Z' })
-const question = (pending: string): Item => ({ id: 'question:' + pending, version: 2, ts: '', kind: 'question', pending_id: pending, question_kind: 'permission', request: { type: 'permission', title: 'Typed read-only request', options: [{ option_id: 'allow', name: 'Allow', option_kind: 'allow_once' }] }, answerable: true, answered: false, state: 'open' })
+const question = (pending: string): Item => ({ id: 'question:' + pending, version: 2, first_event_id: 2, ts: '', kind: 'question', pending_id: pending, question_kind: 'permission', request: { type: 'permission', title: 'Typed read-only request', options: [{ option_id: 'allow', name: 'Allow', option_kind: 'allow_once' }] }, answerable: true, answered: false, state: 'open' })
 
 it('keeps completed-result controls out of a card with a new pending request', async () => {
   const server = routed(call => call.path.includes('/questions/') ? json(question('p')) : json({ pending: [{ pending_id: 'p', state: 'open', answered: false }] }))
@@ -68,7 +68,7 @@ it('uses the bounded typed question route, answers with the real option id, and 
   await waitFor(() => expect(t.calls.length).toBe(count + 2))
 })
 it('opens a question without any inline choices, Other field or decline control', async () => {
-  const elicitation: Item = { id: 'question:q', kind: 'question', version: 1, ts: '', pending_id: 'q', question_kind: 'elicitation', request: { type: 'elicitation', message: 'Which parser should handle this input?', form_supported: true, fields: [{ key: 'parser', label: 'Parser', field_kind: 'single', options: [{ value: 'strict', label: 'Strict' }] }] }, state: 'open', answered: false, answerable: true }
+  const elicitation: Item = { id: 'question:q', kind: 'question', version: 1, first_event_id: 1, ts: '', pending_id: 'q', question_kind: 'elicitation', request: { type: 'elicitation', message: 'Which parser should handle this input?', form_supported: true, fields: [{ key: 'parser', label: 'Parser', field_kind: 'single', options: [{ value: 'strict', label: 'Strict' }] }] }, state: 'open', answered: false, answerable: true }
   const t = routed(call => call.path.includes('/questions/') ? json(elicitation) : json({ pending: [{ pending_id: 'q', state: 'open', answered: false }] }))
   render(<AttentionPreviews><AttentionPreview session={session('s')} /></AttentionPreviews>, { wrapper: t.wrapper })
   expect((await screen.findByText('Which parser should handle this input?')).closest('p')).toHaveClass('preview-elicitation')
@@ -97,7 +97,7 @@ it('does not replace a cached typed question with an older item version', async 
   reader.stop()
 })
 
-it.each([question('wrong-pending'), { id: 'message', version: 1, ts: '', kind: 'message', text: 'Unrelated content' }])('refuses a mismatched typed question while retaining the session link', async item => {
+it.each([question('wrong-pending'), { id: 'message', version: 1, first_event_id: 1, ts: '', kind: 'message', text: 'Unrelated content' }])('refuses a mismatched typed question while retaining the session link', async item => {
   const t = routed(call => call.path.includes('/questions/') ? json(item) : json({ pending: [{ pending_id: 'expected', state: 'open', answered: false }] }))
   render(<AttentionPreviews><AttentionPreview session={session('s')} /></AttentionPreviews>, { wrapper: t.wrapper })
   await screen.findByText('Question preview unavailable.', { exact: true })

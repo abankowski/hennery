@@ -1,7 +1,8 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { McpSourceSnapshot, SessionDetail } from '../generated/protocol'
-import type { Item, ItemPage, SessionSummary } from '../generated/view'
+import type { EntryPage, Item, ItemPage, SessionSummary } from '../generated/view'
+import { hat } from '../test-fixtures'
 import { json, liveStream, routed, type Call, type LiveStream } from '../test-stream'
 import SessionView, { TAIL } from './Session'
 
@@ -12,7 +13,7 @@ const DETAIL = '/api/sessions/s1'
 const FAST = { retryMs: () => 5, resyncedMs: 300 }
 
 function message(id: string, turn: string, text = id): Item {
-  return { id, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: turn, kind: 'message', text } as Item
+  return { id, version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: turn, kind: 'message', text } as Item
 }
 
 function page(items: Item[], older = false, revision = 10): ItemPage {
@@ -43,6 +44,9 @@ type Answer = Response | Promise<Response>
 function server(opts: {
   pages: (() => Answer)[]
   older?: Record<string, () => Answer>
+  /** Pages by entries (`?entries=`); none: the index is unavailable, and
+   *  the session is read by turns. */
+  entries?: (url: URL) => Answer
   detail?: () => Answer
   leftovers?: () => Answer
   resume?: () => Answer
@@ -53,6 +57,7 @@ function server(opts: {
   const t = routed((call: Call) => {
     const url = new URL(call.path, 'http://h')
     if (url.pathname === PAGE) {
+      if (url.searchParams.has('entries')) return opts.entries?.(url) ?? json({ code: 'index_unavailable', message: 'no index' }, 503)
       const before = url.searchParams.get('before_turn')
       if (before !== null) return opts.older?.[before]?.() ?? json({ code: 'x', message: 'x' }, 500)
       return (pages.length > 1 ? pages.shift()! : pages[0])()
@@ -71,8 +76,10 @@ function server(opts: {
     if (url.pathname === '/api/hats') return opts.hats?.() ?? json({ code: 'not_found', message: 'no' }, 404)
     return json({ code: 'not_found', message: 'no' }, 404)
   })
-  const of = (path: string) => t.calls.filter((c) => new URL(c.path, 'http://h').pathname === path)
-  return { ...t, streams, of }
+  /** The calls to `path`, the pages by entries left out (`entriesOf`). */
+  const of = (path: string) => t.calls.filter((c) => { const u = new URL(c.path, 'http://h'); return u.pathname === path && !u.searchParams.has('entries') })
+  const entriesOf = () => t.calls.filter((c) => { const u = new URL(c.path, 'http://h'); return u.pathname === PAGE && u.searchParams.has('entries') }).map(c => new URL(c.path, 'http://h'))
+  return { ...t, streams, of, entriesOf }
 }
 
 // jsdom lays nothing out: the transcript's height is 100 px per row, its
@@ -243,13 +250,13 @@ describe('SessionView', () => {
     render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findByText('t5-9')
     scrollTo(300)
-    fireEvent.click(screen.getByRole('button', { name: /Load earlier/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
     await screen.findByText('t4-0')
     expect(s.of(PAGE).map((c) => new URL(c.path, 'http://h').searchParams.get('before_turn'))).toEqual([null, 't5'])
     // The rows on screen stay where they were: four rows went in above them.
     expect(scroller().scrollTop).toBe(300 + 4 * ROW)
     // Nothing older is left: no button.
-    expect(screen.queryByRole('button', { name: /Load earlier/ })).toBeNull()
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
   })
 
   it('loads earlier turns on scrolling to the top', async () => {
@@ -362,7 +369,7 @@ describe('SessionView', () => {
     ['codex', 'Codex'],
     ['my-agent', 'my-agent'],
   ])('labels the %s agent “%s”, and the user “You”', async (agent, label) => {
-    const user = { id: 'u', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'user_turn', content: [{ type: 'text', text: 'hello' }] } as Item
+    const user = { id: 'u', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'user_turn', content: [{ type: 'text', text: 'hello' }] } as Item
     const s = server({ pages: [() => json(page([user, message('m', 't5')]))], detail: () => json(detail(agent)) })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await waitFor(() => expect(Array.from(container.querySelectorAll('.msg-who')).map((e) => e.textContent)).toEqual(['You', label]))
@@ -554,7 +561,7 @@ describe('SessionView', () => {
   })
 
   it('names the hats of a reassignment from the hat list', async () => {
-    const moved = { id: 'mv', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
+    const moved = { id: 'mv', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
     const s = server({
       pages: [() => json(page([moved]))],
       hats: () => json([{ id: 'h-a', name: 'Work' }, { id: 'h-b', name: 'Home' }]),
@@ -582,7 +589,7 @@ describe('SessionView', () => {
       addEventListener: () => {},
       removeEventListener: () => {},
     })) as unknown as typeof window.matchMedia
-    const plan = { id: 'p', version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries: [{ content: 'a', status: 'in_progress' }] } as Item
+    const plan = { id: 'p', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries: [{ content: 'a', status: 'in_progress' }] } as Item
     const s = server({ pages: [() => json(page([plan]))] })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findAllByText('a')
@@ -602,13 +609,13 @@ describe('the tail window', () => {
     // Markers: a cheap row, so the real window size stays quick under load.
     const markers = Array.from(
       { length: TAIL + 30 },
-      (_, i) => ({ id: `m${i}`, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'host_back' }) as Item,
+      (_, i) => ({ id: `m${i}`, version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'host_back' }) as Item,
     )
     const s = server({ pages: [() => json(page(markers))] })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
     await waitFor(() => expect(container.querySelectorAll('.marker')).toHaveLength(TAIL))
     // Nothing older on the server, but rows are held: the way up stays.
-    expect(screen.getByRole('button', { name: /Load earlier/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Load older entries/ })).toBeInTheDocument()
     expect(scroller().scrollTop).toBe(TAIL * ROW - VIEW)
   })
 
@@ -620,7 +627,7 @@ describe('the tail window', () => {
     render(<SessionView id={ID} tail={4} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findByText('t5-10')
     expect(shown()).toEqual(['t5-7', 't5-8', 't5-9', 't5-10'])
-    const earlier = () => fireEvent.click(screen.getByRole('button', { name: /Load earlier/ }))
+    const earlier = () => fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
     earlier()
     await screen.findByText('t5-3')
     expect(shown()).toHaveLength(8)
@@ -641,15 +648,42 @@ describe('the tail window', () => {
     const s = server({ pages: [() => json(page(rows(15, 't5')))] })
     render(<SessionView id={ID} tail={6} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findByText('t5-14')
-    // Below the top: scrolling there reveals nothing by itself.
-    scrollTo(200)
+    // Below the top (a view's height from it): scrolling there reveals
+    // nothing by itself.
+    scrollTo(300)
     expect(shown()).toHaveLength(6)
-    fireEvent.click(screen.getByRole('button', { name: /Load earlier/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
     await screen.findByText('t5-3')
-    expect(scroller().scrollTop).toBe(200 + 6 * ROW)
+    expect(scroller().scrollTop).toBe(300 + 6 * ROW)
     scrollTo(0)
     await screen.findByText('t5-0')
     expect(scroller().scrollTop).toBe(3 * ROW)
+    expect(s.of(PAGE)).toHaveLength(1)
+  })
+
+  it('goes back to the tail when the reader comes back to the end with more than twice the window shown', async () => {
+    const s = server({ pages: [() => json(page(rows(15, 't5')))] })
+    render(<SessionView id={ID} tail={4} timing={FAST} />, { wrapper: s.wrapper })
+    await screen.findByText('t5-14')
+    const earlier = () => fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
+    earlier()
+    await screen.findByText('t5-7')
+    expect(shown()).toHaveLength(8)
+    // Away from the end and back: twice the window is not too much.
+    scrollTo(300)
+    scrollTo(8 * ROW - VIEW)
+    expect(shown()).toHaveLength(8)
+    earlier()
+    await screen.findByText('t5-3')
+    expect(shown()).toHaveLength(12)
+    // Back at the end with three windows shown: the tail again, at the end.
+    scrollTo(300)
+    scrollTo(12 * ROW - VIEW)
+    await waitFor(() => expect(shown()).toEqual(['t5-11', 't5-12', 't5-13', 't5-14']))
+    expect(scroller().scrollTop).toBe(4 * ROW - VIEW)
+    // The rows are still held: the way up is a reveal, not a fetch.
+    earlier()
+    await screen.findByText('t5-7')
     expect(s.of(PAGE)).toHaveLength(1)
   })
 
@@ -685,7 +719,7 @@ describe('the tail window', () => {
     render(<SessionView id={ID} tail={5} timing={FAST} />, { wrapper: s.wrapper })
     await screen.findByText('t5-9')
     await waitFor(() => expect(s.streams).toHaveLength(1))
-    fireEvent.click(screen.getByRole('button', { name: /Load earlier/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
     await screen.findByText('t5-0')
     scrollTo(150)
     act(() => s.streams[0].event('resync_required', {}))
@@ -714,3 +748,328 @@ async function showDetailsTab(name: 'Family' | 'Plan' | 'Details') {
   if (tab) fireEvent.click(tab)
   else await screen.findByRole('region', { name })
 }
+
+// Pages by entries (redesign 2026-12 §5.1): the view over them.
+describe('conversation history by entries', () => {
+  const at = (id: string, entry: number, turn = 't9'): Item => ({ ...message(id, turn, id), ts: `2026-10-02T10:${String(Math.floor(entry / 60)).padStart(2, '0')}:${String(entry % 60).padStart(2, '0')}.000Z`, entry })
+  const range = (from: number, to: number, turn = 't9') => Array.from({ length: to - from + 1 }, (_, i) => at(`e${from + i}`, from + i, turn))
+  function entryPage(items: Item[], over: Partial<EntryPage> = {}): EntryPage {
+    const older = over.older ?? items[0]?.entry !== 1
+    const first = items[0]?.entry ?? 1
+    return { items, pinned: [], revision: 10, epoch: 'e1', older, before: older ? `c${first}` : undefined, entries: 300, generation: 1, turn: { group_id: 't9', entry: 1, text: 'Address the review comments', started_at: '2026-10-02T10:00:00.000Z', entries_before: first - 1, entries: 300 }, ...over }
+  }
+  /** A server by entries over `all`: the newest `entries` first, older by
+   *  the cursor `c<entry>`; `fail` answers a cursor with a status; `page`
+   *  dresses each page (a limit, pinned questions). */
+  function entriesServer(all: Item[], options: { fail?: Record<string, number>; page?: (page: EntryPage) => EntryPage; hats?: () => Answer; detail?: () => Answer } = {}) {
+    const dress = options.page ?? (page => page)
+    return server({
+      pages: [() => json(page([message('legacy', 't9')], true))],
+      hats: options.hats,
+      detail: options.detail,
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        const n = Number(url.searchParams.get('entries'))
+        if (before === null) return json(dress(entryPage(all.slice(-n))))
+        const fail = options.fail?.[before]
+        if (fail !== undefined) return json({ code: 'x', message: 'x' }, fail)
+        const to = Number(before.slice(1))
+        return json(dress(entryPage(all.filter(item => item.entry! < to).slice(-n))))
+      },
+    })
+  }
+  const older = () => screen.getByRole('button', { name: /Load older entries|Loading…/ })
+
+  it('opens at the end of the newest 100 entries, and loads the 100 before on scrolling up, keeping the reader’s place', async () => {
+    const s = entriesServer(range(1, 250))
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    expect(shown()).toHaveLength(100)
+    expect(scroller().scrollTop).toBe(100 * ROW - VIEW)
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100'])
+    // Within a view's height of the top: the page before, by cursor.
+    scrollTo(250)
+    await screen.findByText('e51')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151'])
+    // A hundred rows went in above: the rows on screen stay where they were.
+    expect(scroller().scrollTop).toBe(250 + 100 * ROW)
+    expect(shown()).toHaveLength(200)
+    // Still a way up: the button, a real one.
+    expect(older()).toHaveTextContent('Load older entries')
+    fireEvent.click(older())
+    await screen.findByText('e1')
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
+    expect(screen.getByText(/^Session started, /)).toBeInTheDocument()
+  })
+
+  it('a page that fails says so, with “Try again”, and scrolling up asks nothing more', async () => {
+    const s = entriesServer(range(1, 250), { fail: { c151: 500 } })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    scrollTo(0)
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('Could not load older entries.')
+    scrollTo(10); scrollTo(0)
+    expect(s.entriesOf()).toHaveLength(2)
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
+    // The rows on screen are untouched.
+    expect(shown()).toHaveLength(100)
+    fireEvent.click(within(alert).getByRole('button', { name: 'Try again' }))
+    expect(s.entriesOf()).toHaveLength(3)
+  })
+
+  it('new entries while the reader is scrolled up leave the view and show “Latest”, which goes to the end', async () => {
+    const s = entriesServer(range(1, 250))
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    scrollTo(5000)
+    expect(screen.queryByRole('button', { name: /Latest/ })).toBeNull()
+    act(() => { s.streams[0].event('item', { ...at('e251', 251), version: 11 }); s.streams[0].event('item', { ...at('e252', 252), version: 12 }) })
+    await screen.findByText('e252')
+    expect(scroller().scrollTop).toBe(5000)
+    const pill = screen.getByRole('button', { name: 'Latest 2 new entries' })
+    fireEvent.click(pill)
+    expect(scroller().scrollTop).toBe(102 * ROW - VIEW)
+    expect(screen.queryByRole('button', { name: /Latest/ })).toBeNull()
+    // At the end, new entries follow with no pill.
+    act(() => s.streams[0].event('item', { ...at('e253', 253), version: 13 }))
+    await screen.findByText('e253')
+    expect(screen.queryByRole('button', { name: /Latest/ })).toBeNull()
+  })
+
+  it('the hat’s limit: the card in place of the button, “Load them anyway” for this turn, “Change the limit” to the hat', async () => {
+    // Four entries of a running turn loaded, 246 more above, limit 4.
+    const s = entriesServer(range(1, 250), { page: page => ({ ...page, limit: 4 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]), detail: () => json(detail('claude', { activity: 'running' })) })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    // Opened with the newest 100 (the page's size), over the limit already.
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('Limit reached: 4 entries per turn in Work')
+    expect(card).toHaveTextContent('150 older entries of this turn are saved but not loaded. The agent keeps working, and new entries still appear below.')
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
+    // Scrolling up loads nothing.
+    scrollTo(0)
+    expect(s.entriesOf()).toHaveLength(1)
+    expect(within(card).getByRole('link', { name: 'Change the limit' })).toHaveAttribute('href', '/settings/hats/hat1')
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    // Lifted for this turn, and the first page of them loads at once.
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    await screen.findByText('e51')
+    expect(s.entriesOf()).toHaveLength(2)
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    // Then the button, and more on asking.
+    fireEvent.click(older())
+    await screen.findByText('e1')
+    expect(s.entriesOf()).toHaveLength(3)
+  })
+
+  it('a page loaded by itself asks for no more than what is left to the limit, so the card comes at the limit', async () => {
+    // The newest 100 of a turn of 250 loaded, limit 150: the next page is
+    // the 50 left to the limit, not 100, and the card stands at 150.
+    const s = entriesServer(range(1, 250), { page: page => ({ ...page, limit: 150 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]) })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    scrollTo(0)
+    await screen.findByText('e101')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=50&before=c151'])
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('Limit reached: 150 entries per turn in Work')
+    expect(card).toHaveTextContent('100 older entries of this turn are saved but not loaded.')
+    expect(screen.queryByText('e100')).toBeNull()
+    // Scrolling up loads nothing more.
+    scrollTo(0)
+    expect(s.entriesOf()).toHaveLength(2)
+    // Lifted: whole pages again.
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    await screen.findByText('e1')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=50&before=c151', '?entries=100&before=c101'])
+  })
+
+  it('a finished turn’s card does not say the agent keeps working, and new entries of a running one push the oldest behind it', async () => {
+    const finished = entriesServer(range(1, 250), { page: page => ({ ...page, limit: 4, turn: { ...page.turn!, ended_at: '2026-10-02T11:00:00.000Z' } }) })
+    const { unmount } = render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: finished.wrapper })
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('150 older entries of this turn are saved but not loaded.')
+    expect(card).not.toHaveTextContent('keeps working')
+    unmount()
+    // A window of 3 rows over 100 held: one new entry pushes one row
+    // behind the card (never a row on screen: the window's start stays).
+    const s = entriesServer(range(1, 250), { page: page => ({ ...page, limit: 100 }), detail: () => json(detail('claude', { activity: 'running' })) })
+    render(<SessionView id={ID} timing={FAST} tail={3} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    expect(shown()).toEqual(['e248', 'e249', 'e250'])
+    // Rows held above the window: the way up is the button first.
+    expect(older()).toBeInTheDocument()
+    act(() => s.streams[0].event('item', { ...at('e251', 251), version: 11 }))
+    await screen.findByText('e251')
+    expect(shown()).toEqual(['e248', 'e249', 'e250', 'e251'])
+    // Reveal everything held down to the card: 97 rows, then the card.
+    for (let i = 0; i < 40 && screen.queryByRole('button', { name: /Load older entries/ }); i++) fireEvent.click(older())
+    const card2 = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card2).toHaveTextContent('151 older entries of this turn are saved but not loaded.')
+    expect(screen.queryByText('e151')).toBeNull()
+    expect(screen.getByText('e152')).toBeInTheDocument()
+  })
+
+  it('a turn loaded whole that grows past the limit reaches it: rows above the window go behind the card, none on screen', async () => {
+    // Ten entries of a running turn, whole, limit 20: thirty more come.
+    const s = entriesServer(range(1, 10), { page: page => ({ ...page, limit: 20 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]), detail: () => json(detail('claude', { activity: 'running' })) })
+    render(<SessionView id={ID} timing={FAST} tail={3} />, { wrapper: s.wrapper })
+    await screen.findByText('e10')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    expect(shown()).toEqual(['e8', 'e9', 'e10'])
+    expect(older()).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    act(() => { for (let n = 11; n <= 40; n++) s.streams[0].event('item', { ...at(`e${n}`, n), version: n }, `e1:${n}`) })
+    await screen.findByText('e40')
+    // Nothing on screen went: the rows shown stay, the new ones below them.
+    expect(shown().slice(0, 3)).toEqual(['e8', 'e9', 'e10'])
+    expect(shown()).toHaveLength(33)
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('Limit reached: 20 entries per turn in Work')
+    expect(card).toHaveTextContent('7 older entries of this turn')
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
+    expect(screen.queryByText('e7')).toBeNull()
+    // Lifted: the rows behind the card are the way up again, three at a
+    // time here; nothing is loaded, the turn is whole.
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    for (let i = 0; i < 10 && !screen.queryByText('e1'); i++) fireEvent.click(older())
+    expect(screen.getByText('e1')).toBeInTheDocument()
+    expect(s.entriesOf()).toHaveLength(1)
+  })
+
+  it('a turn that began in the open view reaches the limit too: the rows above the window go behind the card, none on screen', async () => {
+    // A whole turn of ten, limit 20: a new turn begins and grows to thirty.
+    const s = entriesServer(range(1, 10), { page: page => ({ ...page, limit: 20 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]), detail: () => json(detail('claude', { activity: 'running' })) })
+    render(<SessionView id={ID} timing={FAST} tail={3} />, { wrapper: s.wrapper })
+    await screen.findByText('e10')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    act(() => { for (let n = 11; n <= 40; n++) s.streams[0].event('item', { ...at(`f${n}`, n, 't2'), version: n }, `e1:${n}`) })
+    await screen.findByText('f40')
+    // Nothing on screen went: the rows shown stay, the new turn below them.
+    expect(shown().slice(0, 3)).toEqual(['e8', 'e9', 'e10'])
+    expect(shown()).toHaveLength(33)
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('Limit reached: 20 entries per turn in Work')
+    // The rows above the window are behind the card: those of the turn before.
+    expect(card).toHaveTextContent('7 older entries are saved but not loaded')
+    expect(card).not.toHaveTextContent('of this turn')
+    expect(card).toHaveTextContent('The agent keeps working')
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
+    expect(screen.queryByText('e7')).toBeNull()
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    for (let i = 0; i < 20 && !screen.queryByText('e1'); i++) fireEvent.click(older())
+    expect(screen.getByText('e1')).toBeInTheDocument()
+    expect(s.entriesOf()).toHaveLength(1)
+  })
+
+  it('with two turns over the limit, the card is the newer one’s: the older turn is behind it too', async () => {
+    // A whole turn of 25 (limit 20), then a new turn of 30.
+    const s = entriesServer(range(1, 25), { page: page => ({ ...page, limit: 20 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]) })
+    render(<SessionView id={ID} timing={FAST} tail={3} />, { wrapper: s.wrapper })
+    await screen.findByText('e25')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    expect(shown()).toEqual(['e23', 'e24', 'e25'])
+    act(() => { for (let n = 26; n <= 55; n++) s.streams[0].event('item', { ...at(`f${n}`, n, 't2'), version: n }, `e1:${n}`) })
+    await screen.findByText('f55')
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    // All 22 rows above the window are behind the card: 10 of the new turn's excess would be, were it alone, and the 25 before it.
+    expect(card).toHaveTextContent('22 older entries are saved but not loaded')
+    expect(shown().slice(0, 3)).toEqual(['e23', 'e24', 'e25'])
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    // Lifted for the new turn, the held rows are the way up again, down to
+    // the older turn's own card: it is over the limit too.
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    for (let i = 0; i < 10 && !screen.queryByRole('region', { name: 'History limit reached' }); i++) fireEvent.click(older())
+    const next = screen.getByRole('region', { name: 'History limit reached' })
+    expect(next).toHaveTextContent('5 older entries of this turn are saved but not loaded')
+    expect(screen.queryByText('e5')).toBeNull()
+    expect(s.entriesOf()).toHaveLength(1)
+  })
+
+  it('a page loaded by itself is at most a page, under a limit far off too, and so is its retry', async () => {
+    const s = entriesServer(range(1, 2500), { page: page => ({ ...page, limit: 1000 }), fail: { c2401: 500 } })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e2500')
+    scrollTo(0)
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c2401'])
+    fireEvent.click(retry)
+    await waitFor(() => expect(s.entriesOf()).toHaveLength(3))
+    expect(s.entriesOf()[2].search).toBe('?entries=100&before=c2401')
+  })
+
+  it('the newest entries and a waiting question are never hidden by the limit', async () => {
+    const question = { ...at('question:p', 240), kind: 'question', pending_id: 'p', question_kind: 'permission', request: { type: 'permission', title: 'Write notes', options: [{ option_id: 'yes', name: 'Allow', option_kind: 'allow_once' }] }, answerable: true, state: 'open', answered: false } as Item
+    const all = [...range(1, 239), question, ...range(241, 250)]
+    const s = entriesServer(all, { page: page => ({ ...page, limit: 4 }), detail: () => json(detail('claude', { activity: 'running' })) })
+    render(<SessionView id={ID} timing={FAST} tail={4} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    // The window starts at the question that can be answered, above the tail.
+    expect(screen.getByText('Write notes')).toBeInTheDocument()
+    expect(shown()).toHaveLength(10)
+  })
+
+  it('the button is for the keyboard: it stays while the page loads and keeps the focus', async () => {
+    const s = entriesServer(range(1, 250))
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    const button = older()
+    button.focus()
+    fireEvent.click(button)
+    expect(button).toHaveAttribute('aria-busy', 'true')
+    expect(screen.getByRole('status', { name: 'Loading older entries' })).toBeInTheDocument()
+    await screen.findByText('e51')
+    expect(document.activeElement).toBe(button)
+    expect(button).not.toHaveAttribute('aria-busy')
+    expect(screen.queryByRole('status', { name: 'Loading older entries' })).toBeNull()
+  })
+
+  it('a pinned question has a way to where it was asked, loading what lies between', async () => {
+    const question = { ...at('question:p', 20, 't2'), kind: 'question', pending_id: 'p', question_kind: 'permission', request: { type: 'permission', title: 'Write notes', options: [{ option_id: 'yes', name: 'Allow', option_kind: 'allow_once' }] }, answerable: false, state: 'open', answered: false } as Item
+    const all = [...range(1, 19, 't2'), question, ...range(21, 250)]
+    const s = entriesServer(all, { page: page => (page.items.some(i => i.id === question.id) ? page : { ...page, pinned: [question] }) })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    const pinned = screen.getByLabelText('Earlier questions')
+    expect(within(pinned).getByText('Write notes')).toBeInTheDocument()
+    fireEvent.click(within(pinned).getByRole('button', { name: 'Show in the transcript' }))
+    await screen.findByText('e21')
+    await waitFor(() => expect(screen.queryByLabelText('Earlier questions')).toBeNull())
+    // A thousand at a time, then what is left: here one page covers it.
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=131&before=c151'])
+    await waitFor(() => expect(document.activeElement?.getAttribute('data-item-id')).toBe('question:p'))
+  })
+
+  it('while the index is built the session opens by turns, and switches to entries with its rows in place', async () => {
+    let building = 1
+    const s = server({
+      pages: [() => json(page(rows(10, 't5'), true))],
+      entries: () => {
+        if (building-- > 0) return json({ code: 'index_building', message: 'x' }, 503)
+        return json(entryPage([...rows(10, 't5').slice(6).map((item, i) => ({ ...item, entry: 151 + i }))], { older: true, before: 'c151', turn: { group_id: 't5', entry: 1, text: 'x', started_at: '2026-10-02T10:00:00.000Z', entries_before: 150, entries: 160 } }))
+      },
+    })
+    render(<SessionView id={ID} timing={{ ...FAST, probeMs: () => 5 }} tail={4} />, { wrapper: s.wrapper })
+    await screen.findByText('t5-9')
+    expect(shown()).toEqual(['t5-6', 't5-7', 't5-8', 't5-9'])
+    expect(scroller().scrollTop).toBe(4 * ROW - VIEW)
+    // The probe came: the first shown row (t5-6) is in the page by
+    // entries, so the view switched, its rows where they were; the six
+    // rows held above, never shown, are the cursor's to bring back.
+    await waitFor(() => expect(s.entriesOf()).toHaveLength(2))
+    await waitFor(() => expect(screen.queryByText('t5-5')).toBeNull())
+    expect(shown()).toEqual(['t5-6', 't5-7', 't5-8', 't5-9'])
+    expect(scroller().scrollTop).toBe(4 * ROW - VIEW)
+    // Older pages go by cursor now, not by turn.
+    fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
+    await waitFor(() => expect(s.entriesOf()).toHaveLength(3))
+    expect(s.entriesOf()[2].search).toBe('?entries=100&before=c151')
+    expect(s.of(PAGE)).toHaveLength(1)
+  })
+})

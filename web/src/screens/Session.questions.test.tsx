@@ -4,7 +4,7 @@ import type { Item } from '../generated/view'
 import SessionView from './Session'
 import { FAST, sessionServer } from './test-session'
 
-const question = (pending: string): Item => ({ id: `question:${pending}`, kind: 'question', version: 1, ts: '2026-10-20T10:00:00Z', pending_id: pending, question_kind: 'elicitation', request: { type: 'elicitation', message: `Question ${pending}`, fields: [{ key: 'reply', label: `Reply ${pending}`, field_kind: 'text' }], form_supported: true }, state: 'open', answered: false, answerable: true })
+const question = (pending: string): Item => ({ id: `question:${pending}`, kind: 'question', version: 1, first_event_id: 1, ts: '2026-10-20T10:00:00Z', pending_id: pending, question_kind: 'elicitation', request: { type: 'elicitation', message: `Question ${pending}`, fields: [{ key: 'reply', label: `Reply ${pending}`, field_kind: 'text' }], form_supported: true }, state: 'open', answered: false, answerable: true })
 afterEach(() => { vi.unstubAllGlobals(); sessionStorage.clear() })
 it('keeps one phone action set per card, preserves each draft, switches only on explicit focus and acknowledges queued answers honestly', async () => {
   vi.stubGlobal('matchMedia', vi.fn((q: string) => ({ matches: q === '(max-width: 767px)', addEventListener() {}, removeEventListener() {} })))

@@ -53,6 +53,25 @@ describe('catalog-aware defaults', () => {
     expect(securityWarnings({ ...catalog, security: { known: false, axes: {} } }, {})).toHaveLength(1)
     expect(securityWarnings(catalog, { mode: 'default' })).toEqual([])
   })
+  it('lays the values for all hats over the agent’s and under the hat’s, naming each source', () => {
+    const result = resolveDefaults(catalog, { mode: 'bypass' }, {}, { model: 'sonnet', mode: 'default', axes: { effort: 'high' } })
+    // The model for all hats differs from the agent's, so the agent's own axes are pruned, as for a hat's model.
+    expect(result.config).toEqual({ model: 'sonnet', mode: 'bypass', axes: { effort: 'high' } })
+    expect(result.sources).toEqual({ model: 'All hats', mode: 'Hat override', effort: 'All hats' })
+    // "Agent default" chosen over a value for all hats: with a catalogue the
+    // agent's own value is named (the form without one leaves the field out, `requestFor`).
+    const chosen = resolveDefaults(catalog, {}, { mode: null }, { mode: 'bypass' })
+    expect([chosen.config.mode, chosen.sources.mode]).toEqual(['default', 'Agent default'])
+    // A hat's explicit v1 is its own and beats the protocol for all hats.
+    const v1 = resolveDefaults(catalog, { protocol: 'v1' }, {}, { protocol: 'v2' })
+    expect(v1.sources.protocol).toBe('Hat override')
+    expect(v1.config.protocol).toBe('v1')
+    expect(resolveDefaults(catalog, {}, {}, { protocol: 'v2' }).config.protocol).toBe('v2')
+    const same = resolveDefaults(catalog, {}, {}, { mode: 'bypass' })
+    expect(same.config).toEqual({ model: 'opus', mode: 'bypass', axes: { fast: false, effort: 'low', sandbox: true } })
+    expect(same.sources).toMatchObject({ model: 'Agent default', mode: 'All hats', sandbox: 'Agent default' })
+    expect(resolveDefaults(catalog, {}, { model: null }, { model: 'sonnet' }).sources.model).toBe('Agent default')
+  })
   it('preserves baseline security axes when choosing another model', () => {
     const result = resolveDefaults({ ...catalog, security: { known: true, axes: { mode: ['default'], sandbox: [true] } } }, {}, { model: 'sonnet' })
     expect(result.config.axes).toEqual({ sandbox: true })

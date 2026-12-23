@@ -15,7 +15,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
   const base: SessionSummary = { session_id: 'root', title: 'Review coordinator', host_id: 'host', hat_id: 'hat', agent: 'claude', cwd: '/srv/project', created_at: ts, last_event_at: ts, lifecycle: 'active', activity: 'idle', question_waits: false, operator_attention: 0, parent_handled_questions: 0, presumed_parked: false }
   const row = (): SessionSummary => ({ ...base, review: readId < eventId ? { event_id: eventId, turn_id: 'turn', outcome: 'completed' } : undefined })
   const child: SessionSummary = { ...base, session_id: 'child', title: 'Parent handled worker', family: { revision: 1, parent: { session_id: 'root', agent: 'claude' }, child_counts: { total: 0, active: 0, waiting: 0 }, children: [], attention: 0 } }
-  const items: Item[] = Array.from({ length: 4 }, (_, n) => ({ id: `message-${n}`, version: 9, ts, turn_id: 'turn', kind: 'message', text: `Result ${n}\n\n` + 'A line of the completed result. '.repeat(400) }))
+  const items: Item[] = Array.from({ length: 4 }, (_, n) => ({ id: `message-${n}`, version: 9, first_event_id: 9, ts, turn_id: 'turn', kind: 'message', text: `Result ${n}\n\n` + 'A line of the completed result. '.repeat(400) }))
   const pageBody = () => ({ items, revision: eventId, epoch: 'items', older: false })
   for (const context of contexts) await context.route('**/api/**', route => {
     const request = route.request(), url = new URL(request.url()), path = url.pathname

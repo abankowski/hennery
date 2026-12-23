@@ -1,5 +1,5 @@
 //! Hat endpoints (kernel spec §5, §8): the hats, each host's path rules,
-//! and resolving a path to its hat. They sit beside the host endpoints, in
+//! each hat's history limit, and resolving a path to its hat. They sit beside the host endpoints, in
 //! the collector's one router; the model is the kernel's
 //! (`hennery_kernel::hats`), and paths are resolved by their host
 //! (`resolve`).
@@ -7,6 +7,7 @@
 use crate::AppState;
 use crate::api::Unplaceable;
 use crate::api::{close_deleted_on_host, error, internal};
+use crate::history::{HISTORY_LIMIT_MAX, HISTORY_LIMIT_MIN, HatHistoryChange};
 use crate::resolve::{NotResolved, resolve_on_host};
 use crate::store::{Deletion, HatSession, Unattached};
 use axum::extract::{DefaultBodyLimit, Path, State};
@@ -16,13 +17,15 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Json, Router, middleware};
 use futures::stream::{self, StreamExt};
-use hennery_kernel::hats::{HatChange, HatRecord, MAX_RULES, NewRule, PathRule, PurgeStart, RulesChange, SessionHat};
+use hennery_kernel::hats::{
+    HatChange, HatRecord, MAX_RULES, NewRule, PathRule, PurgeStart, RulesChange, SessionHat, rules_revision,
+};
 use hennery_kernel::json::ApiJson;
 use hennery_kernel::logo::{self, Refusal};
 use hennery_kernel::secret::{rfc3339, unix_now};
 use hennery_proto::rest::{
-    CreateHatRequest, HatItem, HatResolution, HatResolveRequest, PathRuleInput, PathRuleItem, PathRulesRequest,
-    PurgePreview, PurgeResult, SetHatLogoRequest, UpdateHatRequest,
+    CreateHatRequest, HatHistory, HatItem, HatResolution, HatResolveRequest, PathRuleInput, PathRuleItem, PathRules,
+    PathRulesRequest, PurgePreview, PurgeResult, SetHatLogoRequest, UpdateHatRequest,
 };
 
 /// Rule prefixes resolved through the host at once, at most: matches the
@@ -44,7 +47,8 @@ pub const LOGO_BODY_LIMIT: usize = 96 * 1024;
 /// colour would point the next stepped-up change at the wrong hat. So does
 /// a purge (plan 9c decision 10), which deletes what it cannot give back;
 /// its preview only reads. A hat's logo needs step-up to be set or
-/// removed, but not to be served.
+/// removed, but not to be served. A hat's history limit needs step-up to
+/// be set, as the hat's other settings do.
 pub fn router(state: AppState) -> Router {
     let routes = Router::new()
         .route("/api/hats", get(list_hats).post(create_hat))
@@ -69,6 +73,10 @@ pub fn router(state: AppState) -> Router {
                 )
                 .delete(delete_logo.layer(middleware::from_fn(hennery_kernel::auth::require_step_up))),
         )
+        .route(
+            "/api/hats/{id}/history",
+            get(hat_history).put(set_hat_history.layer(middleware::from_fn(hennery_kernel::auth::require_step_up))),
+        )
         .route("/api/hats/resolve", post(resolve_hat))
         .route(
             "/api/hosts/{id}/path-rules",
@@ -80,8 +88,9 @@ pub fn router(state: AppState) -> Router {
     hennery_kernel::auth::operator_only(routes, state.operator.clone()).with_state(state)
 }
 
-pub(crate) fn hat_item(record: HatRecord) -> HatItem {
+pub(crate) fn hat_item(record: HatRecord, history_limit: Option<i64>) -> HatItem {
     HatItem {
+        history_limit,
         mcp_source_overrides: (!record.mcp_source_overrides.is_empty()).then_some(record.mcp_source_overrides),
         mcp_source_policy: record.mcp_source_policy,
         mcp_policy_revision: record.mcp_policy_revision,
@@ -95,6 +104,14 @@ pub(crate) fn hat_item(record: HatRecord) -> HatItem {
     }
 }
 
+/// A host's set as the API answers it: the rules and the set's revision.
+fn rules_page(rules: Vec<PathRule>) -> PathRules {
+    PathRules {
+        revision: rules_revision(&rules),
+        rules: rules.into_iter().map(rule_item).collect(),
+    }
+}
+
 fn rule_item(rule: PathRule) -> PathRuleItem {
     PathRuleItem {
         id: rule.id,
@@ -104,9 +121,12 @@ fn rule_item(rule: PathRule) -> PathRuleItem {
     }
 }
 
-fn hat_changed(change: HatChange, status: StatusCode) -> Response {
+fn hat_changed(state: &AppState, change: HatChange, status: StatusCode) -> Response {
     match change {
-        HatChange::Done(record) => (status, Json(hat_item(record))).into_response(),
+        HatChange::Done(record) => match state.store.hat_history(&record.id) {
+            Ok(limit) => (status, Json(hat_item(record, limit.flatten()))).into_response(),
+            Err(err) => internal(err),
+        },
         HatChange::NotFound => error(StatusCode::NOT_FOUND, "not_found", "no such hat"),
         HatChange::NameTaken => error(StatusCode::CONFLICT, "name_taken", "another hat has this name"),
         HatChange::Purging => error(StatusCode::CONFLICT, "hat_purging", "the hat is being purged"),
@@ -116,10 +136,83 @@ fn hat_changed(change: HatChange, status: StatusCode) -> Response {
 
 /// `GET /api/hats`: every hat, oldest first.
 async fn list_hats(State(state): State<AppState>) -> Response {
+    let limits = match state.store.hat_history_limits() {
+        Ok(limits) => limits,
+        Err(err) => return internal(err),
+    };
     match state.hosts.hats() {
-        Ok(hats) => Json(hats.into_iter().map(hat_item).collect::<Vec<_>>()).into_response(),
+        Ok(hats) => Json(
+            hats.into_iter()
+                .map(|hat| {
+                    let limit = limits.get(&hat.id).copied();
+                    hat_item(hat, limit)
+                })
+                .collect::<Vec<_>>(),
+        )
+        .into_response(),
         Err(err) => internal(err),
     }
+}
+
+/// `GET /api/hats/{id}/history`: how many entries of one turn the
+/// transcript loads by itself in the hat's sessions; `null` without a limit.
+async fn hat_history(State(state): State<AppState>, Path(id): Path<String>) -> Response {
+    match state.store.hat_history(&id) {
+        Ok(Some(entries_per_turn)) => Json(HatHistory { entries_per_turn }).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "no such hat"),
+        Err(err) => internal(err),
+    }
+}
+
+/// `PUT /api/hats/{id}/history`'s body: the limit as sent, so that
+/// anything but a whole number in range, or `null`, is refused as a limit.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct HatHistoryRequest {
+    #[serde(default)]
+    entries_per_turn: Option<serde_json::Value>,
+}
+
+/// `PUT /api/hats/{id}/history`: set the limit, or clear it with `null`;
+/// 200 with it as stored. Anything but a whole number from
+/// `HISTORY_LIMIT_MIN` to `HISTORY_LIMIT_MAX`, or `null`, is 400
+/// `invalid_limit`. A hat frozen for its purge takes no setting (409
+/// `hat_purging`).
+async fn set_hat_history(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    ApiJson(req): ApiJson<HatHistoryRequest>,
+) -> Response {
+    let limit = match req.entries_per_turn {
+        None | Some(serde_json::Value::Null) => None,
+        Some(serde_json::Value::Number(n)) => match n.as_i64() {
+            Some(n) if (HISTORY_LIMIT_MIN..=HISTORY_LIMIT_MAX).contains(&n) => Some(n),
+            _ => return invalid_limit(),
+        },
+        Some(_) => return invalid_limit(),
+    };
+    match state.hosts.hat(&id) {
+        Ok(Some(hat)) if hat.purging => {
+            return error(StatusCode::CONFLICT, "hat_purging", "the hat is being purged");
+        }
+        Ok(Some(_)) => {}
+        Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such hat"),
+        Err(err) => return internal(err),
+    }
+    match state.store.set_hat_history(&id, limit) {
+        Ok(HatHistoryChange::Done(entries_per_turn)) => Json(HatHistory { entries_per_turn }).into_response(),
+        Ok(HatHistoryChange::NotFound) => error(StatusCode::NOT_FOUND, "not_found", "no such hat"),
+        Ok(HatHistoryChange::Invalid) => invalid_limit(),
+        Err(err) => internal(err),
+    }
+}
+
+fn invalid_limit() -> Response {
+    error(
+        StatusCode::BAD_REQUEST,
+        "invalid_limit",
+        format!("entries_per_turn is a whole number from {HISTORY_LIMIT_MIN} to {HISTORY_LIMIT_MAX}, or null"),
+    )
 }
 
 /// `POST /api/hats`: 201 with the new hat.
@@ -131,7 +224,7 @@ async fn create_hat(State(state): State<AppState>, ApiJson(req): ApiJson<CreateH
         req.mcp_source_policy,
         req.mcp_source_overrides.as_ref(),
     ) {
-        Ok(change) => hat_changed(change, StatusCode::CREATED),
+        Ok(change) => hat_changed(&state, change, StatusCode::CREATED),
         Err(err) => internal(err),
     }
 }
@@ -150,7 +243,7 @@ async fn update_hat(
         req.mcp_source_policy,
         req.mcp_source_overrides.as_ref(),
     ) {
-        Ok(change) => hat_changed(change, StatusCode::OK),
+        Ok(change) => hat_changed(&state, change, StatusCode::OK),
         Err(err) => internal(err),
     }
 }
@@ -209,7 +302,7 @@ async fn put_logo(
         Err(err) => return internal(err.into()),
     };
     match state.hosts.set_hat_logo(&id, &logo) {
-        Ok(change) => hat_changed(change, StatusCode::OK),
+        Ok(change) => hat_changed(&state, change, StatusCode::OK),
         Err(err) => internal(err),
     }
 }
@@ -218,7 +311,7 @@ async fn put_logo(
 /// frozen hat's (the review's A6), or 404.
 async fn delete_logo(State(state): State<AppState>, Path(id): Path<String>) -> Response {
     match state.hosts.clear_hat_logo(&id) {
-        Ok(change) => hat_changed(change, StatusCode::OK),
+        Ok(change) => hat_changed(&state, change, StatusCode::OK),
         Err(err) => internal(err),
     }
 }
@@ -283,17 +376,20 @@ async fn hat_logo(State(state): State<AppState>, Path(id): Path<String>, request
 }
 
 /// `GET /api/hosts/{id}/path-rules`: the host's rules, longest prefix
-/// first.
+/// first, with the set's `revision` for a later `PUT`.
 async fn path_rules(State(state): State<AppState>, Path(host_id): Path<String>) -> Response {
     match state.hosts.path_rules(&host_id) {
-        Ok(Some(rules)) => Json(rules.into_iter().map(rule_item).collect::<Vec<_>>()).into_response(),
+        Ok(Some(rules)) => Json(rules_page(rules)).into_response(),
         Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "no such host"),
         Err(err) => internal(err),
     }
 }
 
 /// `PUT /api/hosts/{id}/path-rules`: replace the host's rules (kernel spec
-/// §8, the full set), 200 with the stored set. Each prefix is resolved
+/// §8, the full set), 200 with the stored set and its revision. A request
+/// that names the `revision` it read replaces only that set: 409
+/// `rules_changed` when the set changed meanwhile (plan 9 B), checked before
+/// the host is asked and again in the store's transaction. Each prefix is resolved
 /// through the host (kernel spec §5.2), and verified if it exists there; a
 /// prefix that does not exist keeps its deepest existing ancestor resolved
 /// (plan 5b decision 3). With the host away, a set with any rule is refused
@@ -308,7 +404,15 @@ async fn replace_path_rules(
     ApiJson(req): ApiJson<PathRulesRequest>,
 ) -> Response {
     match state.hosts.path_rules(&host_id) {
-        Ok(Some(_)) => {}
+        Ok(Some(current)) => {
+            if req
+                .revision
+                .as_deref()
+                .is_some_and(|read| read != rules_revision(&current))
+            {
+                return rules_changed();
+            }
+        }
         Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such host"),
         Err(err) => return internal(err),
     }
@@ -332,12 +436,25 @@ async fn replace_path_rules(
         Ok(rules) => rules,
         Err(why) => return why.into_response(),
     };
-    match state.hosts.replace_path_rules(&host_id, &rules) {
-        Ok(RulesChange::Done(stored)) => Json(stored.into_iter().map(rule_item).collect::<Vec<_>>()).into_response(),
+    match state
+        .hosts
+        .replace_path_rules_if(&host_id, &rules, req.revision.as_deref())
+    {
+        Ok(RulesChange::Done(stored)) => Json(rules_page(stored)).into_response(),
         Ok(RulesChange::HostNotFound) => error(StatusCode::NOT_FOUND, "not_found", "no such host"),
         Ok(RulesChange::Invalid(why)) => error(StatusCode::BAD_REQUEST, "invalid", why),
+        Ok(RulesChange::Changed(_)) => rules_changed(),
         Err(err) => internal(err),
     }
+}
+
+/// The set changed since the one the request read: nothing was written.
+fn rules_changed() -> Response {
+    error(
+        StatusCode::CONFLICT,
+        "rules_changed",
+        "the host's folder rules changed since they were read; read them again and review your change",
+    )
 }
 
 /// Every rule's prefix resolved through its connected host, a few at once,

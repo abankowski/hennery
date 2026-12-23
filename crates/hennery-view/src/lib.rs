@@ -21,10 +21,10 @@ pub mod question;
 pub mod tool;
 pub mod work;
 
-pub use fold::{Answerable, Fold, Items, fold, group_key, question_id};
+pub use fold::{Answerable, Fold, FoldState, Hydrate, Items, NoHydrate, Window, fold, group_key, question_id};
 pub use item::*;
 
 /// The fold's rules' version. Ordinal ids and versions follow the rules:
 /// raise it whenever they change what an event makes, so a client holding
 /// items of the old rules resyncs.
-pub const FOLD_VERSION: u32 = 8;
+pub const FOLD_VERSION: u32 = 9;

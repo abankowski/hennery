@@ -504,3 +504,64 @@ fn another_owners_hats_and_rules_are_invisible_and_unusable() {
         .unwrap();
     assert_eq!(theirs, ("Acme".into(), OTHER_HAT.into(), "1".into()));
 }
+
+/// Plan 9 B: a set is replaced only from the set that was read. The
+/// revision is the stored set's, so it is the same after any number of
+/// reads and differs once the set differs; a replacement that names another
+/// revision writes nothing and reports the set as it is.
+#[test]
+fn path_rules_are_replaced_only_from_the_revision_that_was_read() {
+    use hennery_kernel::hats::rules_revision;
+    let hosts = Hosts::open_in_memory().unwrap();
+    host(&hosts, "host-1", 1);
+    let acme = hat_id(hosts.create_hat("Acme", None, NOW).unwrap());
+    let personal = hosts.default_hat_for_new_hosts().unwrap();
+    let empty = rules_revision(&hosts.path_rules("host-1").unwrap().unwrap());
+    assert_eq!(empty, rules_revision(&[]));
+    assert_eq!(empty.len(), 32);
+    stored(
+        hosts
+            .replace_path_rules_if("host-1", &[rule("/p/acme", &acme)], Some(&empty))
+            .unwrap(),
+    );
+    let one = hosts.path_rules("host-1").unwrap().unwrap();
+    let first = rules_revision(&one);
+    assert_ne!(first, empty);
+    assert_eq!(first, rules_revision(&hosts.path_rules("host-1").unwrap().unwrap()));
+
+    // A page that read the empty set: its replacement is refused, and told
+    // what is stored now.
+    match hosts
+        .replace_path_rules_if("host-1", &[rule("/p/me", &personal)], Some(&empty))
+        .unwrap()
+    {
+        RulesChange::Changed(current) => assert_eq!(current, one),
+        other => panic!("expected the change refused, got {other:?}"),
+    }
+    assert_eq!(hosts.path_rules("host-1").unwrap().unwrap(), one, "nothing was written");
+
+    // From the set as read: replaced; a kept prefix keeps its id, so the
+    // revision still moves with the set's content.
+    let after = stored(
+        hosts
+            .replace_path_rules_if(
+                "host-1",
+                &[rule("/p/acme", &acme), rule("/p/me", &personal)],
+                Some(&first),
+            )
+            .unwrap(),
+    );
+    assert_eq!(after.len(), 2);
+    let second = rules_revision(&hosts.path_rules("host-1").unwrap().unwrap());
+    assert_ne!(second, first);
+    // Back to the same single rule, same id: the same revision as before.
+    stored(
+        hosts
+            .replace_path_rules_if("host-1", &[rule("/p/acme", &acme)], Some(&second))
+            .unwrap(),
+    );
+    assert_eq!(rules_revision(&hosts.path_rules("host-1").unwrap().unwrap()), first);
+    // Without a revision: replaced regardless.
+    stored(hosts.replace_path_rules_if("host-1", &[], None).unwrap());
+    assert_eq!(hosts.path_rules("host-1").unwrap().unwrap(), []);
+}

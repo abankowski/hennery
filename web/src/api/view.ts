@@ -3,7 +3,7 @@
 // and the streams' paths. Every id in a path is encoded: ids are server
 // data, never trusted to be path-safe.
 import type { Client } from './client'
-import type { FamilyPage, Item, ItemPage, SessionWork, SummaryPage, TurnContent } from '../generated/view'
+import type { EntryPage, FamilyPage, Item, ItemPage, SessionWork, SummaryPage, TurnContent } from '../generated/view'
 import type { SessionCatalog, SessionDetail, SessionLeftovers } from '../generated/protocol'
 
 const enc = encodeURIComponent
@@ -35,6 +35,37 @@ export function itemPage(client: Client, id: string, q: ItemPageQuery = {}): Pro
   return client.request<ItemPage>(
     'GET',
     `/api/view/sessions/${enc(id)}${query({ before_turn: q.beforeTurn, limit: q.limit })}`,
+  )
+}
+
+/** Entries one page of the transcript loads by itself (redesign 2026-12
+ *  §5.1): the newest on open, as many more on each scroll up. */
+export const ENTRY_PAGE = 100
+/** Entries one page loads on a jump to an entry far above (the server's
+ *  most, `PAGE_MAX_ENTRIES`): fewer round trips, and each page bounded. */
+export const JUMP_PAGE = 1000
+
+export interface EntryPageQuery {
+  /** Entries per page, clamped by the server to 1..=1000. */
+  entries: number
+  /** The cursor of the page before one held (`EntryPage.before`). */
+  before?: string
+  /** The entry the page starts at, read forward (`1`: the session's
+   *  start); never with `before`. */
+  from?: number
+}
+
+/** `GET /api/view/sessions/{id}?entries=`: the session's last `entries`
+ *  entries, those before the cursor, or those from an entry on. 503
+ *  `index_building` while the session's index catches up (the page by
+ *  turns meanwhile), 503 `index_unavailable` when it cannot, 400
+ *  `stale_cursor` when the transcript was renumbered since the cursor was
+ *  made. */
+export function entryPage(client: Client, id: string, q: EntryPageQuery, signal?: AbortSignal): Promise<EntryPage> {
+  return client.request<EntryPage>(
+    'GET',
+    `/api/view/sessions/${enc(id)}${query({ entries: q.entries, before: q.before, from: q.from })}`,
+    undefined, { signal },
   )
 }
 

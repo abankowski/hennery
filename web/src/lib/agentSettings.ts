@@ -1,9 +1,9 @@
 // What an agent's Settings page shows (redesign 2026-12 §9, `AgentAll`,
 // `AgentHat`, `AgentCompare`): the rows of a hat's values, where each value
 // comes from, what every host uses on its own, and what a new session gets.
-// Values for all hats cannot be set in Hennery yet: a hat's own values sit
-// on top of what the host it runs on uses.
-import type { ConfigValue, HatItem, HatSessionDefaults, HostCatalog, HostItem, McpSourcePolicy, SessionConfig } from '../generated/protocol'
+// The owner's values for all hats sit on top of what the host uses, and a
+// hat's own values on top of those (Host > All hats > hat > session).
+import type { ConfigValue, HatItem, HatSessionDefaults, HostCatalog, HostItem, McpSourcePolicy, OwnerSessionDefaults, SessionConfig } from '../generated/protocol'
 import type { Choice, ConfigOption } from './catalog'
 import { agentLabel } from './agent'
 import { fieldsOf, flatConfig, resolveDefaults, securityKeys, securityWarnings, supports, usableCatalog, valueLabel } from './defaults'
@@ -92,9 +92,12 @@ export function hostValue(reading: HostReading, key: string): ConfigValue | unde
   return option && value !== undefined && supports(option, value) ? value : undefined
 }
 
-/** The words of a value a hat does not set: what the hosts use, when they
- *  agree, else that it differs. */
-export function inheritedLabel(row: SettingRow, readings: HostReading[]): string {
+/** The words of a value a hat does not set: the value for all hats when
+ *  there is one, else what the hosts use, when they agree, else that it
+ *  differs. */
+export function inheritedLabel(row: SettingRow, readings: HostReading[], shared: SessionConfig = {}): string {
+  const all = flatConfig(shared)[row.key]
+  if (all !== undefined) return `${choiceName(row, all)} (for all hats)`
   if (row.key === PROTOCOL_KEY) return 'v1 (the default)'
   const names = [...new Set(readable(readings).map(r => hostValue(r, row.key)).filter((v): v is ConfigValue => v !== undefined).map(v => choiceName(row, v)))]
   if (names.length === 0) return 'Same as the host'
@@ -134,6 +137,11 @@ export function ownCount(record: HatSessionDefaults | null | undefined, hat: Hat
   return Object.keys(flatConfig(record?.config ?? {})).length + (hat?.mcp_source_overrides?.[agent]?.policy != null ? 1 : 0)
 }
 
+/** The number of values set for all hats of `agent`. */
+export function allCount(record: OwnerSessionDefaults | null | undefined): number {
+  return Object.keys(flatConfig(record?.config ?? {})).length
+}
+
 export interface SessionGets {
   /** By row key: what a session on this host starts with. */
   values: Record<string, ConfigValue | undefined>
@@ -142,12 +150,14 @@ export interface SessionGets {
   missing: string[]
 }
 
-/** What a new session of a hat gets on one readable host. */
-export function sessionGets(reading: HostReading & { catalog: HostCatalog }, config: SessionConfig): SessionGets {
-  const result = resolveDefaults(reading.catalog, config, {})
+/** What a new session of a hat gets on one readable host: the hat's
+ *  values over the values for all hats over the host's. */
+export function sessionGets(reading: HostReading & { catalog: HostCatalog }, config: SessionConfig, shared: SessionConfig = {}): SessionGets {
+  const result = resolveDefaults(reading.catalog, config, {}, shared)
   const values: Record<string, ConfigValue | undefined> = { ...flatConfig(result.config) }
   if (values[PROTOCOL_KEY] === undefined) values[PROTOCOL_KEY] = 'v1'
-  const missing = Object.keys(flatConfig(config)).filter(key => key !== PROTOCOL_KEY && notOfferedOn([reading], key, flatConfig(config)[key]).length > 0)
+  const combined = { ...flatConfig(shared), ...flatConfig(config) }
+  const missing = Object.keys(combined).filter(key => key !== PROTOCOL_KEY && notOfferedOn([reading], key, combined[key]).length > 0)
   return { values, missing }
 }
 

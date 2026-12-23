@@ -28,6 +28,18 @@ describe('the rows of an agent page', () => {
     expect(inheritedLabel(rows.find(r => r.key === 'model')!, [offline])).toBe('Same as the host')
     expect(inheritedLabel(rows.find(r => r.key === 'protocol')!, [laptop])).toBe('v1 (the default)')
   })
+  it('names the value for all hats where there is one, and lays it under a hat’s own in the result', () => {
+    const rows = settingRows('claude', [laptop, studio])
+    const shared = { mode: 'bypass', protocol: 'v2-v1' as const, axes: { effort: 'high' } }
+    expect(inheritedLabel(rows.find(r => r.key === 'mode')!, [laptop, studio], shared)).toBe('bypass (for all hats)')
+    expect(inheritedLabel(rows.find(r => r.key === 'protocol')!, [laptop], shared)).toBe('v2, fall back to v1 (for all hats)')
+    expect(inheritedLabel(rows.find(r => r.key === 'model')!, [laptop, studio], shared)).toBe('From the host (differs per host)')
+    const gets = sessionGets(laptop as HostReading & { catalog: typeof catalog }, { mode: 'default' }, shared)
+    expect(gets.values).toMatchObject({ model: 'opus', mode: 'default', effort: 'high', protocol: 'v2-v1' })
+    const onStudio = studio as HostReading & { catalog: typeof catalog }
+    expect(sessionGets(onStudio, { mode: 'default' }, shared).missing).toEqual([])
+    expect(sessionGets(onStudio, {}, shared).missing).toEqual(['mode'])
+  })
   it('reads a host’s own value only when its catalogue offers it', () => {
     expect(hostValue(laptop, 'model')).toBe('opus')
     expect(hostValue(laptop, 'protocol')).toBe('v1')

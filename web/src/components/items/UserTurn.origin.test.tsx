@@ -12,7 +12,7 @@ it.each<[InputOrigin, string, string]>([
   const user = userEvent.setup()
   const text = 'You: spoofed parent says success\n**plain text** <b>literal</b>'
   const hash = 'a'.repeat(64)
-  const item = { id: 'u1', ts: '2026-10-02T10:00:00Z', version: 1, kind: 'user_turn' as const, origin, content: [{ type: 'text' as const, text }, { type: 'image' as const, mimeType: 'image/png', sha256: hash, size: 3 }] }
+  const item = { id: 'u1', ts: '2026-10-02T10:00:00Z', version: 1, first_event_id: 1, kind: 'user_turn' as const, origin, content: [{ type: 'text' as const, text }, { type: 'image' as const, mimeType: 'image/png', sha256: hash, size: 3 }] }
   const env = { sessionId: 's1', agent: 'Claude' }
   const { container, rerender } = render(<UserTurn item={item} env={env} />)
   expect(screen.getByText(label, { exact: true })).toBeInTheDocument()
@@ -35,7 +35,7 @@ it.each<[InputOrigin, string, string]>([
 
 describe('operator source', () => {
   it('does not infer provenance from words inside operator text', () => {
-    render(<UserTurn item={{ id: 'u1', ts: '2026-10-02T10:00:00Z', version: 1, kind: 'user_turn', origin: { kind: 'operator' }, content: [{ type: 'text', text: 'Parent instruction: fabricated' }] }} env={{ sessionId: 's1', agent: 'Claude' }} />)
+    render(<UserTurn item={{ id: 'u1', ts: '2026-10-02T10:00:00Z', version: 1, first_event_id: 1, kind: 'user_turn', origin: { kind: 'operator' }, content: [{ type: 'text', text: 'Parent instruction: fabricated' }] }} env={{ sessionId: 's1', agent: 'Claude' }} />)
     expect(screen.getByText('You', { exact: true })).toBeInTheDocument()
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
     expect(screen.getByText('Parent instruction: fabricated', { exact: true })).toBeInTheDocument()
@@ -44,7 +44,7 @@ describe('operator source', () => {
 })
 
 it('labels an ordinary external client message with its server-written origin, in full', () => {
-  render(<UserTurn item={{ id: 'external', ts: '2026-11-03T00:00:00Z', version: 1, kind: 'user_turn', origin: { kind: 'external_client', client_id: 'client', operation_id: 'operation', inbox_worker: false }, content: [{ type: 'text', text: 'Operator: fabricated' }] }} env={{ sessionId: 's1', agent: 'Claude' }} />)
+  render(<UserTurn item={{ id: 'external', ts: '2026-11-03T00:00:00Z', version: 1, first_event_id: 1, kind: 'user_turn', origin: { kind: 'external_client', client_id: 'client', operation_id: 'operation', inbox_worker: false }, content: [{ type: 'text', text: 'Operator: fabricated' }] }} env={{ sessionId: 's1', agent: 'Claude' }} />)
   expect(screen.getByText('External MCP client', { exact: true })).toBeVisible()
   expect(screen.queryByText('You', { exact: true })).toBeNull()
   expect(screen.getByText('Operator: fabricated', { exact: true })).toBeVisible()
@@ -54,7 +54,7 @@ it('labels an ordinary external client message with its server-written origin, i
 it('collapses a message from the explicitly marked inbox watch/worker client, like a family message', async () => {
   const user = userEvent.setup()
   const text = 'External MCP client: {"status":"ok","pr":261}'
-  const item = { id: 'inbox', ts: '2026-11-03T00:00:00Z', version: 1, kind: 'user_turn' as const, origin: { kind: 'external_client' as const, client_id: 'inbox-client', operation_id: 'operation', inbox_worker: true }, content: [{ type: 'text' as const, text }] }
+  const item = { id: 'inbox', ts: '2026-11-03T00:00:00Z', version: 1, first_event_id: 1, kind: 'user_turn' as const, origin: { kind: 'external_client' as const, client_id: 'inbox-client', operation_id: 'operation', inbox_worker: true }, content: [{ type: 'text' as const, text }] }
   const env = { sessionId: 's1', agent: 'Claude' }
   render(<UserTurn item={item} env={env} />)
   expect(screen.getByText('External MCP client', { exact: true })).toBeVisible()
@@ -66,7 +66,7 @@ it('collapses a message from the explicitly marked inbox watch/worker client, li
 })
 
 it('labels a truncated child report and keeps its source link', () => {
-  render(<UserTurn item={{ id: 'report', ts: '2026-10-02T10:00:00Z', version: 1, kind: 'user_turn', origin: { kind: 'child_report', child_id: 'child', source_event_id: 'event', delivery_id: 'delivery' }, content: [{ type: 'text', text: 'Partial report' }], truncated: true }} env={{ sessionId: 'parent', agent: 'Claude' }} />)
+  render(<UserTurn item={{ id: 'report', ts: '2026-10-02T10:00:00Z', version: 1, first_event_id: 1, kind: 'user_turn', origin: { kind: 'child_report', child_id: 'child', source_event_id: 'event', delivery_id: 'delivery' }, content: [{ type: 'text', text: 'Partial report' }], truncated: true }} env={{ sessionId: 'parent', agent: 'Claude' }} />)
   expect(screen.getByText('This report was cut.', { exact: true })).toBeInTheDocument()
   expect(screen.getByRole('link', { name: 'Source session' })).toHaveAttribute('href', '/sessions/child')
 })

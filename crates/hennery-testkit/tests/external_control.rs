@@ -439,6 +439,72 @@ async fn transcript_pages_and_unicode_item_chunks_recover_full_long_responses() 
     h.finish().await;
 }
 
+/// `session_read` after a turn with more questions than
+/// `GROUP_MAX_QUESTIONS`: the answer that came after them is read, as the
+/// index folds the turn within a window and elides nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_read_keeps_what_came_after_more_questions_than_the_cap() {
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("create").await;
+    let session = created["session_id"].as_str().unwrap();
+    let op = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"prompt","session_id":session,"text":"Please work"}),
+        )
+        .await;
+    h.done(op["operation_id"].as_str().unwrap()).await;
+    // Stored as the collector stores them, in the prompt's turn.
+    let conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
+    let owner = h.state.store.owner_id().to_string();
+    let turn: String = conn
+        .query_row(
+            "SELECT json_extract(body, '$.turn_id') FROM events WHERE session_id = ?1 AND kind = 'user_turn'
+             ORDER BY event_id DESC LIMIT 1",
+            [session],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let write = |kind: &str, body: Value| {
+        conn.execute(
+            "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+             VALUES (?1, NULL, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)",
+            rusqlite::params![session, kind, body.to_string(), owner],
+        )
+        .unwrap();
+    };
+    for n in 0..=hennery_view::cap::GROUP_MAX_QUESTIONS {
+        let pending_id = format!("p{n}");
+        write(
+            "pending_opened",
+            json!({"kind": "pending_opened", "pending_id": pending_id,
+                   "indexed": {"turn_id": turn, "pending": {"id": pending_id, "kind": "permission", "option_ids": ["allow"]}},
+                   "payload": {"toolCall": {"toolCallId": "c1", "title": "Write a.txt"},
+                               "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"}]}}),
+        );
+        write(
+            "pending_resolved",
+            json!({"pending_id": pending_id, "resolution": "delivered"}),
+        );
+    }
+    write(
+        "acp_update",
+        json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a", "update": {
+            "sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The answer after them."}}}}),
+    );
+    let page = h
+        .rpc("session_read", json!({"session_id":session,"max_items":10}))
+        .await;
+    let items = page["items"].as_array().unwrap();
+    assert!(
+        items.iter().any(|item| item["text"] == "The answer after them."),
+        "{page}"
+    );
+    assert!(!items.iter().any(|item| item["marker"] == "elided"), "{page}");
+    h.action("session_close", "close", session).await;
+    h.finish().await;
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn create_prompt_read_park_resume_and_close_are_real_scoped_operations() {
     let h = Harness::new(FakeScript::default()).await;
@@ -1488,12 +1554,24 @@ async fn create_applies_hat_defaults_under_explicit_config_like_the_launcher() {
         .open_session("test", &owner_phc(&h.state.operator), unix_now())
         .unwrap()
         .unwrap();
+    // The values for all hats lie under the hat's: the owner's effort fills
+    // in, the owner's protocol does not, as the hat names v1 itself.
+    let saved = h
+        .http
+        .put(format!("{}/api/session-defaults?agent=fake", h.url))
+        .header("origin", PUBLIC_URL)
+        .header("cookie", format!("__Host-hennery_session={operator}"))
+        .json(&json!({"revision":0,"config":{"protocol":"v2","model":"small","axes":{"effort":"high"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 200);
     let saved = h
         .http
         .put(format!("{}/api/hats/{hat}/session-defaults?agent=fake", h.url))
         .header("origin", PUBLIC_URL)
         .header("cookie", format!("__Host-hennery_session={operator}"))
-        .json(&json!({"revision":0,"config":{"model":"large","mode":"bypass","axes":{"fast":true}}}))
+        .json(&json!({"revision":0,"config":{"protocol":"v1","model":"large","mode":"bypass","axes":{"fast":true}}}))
         .send()
         .await
         .unwrap();
@@ -1508,6 +1586,9 @@ async fn create_applies_hat_defaults_under_explicit_config_like_the_launcher() {
     assert_eq!(detail["detail"]["catalog"]["mode"], "bypass", "{detail}");
     assert_eq!(detail["detail"]["catalog"]["model"], "large", "{detail}");
     assert_eq!(detail["detail"]["catalog"]["axes"]["fast"], true, "{detail}");
+    assert_eq!(detail["detail"]["catalog"]["axes"]["effort"], "high", "{detail}");
+    let row = h.state.store.find_session(session).unwrap().unwrap();
+    assert_eq!(row.config.protocol, hennery_proto::frames::AcpProtocolPreference::V1);
     let explicit = h
         .rpc(
             "session_create",
@@ -2057,5 +2138,226 @@ async fn mcp_config_switch_preserves_protocol_for_explicit_and_prompt_resume() {
         h.state.store.find_session(session).unwrap().unwrap().config.protocol,
         AcpProtocolPreference::V2V1
     );
+    h.finish().await;
+}
+
+/// Slice 9: `session_read` walks the transcript by entries, newest first
+/// across turns, so a turn far past the legacy page's budget is read whole
+/// by the same cursor; `before_turn` starts before that turn; `item_id`
+/// finds an item wherever its turn is; a cursor from before the index, or
+/// from another generation of it, is `resync_required` once; and the
+/// capabilities say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_read_walks_a_turn_of_any_length_by_entries() {
+    use base64::Engine;
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("create").await;
+    let session = created["session_id"].as_str().unwrap().to_owned();
+    let first = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"prompt","session_id":session,"text":"Please work"}),
+        )
+        .await;
+    h.done(first["operation_id"].as_str().unwrap()).await;
+    assert_eq!(h.rpc("hennery_capabilities", json!({})).await["history"], "entries");
+    // A second turn far past the legacy page's budget, stored as the host's
+    // facts are.
+    let count = hennery_view::cap::GROUP_MAX_ITEMS + 500;
+    {
+        let owner = h.state.store.owner_id().to_owned();
+        let mut conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let write = |kind: &str, body: Value| {
+            tx.execute(
+                "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                 VALUES (?1, NULL, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)",
+                rusqlite::params![session, kind, body.to_string(), owner],
+            )
+            .unwrap();
+        };
+        write(
+            "user_turn",
+            json!({"turn_id":"t-long","content":[{"type":"text","text":"go"}]}),
+        );
+        for n in 0..count {
+            write(
+                "acp_update",
+                json!({"kind":"acp_update","indexed":{},"payload":{"sessionId":"a",
+                    "update":{"sessionUpdate":"tool_call","toolCallId":format!("c{n}"),"title":"Run","status":"completed"}}}),
+            );
+        }
+        tx.commit().unwrap();
+    }
+    // Newest first, ten at a time, across both turns, to the start.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut last_cursor = None;
+    let mut revision = None;
+    loop {
+        let mut args = json!({"session_id":session,"max_items":10});
+        if let Some(c) = &cursor {
+            args["cursor"] = json!(c);
+        }
+        let page = h.rpc("session_read", args).await;
+        let items = page["items"].as_array().unwrap();
+        assert!(!items.is_empty() && items.len() <= 10, "{page}");
+        for item in items {
+            assert!(item["entry"].is_i64(), "{item}");
+            seen.push((
+                item["id"].as_str().unwrap().to_owned(),
+                item["kind"].as_str().unwrap().to_owned(),
+            ));
+        }
+        let entries: Vec<i64> = items.iter().map(|i| i["entry"].as_i64().unwrap()).collect();
+        assert!(
+            entries.windows(2).all(|w| w[0] < w[1]),
+            "oldest first within a page: {entries:?}"
+        );
+        assert_eq!(
+            *revision.get_or_insert(page["revision"].as_i64().unwrap()),
+            page["revision"]
+        );
+        match page["next_cursor"].as_str() {
+            Some(c) => {
+                assert_eq!(page["older"], true);
+                last_cursor = Some(c.to_owned());
+                cursor = Some(c.to_owned());
+            }
+            None => {
+                assert_eq!(page["older"], false);
+                break;
+            }
+        }
+    }
+    let tools = seen.iter().filter(|(id, _)| id.starts_with("t-long:tool:")).count();
+    assert_eq!(tools, count, "every tool call of the long turn, none elided");
+    assert_eq!(seen.iter().filter(|(_, kind)| kind == "user_turn").count(), 2);
+    assert!(seen.iter().all(|(_, kind)| kind != "marker"), "nothing elided");
+    let mut ids: Vec<&str> = seen.iter().map(|(id, _)| id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), seen.len(), "each entry once");
+    // Before the long turn: the first turn alone.
+    let earlier = h
+        .rpc("session_read", json!({"session_id":session,"before_turn":"t-long"}))
+        .await;
+    let early_items = earlier["items"].as_array().unwrap();
+    assert!(!early_items.is_empty());
+    assert!(early_items.iter().all(|i| i["turn_id"] != "t-long"), "{earlier}");
+    assert_eq!(earlier["older"], false);
+    // An item of the first turn, found without naming its turn.
+    let early = &early_items[0];
+    let fragment = h
+        .rpc(
+            "session_read",
+            json!({"session_id":session,"item_id":early["id"],"version":early["version"]}),
+        )
+        .await;
+    assert_eq!(fragment["item_id"], early["id"]);
+    assert_eq!(fragment["entry"], early["entry"]);
+    assert_eq!(fragment["next_offset"], Value::Null);
+    let whole: Value = serde_json::from_str(fragment["item_json"].as_str().unwrap()).unwrap();
+    assert_eq!(whole["id"], early["id"]);
+    // A cursor from before the index: resync once, and the read without it works.
+    let refused = |body: Value| async move {
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        body["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let old = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({"session_id":session,"before_turn":null,"epoch":"e","revision":1,"end":1})).unwrap(),
+    );
+    let body: Value = h
+        .raw(&h.token, "session_read", json!({"session_id":session,"cursor":old}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused(body).await, "resync_required");
+    // A cursor of another generation of the index, after it was rebuilt.
+    h.state.store.reset_index(&session).unwrap();
+    let body: Value = h
+        .raw(
+            &h.token,
+            "session_read",
+            json!({"session_id":session,"cursor":last_cursor.unwrap()}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused(body).await, "resync_required");
+    let again = h.rpc("session_read", json!({"session_id":session,"max_items":3})).await;
+    assert_eq!(again["items"].as_array().unwrap().len(), 3);
+    assert_eq!(again["older"], true);
+    assert_eq!(again["history"], "entries");
+    h.action("session_close", "close", &session).await;
+    h.finish().await;
+}
+
+/// `session_read` repairs an index that cannot be read back as a page
+/// does: reset and built again once, the read served from the rebuilt
+/// index; and `index_unavailable`, with no rebuild per request, for an
+/// index corrupt even after its rebuild.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("create").await;
+    let session = created["session_id"].as_str().unwrap().to_owned();
+    let op = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"prompt","session_id":session,"text":"Please work"}),
+        )
+        .await;
+    h.done(op["operation_id"].as_str().unwrap()).await;
+    let ids = |page: &Value| -> Vec<String> {
+        page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let page = h.rpc("session_read", json!({"session_id":session})).await;
+    assert!(!ids(&page).is_empty());
+    let conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
+    let generation = || -> i64 {
+        conn.query_row(
+            "SELECT generation FROM view_index_state WHERE session_id = ?1",
+            [&session],
+            |r| r.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(generation(), 1);
+    conn.execute(
+        "UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = ?1",
+        [&session],
+    )
+    .unwrap();
+    let repaired = h.rpc("session_read", json!({"session_id":session})).await;
+    assert_eq!(ids(&repaired), ids(&page));
+    assert_eq!(generation(), 2, "rebuilt once, and served");
+    // Corrupt even after its rebuild: every state written is spoiled.
+    conn.execute_batch(
+        "CREATE TRIGGER spoil_insert AFTER INSERT ON view_index_state BEGIN
+             UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = NEW.session_id; END;
+         CREATE TRIGGER spoil_update AFTER UPDATE ON view_index_state BEGIN
+             UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = NEW.session_id; END;
+         UPDATE view_index_state SET fold_state = 'garbage';",
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let body: Value = h
+            .raw(&h.token, "session_read", json!({"session_id":session}))
+            .await
+            .json()
+            .await
+            .unwrap();
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        assert_eq!(body["result"]["content"][0]["text"], "index_unavailable");
+        assert_eq!(generation(), 3, "rebuilt once more, not per request");
+    }
     h.finish().await;
 }

@@ -44,7 +44,7 @@ async function fixture(context: BrowserContext, statusOnly = false) {
       operations: [{ operation_id: 'operation1', tool: 'session_spawn', state: 'accepted' }], questions: more ? [] : questions() }] : [],
     next_cursor: id === 'parent' && !more ? 'child' : undefined,
   })
-  const question: Item = { id: 'question:question1', version: 1, ts: '2026-10-02T10:00:00Z', kind: 'question', pending_id: 'question1', question_kind: 'elicitation',
+  const question: Item = { id: 'question:question1', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00Z', kind: 'question', pending_id: 'question1', question_kind: 'elicitation',
     request: { type: 'elicitation', message: 'Which parser?', fields: [{ key: 'parser', label: 'Parser', field_kind: 'text' }], form_supported: true }, answerable: true, state: 'open', answered: false }
   const json = (route: Route, value: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) })
   await context.route('**/api/**', async route => {

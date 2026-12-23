@@ -181,13 +181,17 @@ pub async fn execute(
                     });
                 }
             }
-            if let Some(defaults) = state.hosts.session_defaults(caller.hat_id(), agent)? {
+            if let Some(defaults) = state.hosts.effective_session_defaults(caller.hat_id(), agent)? {
                 if standalone {
-                    crate::api::fill_defaults(&mut args.config, defaults.config, false);
+                    crate::api::fill_defaults(
+                        &mut args.config,
+                        crate::api::offered_defaults(&catalog, defaults),
+                        false,
+                    );
                 } else {
                     // Child model/mode inheritance and catalog axes stay independent
                     // of launcher defaults; ACP protocol follows the target hat/agent.
-                    args.config.protocol = defaults.config.protocol;
+                    args.config.protocol = defaults.protocol;
                 }
             }
             let required = crate::delegation_runtime::launch_configuration(&catalog, &args.config);
@@ -344,6 +348,8 @@ pub fn error_code(error: &anyhow::Error) -> &'static str {
         "schema_changed",
         "invalid_cursor",
         "resync_required",
+        "index_building",
+        "index_unavailable",
         "response_too_large",
         "peer_message_budget",
         "peer_access_changed",

@@ -54,6 +54,12 @@ pub const GROUP_MAX_QUESTIONS: usize = 64;
 /// What one group's items weigh together (`fold::weight`).
 pub const GROUP_MAX_BYTES: usize = 16 * 1024 * 1024;
 
+/// A windowed fold's items held in memory, and what they weigh together
+/// (`Fold::windowed`): the group goes on past them, its older items read
+/// back from where the fold's owner keeps them when an event changes one.
+pub const WINDOW_MAX_ITEMS: usize = 300;
+pub const WINDOW_MAX_BYTES: usize = 4 * 1024 * 1024;
+
 /// `s`'s longest start of at most `max` bytes, never cut inside a
 /// character, and whether anything was cut.
 pub fn cut(s: &str, max: usize) -> (String, bool) {

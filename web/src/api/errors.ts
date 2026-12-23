@@ -12,6 +12,7 @@ const MESSAGES: Record<string, string> = {
   images_unsupported: 'This agent takes no images.',
   auth_required: 'The agent is not signed in.',
   host_offline: 'The host is offline.',
+  rules_changed: 'The host’s folders changed meanwhile. Read them again and review your change.',
   host_installing: 'The host is still installing its agents.',
   already_set_up: 'hennery is set up already: sign in instead.',
   invalid_setup_token:
@@ -64,7 +65,7 @@ export class ApiFailure extends Error {
   readonly code: string
   /** The server's own message, shown as text when the code is unknown. */
   readonly serverMessage: string
-  /** `Retry-After`, in seconds, on a 429. */
+  /** `Retry-After`, in seconds, on a 429, and on a 503 that sent it. */
   readonly retryAfter?: number
   /** The session the refused request still left reachable (ACP core §9: a
    *  start's 503 `delivery_unknown` carries it). */

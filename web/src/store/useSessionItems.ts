@@ -1,8 +1,26 @@
 // One session's items, fed by its stream (plan 4c decision 4).
 //
-// - Open: the first page (8 groups under 768 px, else the server's
-//   default) and the catalogue, then the item stream from the page's
-//   anchor, `<epoch>:<revision>`.
+// - Open: the first page, by entries (the newest `ENTRY_PAGE`, redesign
+//   2026-12 §5.1), and the catalogue, then the item stream from the page's
+//   anchor, `<epoch>:<revision>`. While the session's index is being built
+//   (503 `index_building`) the page by turns (8 groups under 768 px, else
+//   the server's default) opens the session, and the page by entries is
+//   asked for again behind it, waiting longer each time, until it comes:
+//   then the store switches to entries (`switched`), once the view says
+//   the switch keeps its first shown row (`switchTo`). An index that
+//   cannot be read (503 `index_unavailable`) leaves the session by turns.
+// - Older pages (`loadOlder`): by cursor, or by `before_turn`. One that
+//   fails leaves `olderError`, for "Try again": nothing loads older again
+//   by itself. A cursor the server calls stale (400 `stale_cursor`, the
+//   transcript renumbered) reads the newest page afresh, once: a second
+//   in a row is a failure like any other, so a server that keeps
+//   renumbering cannot make this client ask in a loop. A page that came
+//   while the store let items kept aside go (`asideDropped` moved) may
+//   lack a change of theirs: it is read again, once, the higher version
+//   winning.
+// - `loadUntil(entry)` (a jump to an entry above the held ones) loads
+//   older pages of `JUMP_PAGE` until the entry is held, one request at a
+//   time, with progress, and stops at `cancelJump` or a failure.
 // - `item` upserts, `item_removed` removes, `catalog_changed` replaces the
 //   catalogue.
 // - A resync (`resync_required`, or any message that does not parse):
@@ -14,17 +32,17 @@
 //   closes and the session is marked removed. So does `markRemoved`, for
 //   a delete this view made (its answer may come before the stream's).
 // - A page that fails otherwise is fetched again, waiting longer each time.
-import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from 'react'
 import { useClient } from '../app-client'
 import type { Client } from '../api/client'
 import { ApiFailure, Unauthenticated, messageOf } from '../api/errors'
 import { openStream, type Stream, type StreamEvent, type StreamState } from '../api/sse'
-import { anchorOf, catalog as fetchCatalog, itemPage, itemStreamPath, questionCard } from '../api/view'
+import { ENTRY_PAGE, JUMP_PAGE, anchorOf, catalog as fetchCatalog, entryPage, itemPage, itemStreamPath, questionCard } from '../api/view'
 import { promptQueue } from '../api/turns'
 import type { QueuedPrompt, SessionCatalog } from '../generated/protocol'
-import type { Item } from '../generated/view'
+import type { EntryPage, Item, PageTurn } from '../generated/view'
 import { useMediaQuery } from '../hooks/useMediaQuery'
-import { EMPTY_ITEMS, beforeTurnOf, isItem, isItemPage, itemsReducer, type ItemsAction, type ItemsState } from './items'
+import { EMPTY_ITEMS, beforeTurnOf, isEntryPage, isItem, isItemPage, itemsReducer, type ItemsAction, type ItemsState, type Page } from './items'
 
 /** Groups on a phone's first page (O-7). */
 export const NARROW_PAGE_GROUPS = 8
@@ -38,12 +56,26 @@ export interface Timing {
   /** How long a stream stays open with no resync before the next resync
    *  is a first one again (`ResyncBackoff`). */
   settleMs: number
+  /** The wait before asking for the page by entries again while the
+   *  index is built, by attempt; `undefined` gives up (the session stays
+   *  by turns). */
+  probeMs: (attempt: number) => number | undefined
 }
 
 const DEFAULT_TIMING: Timing = {
   retryMs: (attempt) => Math.min(1000 * 2 ** attempt, 30000),
   resyncedMs: 3000,
   settleMs: 30000,
+  // 2 s, 4 s, … 30 s, for about ten minutes in all.
+  probeMs: (attempt) => (attempt < 24 ? Math.min(2000 * 2 ** attempt, 30000) : undefined),
+}
+
+/** A jump's progress: entries of the session loaded so far towards
+ *  `target`, which is `total` entries below the first held at the start. */
+export interface Jump {
+  target: number
+  loaded: number
+  total: number
 }
 
 /**
@@ -96,6 +128,17 @@ export interface SessionItemsSnapshot {
   /** The first page has not come yet. */
   loading: boolean
   loadingOlder: boolean
+  /** The last older page failed: "Try again" asks for it; nothing does
+   *  by itself. */
+  olderError: boolean
+  /** The session is read by turns while its index is built; the page by
+   *  entries is asked for behind it. */
+  indexing: boolean
+  /** The page by entries came while the session is read by turns: the
+   *  view says when the switch keeps its place (`switchTo`). */
+  ready: boolean
+  /** A jump is loading what lies between (`loadUntil`). */
+  jump: Jump | null
   /** The session was deleted, or is not the operator's: nothing more comes. */
   removed: boolean
   error: string | null
@@ -117,6 +160,10 @@ const INITIAL: SessionItemsSnapshot = {
   store: EMPTY_ITEMS,
   loading: true,
   loadingOlder: false,
+  olderError: false,
+  indexing: false,
+  ready: false,
+  jump: null,
   removed: false,
   error: null,
   stream: 'connecting',
@@ -147,6 +194,24 @@ function isQueue(value: unknown): value is QueuedPrompt[] {
   return Array.isArray(value) && value.every(item => item && typeof item === 'object' && typeof item.id === 'string' && Array.isArray(item.content) && ['queued', 'delivering', 'failed', 'uncertain'].includes(item.state) && (item.reason === null || typeof item.reason === 'string'))
 }
 
+/** Whether `err` is the server saying the index is not there for a page
+ *  by entries: being built (`index_building`), or unavailable. */
+function indexNotReady(err: unknown): 'building' | 'unavailable' | null {
+  if (!(err instanceof ApiFailure) || err.status !== 503) return null
+  return err.code === 'index_building' ? 'building' : err.code === 'index_unavailable' ? 'unavailable' : null
+}
+
+/** The entry of the first held item, when the store is by entries. */
+export function firstEntryOf(store: ItemsState): number | undefined {
+  const entry = store.items[0]?.entry
+  return typeof entry === 'number' ? entry : undefined
+}
+
+/** The held item at the entry, or the first one after it. */
+function itemAt(store: ItemsState, entry: number): Item | undefined {
+  return store.items.find(item => typeof item.entry === 'number' && item.entry >= entry)
+}
+
 export class SessionItemsController {
   private snapshot: SessionItemsSnapshot = INITIAL
   private readonly listeners = new Set<() => void>()
@@ -163,6 +228,15 @@ export class SessionItemsController {
   private attempt = 0
   private retryTimer: ReturnType<typeof setTimeout> | undefined
   private resyncedTimer: ReturnType<typeof setTimeout> | undefined
+  private probeTimer: ReturnType<typeof setTimeout> | undefined
+  /** The page by entries that came while the store is by turns. */
+  private readyPage: EntryPage | null = null
+  /** Stale cursors answered in a row: the first reads the newest page
+   *  afresh, the second is a failure. */
+  private stale = 0
+  /** Bumped by `cancelJump` and by whatever ends a run: a jump's next
+   *  page is dropped. */
+  private jumpSeq = 0
   private readonly client: Client
   private readonly id: string
   private readonly limit: () => number | undefined
@@ -189,6 +263,8 @@ export class SessionItemsController {
     this.stop()
     this.snapshot = INITIAL
     this.attempt = 0
+    this.stale = 0
+    this.readyPage = null
     this.backoff.reset()
     this.notify()
     void this.load(this.run, false)
@@ -196,31 +272,150 @@ export class SessionItemsController {
 
   stop(): void {
     this.run++
+    this.jumpSeq++
     this.closeStream()
     clearTimeout(this.retryTimer)
     clearTimeout(this.resyncedTimer)
+    clearTimeout(this.probeTimer)
   }
 
-  /** The groups before the first loaded one, prepended. */
-  loadOlder = async (): Promise<void> => {
-    const before = beforeTurnOf(this.snapshot.store)
-    if (before === undefined || this.snapshot.loadingOlder || this.snapshot.removed) return
+  /** Whether an older page can be asked for now. */
+  private canLoadOlder(): boolean {
+    const { store, loadingOlder, removed, loading } = this.snapshot
+    if (loadingOlder || removed || loading || !store.older) return false
+    return store.mode === 'entries' ? store.before !== undefined : beforeTurnOf(store) !== undefined
+  }
+
+  /** The entries (or groups) before the first loaded one, prepended.
+   *  `entries` is the page's size by entries (`ENTRY_PAGE` by default).
+   *  Answers whether a page was prepended. */
+  loadOlder = async (entries = ENTRY_PAGE): Promise<boolean> => {
+    if (!this.canLoadOlder()) return false
     const run = this.run
     const generation = this.generation
+    const { store } = this.snapshot
     this.update({ loadingOlder: true })
     try {
-      const page = await itemPage(this.client, this.id, { beforeTurn: before, limit: this.limit() })
-      if (run !== this.run || generation !== this.generation) return
+      const read = (): Promise<Page> => store.mode === 'entries'
+        ? entryPage(this.client, this.id, { entries, before: store.before })
+        : itemPage(this.client, this.id, { beforeTurn: beforeTurnOf(store), limit: this.limit() })
+      const dropped = store.asideDropped
+      let page = await read()
+      if (run !== this.run || generation !== this.generation) return false
+      if (!isItemPage(page) || (store.mode === 'entries' && !isEntryPage(page))) throw new Error('The older entries could not be read.')
+      if (this.snapshot.store.asideDropped !== dropped) {
+        // Items aside were let go while the page was read: it may lack a
+        // change of theirs. The same page again, in its place; a read
+        // that fails applies nothing, so "Try again" asks for this page.
+        const again = this.snapshot.store.asideDropped
+        page = await read()
+        if (run !== this.run || generation !== this.generation) return false
+        if (!isItemPage(page) || (store.mode === 'entries' && !isEntryPage(page))) throw new Error('The older entries could not be read.')
+        // Let go once more meanwhile: this page is no surer than the first.
+        // Nothing is applied, and "Try again" asks for it.
+        if (this.snapshot.store.asideDropped !== again) throw new Error('The older entries could not be read.')
+      }
+      this.stale = 0
       this.apply({ type: 'prepended', page })
+      this.update({ olderError: false })
+      return true
     } catch (err) {
-      if (run !== this.run || generation !== this.generation) return
-      if (err instanceof ApiFailure && err.status === 404) return this.gone()
-      // The turn is no longer this session's first loaded one: start over.
-      if (err instanceof ApiFailure && err.status === 400) return this.resync()
-      if (!(err instanceof Unauthenticated)) this.update({ error: messageOf(err) })
+      if (run !== this.run || generation !== this.generation) return false
+      if (err instanceof ApiFailure && err.status === 404) { this.gone(); return false }
+      if (err instanceof Unauthenticated) return false
+      if (err instanceof ApiFailure && err.status === 400) {
+        if (store.mode === 'turns') {
+          // The turn is no longer this session's first loaded one: start over.
+          this.resync()
+          return false
+        }
+        // The transcript was renumbered: the newest page afresh, once.
+        if (err.code === 'stale_cursor' && this.stale++ === 0) {
+          void this.refresh(run)
+          return false
+        }
+      }
+      this.update({ olderError: true })
+      return false
     } finally {
       if (run === this.run) this.update({ loadingOlder: false })
     }
+  }
+
+  /** "Try again" after a failed older page. */
+  retryOlder = (entries?: number): Promise<boolean> => {
+    this.update({ olderError: false })
+    return this.loadOlder(entries)
+  }
+
+  /** The newest page by entries afresh, in place of everything held (a
+   *  stale cursor): the stream stays, the view goes to the end (`loads`).
+   *  A refresh that fails is a failed older page. */
+  private async refresh(run: number): Promise<void> {
+    try {
+      const page = await entryPage(this.client, this.id, { entries: ENTRY_PAGE })
+      if (run !== this.run) return
+      if (!isEntryPage(page)) throw new Error('The session’s entries could not be read.')
+      this.generation++
+      this.update({ store: itemsReducer(this.snapshot.store, { type: 'loaded', page }), loads: this.snapshot.loads + 1, olderError: false })
+    } catch (err) {
+      if (run !== this.run) return
+      if (err instanceof ApiFailure && err.status === 404) return this.gone()
+      if (!(err instanceof Unauthenticated)) this.update({ olderError: true })
+    }
+  }
+
+  /** Load older pages (`JUMP_PAGE` each) until the entry `target` is held,
+   *  or nothing older is left, or the jump is cancelled, or a page fails.
+   *  One request at a time: the view stays live, and shows the progress
+   *  (`jump`). Answers the held item at the entry (or the first one after
+   *  it, when the entry's own event folded into a later item), or nothing
+   *  when the entry is not held. */
+  loadUntil = async (target: number): Promise<Item | undefined> => {
+    const { store } = this.snapshot
+    if (store.mode !== 'entries') return undefined
+    const seq = ++this.jumpSeq
+    const run = this.run
+    const from = firstEntryOf(store)
+    if (from === undefined || from <= target) return itemAt(store, target)
+    this.update({ jump: { target, loaded: 0, total: from - target } })
+    try {
+      for (;;) {
+        const first = firstEntryOf(this.snapshot.store)
+        if (first === undefined) return undefined
+        if (first <= target) return itemAt(this.snapshot.store, target)
+        if (!this.canLoadOlder()) return undefined
+        const page = Math.min(JUMP_PAGE, Math.max(ENTRY_PAGE, first - target))
+        const got = await this.loadOlder(page)
+        if (seq !== this.jumpSeq || run !== this.run) return undefined
+        if (!got) return undefined
+        const now = firstEntryOf(this.snapshot.store) ?? first
+        this.update({ jump: { target, loaded: from - now, total: from - target } })
+      }
+    } finally {
+      if (seq === this.jumpSeq && run === this.run) this.update({ jump: null })
+    }
+  }
+
+  cancelJump = (): void => {
+    this.jumpSeq++
+    if (this.snapshot.jump) this.update({ jump: null })
+  }
+
+  /** The page by entries that came while the session is read by turns
+   *  replaces the store's pages, keeping every item held, when the row
+   *  the view shows first (`firstShown`) stays held; with no row named
+   *  (nothing shown yet), at once. Answers whether it switched. */
+  switchTo = (firstShown?: string): boolean => {
+    const page = this.readyPage
+    if (!page || this.snapshot.removed) return false
+    const store = itemsReducer(this.snapshot.store, { type: 'switched', page })
+    if (store === this.snapshot.store) { this.readyPage = null; this.update({ ready: false }); return false }
+    if (firstShown !== undefined && !store.items.some(item => item.id === firstShown)) return false
+    this.readyPage = null
+    this.stale = 0
+    this.update({ store, ready: false, indexing: false, olderError: false })
+    return true
   }
 
   /** The session was deleted from here: as a `session_removed`. */
@@ -292,11 +487,24 @@ export class SessionItemsController {
     } catch { /* Stream reconnect/resync restores the durable queue. */ }
   }
 
+  /** The first page: by entries, or by turns while the index is not
+   *  there (`indexing` says it is being built). */
+  private async firstPage(): Promise<{ page: Page; indexing: boolean; retryAfter?: number }> {
+    try {
+      return { page: await entryPage(this.client, this.id, { entries: ENTRY_PAGE }), indexing: false }
+    } catch (err) {
+      const why = indexNotReady(err)
+      if (why === null) throw err
+      const page = await itemPage(this.client, this.id, { limit: this.limit() })
+      return { page, indexing: why === 'building', retryAfter: err instanceof ApiFailure ? err.retryAfter : undefined }
+    }
+  }
+
   private async load(run: number, resync: boolean): Promise<void> {
     // Every (re)load: a gap may have hidden a `catalog_changed`.
     void this.loadCatalog(run)
     try {
-      const page = await itemPage(this.client, this.id, { limit: this.limit() })
+      const { page, indexing, retryAfter } = await this.firstPage()
       if (run !== this.run) return
       if (!isItemPage(page)) throw new Error('The session’s items could not be read.')
       // Read after the page anchor: a change included in that anchor must
@@ -304,10 +512,17 @@ export class SessionItemsController {
       void this.loadQueue(run)
       this.generation++
       this.attempt = 0
+      this.stale = 0
+      this.readyPage = null
+      clearTimeout(this.probeTimer)
       this.update({
         store: itemsReducer(this.snapshot.store, { type: 'loaded', page }),
         loading: false,
         error: null,
+        olderError: false,
+        indexing,
+        ready: false,
+        jump: null,
         resynced: resync || this.snapshot.resynced,
         loads: this.snapshot.loads + 1,
       })
@@ -316,6 +531,7 @@ export class SessionItemsController {
         this.resyncedTimer = setTimeout(() => this.update({ resynced: false }), this.timing.resyncedMs)
       }
       this.open(anchorOf(page))
+      if (indexing) this.probeLater(run, 0, retryAfter === undefined ? undefined : retryAfter * 1000)
     } catch (err) {
       if (run !== this.run) return
       if (err instanceof ApiFailure && err.status === 404) return this.gone()
@@ -325,6 +541,35 @@ export class SessionItemsController {
       }
       this.update({ error: messageOf(err), stream: 'reconnecting' })
       this.retryTimer = setTimeout(() => void this.load(run, resync), this.timing.retryMs(this.attempt++))
+    }
+  }
+
+  /** Ask for the page by entries again after the timing's wait for
+   *  `attempt`, or after `wait` (the server's Retry-After) when that is
+   *  longer. The attempts come first: none left gives up, whatever the
+   *  server says, so one that always names a Retry-After cannot keep this
+   *  client asking for ever. */
+  private probeLater(run: number, attempt: number, wait?: number): void {
+    const own = this.timing.probeMs(attempt)
+    if (own === undefined) return this.update({ indexing: false })
+    const ms = wait === undefined ? own : Math.max(wait, own)
+    clearTimeout(this.probeTimer)
+    this.probeTimer = setTimeout(() => void this.probe(run, attempt), ms)
+  }
+
+  private async probe(run: number, attempt: number): Promise<void> {
+    try {
+      const page = await entryPage(this.client, this.id, { entries: ENTRY_PAGE })
+      if (run !== this.run) return
+      if (!isEntryPage(page)) throw new Error('not a page by entries')
+      this.readyPage = page
+      this.update({ ready: true })
+    } catch (err) {
+      if (run !== this.run) return
+      if (err instanceof ApiFailure && err.status === 404) return this.gone()
+      if (indexNotReady(err) === 'building') return this.probeLater(run, attempt + 1, err instanceof ApiFailure && err.retryAfter !== undefined ? err.retryAfter * 1000 : undefined)
+      // Unavailable, or anything else: the session stays by turns.
+      this.update({ indexing: false })
     }
   }
 
@@ -386,9 +631,12 @@ export class SessionItemsController {
    *  again nor open a second stream. */
   private resync(): void {
     this.run++
+    this.jumpSeq++
     this.closeStream()
     clearTimeout(this.retryTimer)
-    this.update({ stream: 'reconnecting', loadingOlder: false })
+    clearTimeout(this.probeTimer)
+    this.readyPage = null
+    this.update({ stream: 'reconnecting', loadingOlder: false, jump: null, ready: false })
     const run = this.run
     const wait = this.backoff.next()
     if (wait === 0) void this.load(run, true)
@@ -399,9 +647,12 @@ export class SessionItemsController {
   /** A new run too: a load in flight cannot reopen a removed session. */
   private gone(): void {
     this.run++
+    this.jumpSeq++
     this.closeStream()
     clearTimeout(this.retryTimer)
-    this.update({ removed: true, loading: false, loadingOlder: false, stream: 'closed' })
+    clearTimeout(this.probeTimer)
+    this.readyPage = null
+    this.update({ removed: true, loading: false, loadingOlder: false, stream: 'closed', jump: null, ready: false, indexing: false })
   }
 }
 
@@ -412,7 +663,19 @@ export interface SessionItems extends Omit<SessionItemsSnapshot, 'store'> {
   pinned: Item[]
   /** Groups exist before the first loaded one. */
   older: boolean
-  loadOlder: () => Promise<void>
+  /** How the pages are read (`ItemsState.mode`). */
+  mode: ItemsState['mode']
+  /** The turn the first held item is in (by entries). */
+  turn: PageTurn | undefined
+  /** The hat's limit of entries loaded by themselves per turn. */
+  limit: number | undefined
+  /** `entries`: the page's size, `ENTRY_PAGE` by default (the hat's
+   *  limit asks for no more than what is left to it). */
+  loadOlder: (entries?: number) => Promise<boolean>
+  retryOlder: (entries?: number) => Promise<boolean>
+  loadUntil: (entry: number) => Promise<Item | undefined>
+  cancelJump: () => void
+  switchTo: (firstShown?: string) => boolean
   setCatalog: (catalog: SessionCatalog) => void
   refreshQueue: () => Promise<void>
   markRemoved: () => void
@@ -438,5 +701,6 @@ export function useSessionItems(id: string, timing?: Partial<Timing>): SessionIt
   }, [controller])
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const { store, ...rest } = snapshot
-  return { ...rest, revision: store.items.reduce((max, item) => Math.max(max, item.version), store.revision), items: store.items, pinned: store.pinned, older: store.older, mergeQuestion: controller.mergeQuestion, loadQuestion: controller.loadQuestion, loadOlder: controller.loadOlder, setCatalog: controller.setCatalog, refreshQueue: controller.refreshQueue, markRemoved: controller.markRemoved }
+  const loadOlder = useCallback((entries?: number) => controller.loadOlder(entries), [controller])
+  return { ...rest, revision: store.items.reduce((max, item) => Math.max(max, item.version), store.revision), items: store.items, pinned: store.pinned, older: store.older, mode: store.mode, turn: store.turn, limit: store.limit, mergeQuestion: controller.mergeQuestion, loadQuestion: controller.loadQuestion, loadOlder, retryOlder: controller.retryOlder, loadUntil: controller.loadUntil, cancelJump: controller.cancelJump, switchTo: controller.switchTo, setCatalog: controller.setCatalog, refreshQueue: controller.refreshQueue, markRemoved: controller.markRemoved }
 }

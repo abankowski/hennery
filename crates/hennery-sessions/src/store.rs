@@ -942,6 +942,11 @@ pub struct Store {
     checkpoints: Option<Arc<Checkpoints>>,
     /// The view's reads so far (`view_reads`).
     view_reads: AtomicU64,
+    /// The sessions whose transcript index was reset and built again
+    /// after it could not be read back, and when (`history::repairing`):
+    /// a second time within `history::REBUILD_AGAIN_AFTER` is the
+    /// session's failure, not another rebuild.
+    pub(crate) rebuilt: Mutex<HashMap<String, std::time::Instant>>,
     /// The gateway, as sessions reach it (umbrella §9, ACP core §1): handed
     /// every start's, resume's and revoke's transaction (lane L1). None
     /// (`NoSessionMcp` stands in) until the collector sets it
@@ -2184,6 +2189,10 @@ impl Store {
     ) -> Result<Self> {
         let owner = hennery_kernel::db::kernel_owner(&mut conn)?;
         hennery_kernel::db::migrate(&mut conn, MIGRATIONS)?;
+        // The transcript index's tables, a component of their own
+        // (`history`): after `events`, which they reference.
+        Self::migrate_history(&mut conn)?;
+        Self::sweep_history(&mut conn, &owner)?;
         let plugins = hennery_gateway::plugin::Control::for_core(path.as_deref(), &owner, conn.coordination());
         let checkpoints = path.map(|path| {
             Arc::new(Checkpoints {
@@ -2208,6 +2217,7 @@ impl Store {
             attachments,
             checkpoints,
             view_reads: AtomicU64::new(0),
+            rebuilt: Mutex::default(),
             prompt_admissions: Arc::default(),
             mcp: RwLock::new(None),
         })
@@ -3655,6 +3665,7 @@ impl Store {
             "DELETE FROM turns WHERE session_id = ?1 AND owner_id = ?2",
             [session_id, &self.owner],
         )?;
+        Self::delete_history_in(&tx, &self.owner, session_id)?;
         tx.execute(
             "DELETE FROM events WHERE session_id = ?1 AND owner_id = ?2",
             [session_id, &self.owner],
@@ -5718,6 +5729,19 @@ impl Store {
         revision: i64,
     ) -> Result<Vec<EventDto>> {
         let conn = self.view_conn();
+        self.view_events_between_in(&conn, session_id, after, until, limit, revision)
+    }
+
+    /// `view_events_between` on a connection already held.
+    pub(crate) fn view_events_between_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        after: i64,
+        until: i64,
+        limit: u32,
+        revision: i64,
+    ) -> Result<Vec<EventDto>> {
         let mut stmt = conn.prepare(EVENTS_BETWEEN)?;
         let rows = stmt.query_map(
             params![session_id, after, until, self.owner, limit, revision],
@@ -5726,7 +5750,7 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let mut event = row?.event(session_id)?;
-            crate::acp_view::enrich(&conn, &self.owner, &mut event)?;
+            crate::acp_view::enrich(conn, &self.owner, &mut event)?;
             out.push(event);
         }
         Ok(out)
@@ -5760,6 +5784,31 @@ impl Store {
         pending_id: &str,
         between: impl FnOnce(),
     ) -> Result<Option<hennery_view::Item>> {
+        let mut conn = self.view_conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let item = self.question_snapshot_in_between(&tx, session_id, pending_id, between)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// `question_snapshot` on the caller's connection, in the caller's
+    /// transaction: a page's reads share one snapshot.
+    pub(crate) fn question_snapshot_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        pending_id: &str,
+    ) -> Result<Option<hennery_view::Item>> {
+        self.question_snapshot_in_between(conn, session_id, pending_id, || {})
+    }
+
+    fn question_snapshot_in_between(
+        &self,
+        tx: &Connection,
+        session_id: &str,
+        pending_id: &str,
+        between: impl FnOnce(),
+    ) -> Result<Option<hennery_view::Item>> {
         use hennery_view::{Body, Item, Question, group_key, question_id};
         if [session_id, pending_id]
             .iter()
@@ -5767,8 +5816,6 @@ impl Store {
         {
             return Ok(None);
         }
-        let mut conn = self.view_conn();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
         let owned: bool = tx.query_row(
             "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner_id = ?2 AND lifecycle != 'deleted')",
             [session_id, &self.owner],
@@ -5810,11 +5857,12 @@ impl Store {
         let item = Item {
             id: question_id(pending_id),
             version,
+            first_event_id: opened,
             ts,
             turn_id: group.map(|(start, turn)| group_key(start, turn.as_deref())),
+            entry: None,
             body: Body::Question(Question::from_pending(&record)),
         };
-        tx.commit()?;
         Ok(Some(item))
     }
 

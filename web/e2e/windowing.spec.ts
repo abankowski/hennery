@@ -14,8 +14,8 @@
 //   first page. Its stream is held open and never sends. The session list
 //   beside it holds that one session; its stream is held open too.
 // - First render: from the page's response to two frames after the window
-//   is in the DOM: the newest `TAIL` items and, past them, "Load earlier".
-// - Reveal: "Load earlier" clicked until none is left, each click timed
+//   is in the DOM: the newest `TAIL` items and, past them, "Load older entries".
+// - Reveal: "Load older entries" clicked until none is left, each click timed
 //   from the click to two frames after its rows are in; the cost of
 //   showing every one of the N items, `TAIL` at a time.
 // - Scrolling, once all N rows are shown: 240 frames of 400 px each from
@@ -141,7 +141,7 @@ async function serve(page: Page, items: Raw[]): Promise<Served> {
 }
 
 /** Installed before the app: the time the page's response came, the time
- *  the `want`th child of the transcript (its window, and "Load earlier"
+ *  the `want`th child of the transcript (its window, and "Load older entries"
  *  past `TAIL`) was painted, and every long task. */
 function probe(want: number) {
   const m = { longtasks: [] as [number, number][], t0: 0, t1: 0 }
@@ -167,18 +167,18 @@ function probe(want: number) {
   requestAnimationFrame(tick)
 }
 
-/** "Load earlier" clicked until none is left: how long each click took to
+/** "Load older entries" clicked until none is left: how long each click took to
  *  paint its rows, and the long tasks meanwhile. */
 async function revealAll(page: Page) {
   return page.evaluate(async () => {
     const m = (window as unknown as { __m: { longtasks: [number, number][] } }).__m
     const frame = () => new Promise<number>((r) => requestAnimationFrame(r))
     const inner = document.querySelector('.transcript-inner') as HTMLElement
-    const rows = () => inner.querySelectorAll(':scope > :not(.load-earlier)').length
+    const rows = () => inner.querySelectorAll(':scope > :not(.history-head)').length
     const clicks: number[] = []
     const from = performance.now()
     for (;;) {
-      const button = inner.querySelector('.load-earlier button') as HTMLButtonElement | null
+      const button = inner.querySelector('.history-head .load-older button') as HTMLButtonElement | null
       if (!button) break
       const before = rows()
       const t = performance.now()
@@ -186,7 +186,7 @@ async function revealAll(page: Page) {
       // More rows, or a reveal the scroll handler made itself: either way
       // the count grows. 600 frames without one is a failure.
       for (let i = 0; rows() <= before; i++) {
-        if (i === 600) throw new Error(`"Load earlier" showed nothing more after ${before} rows`)
+        if (i === 600) throw new Error(`"Load older entries" showed nothing more after ${before} rows`)
         await frame()
       }
       await frame()
@@ -274,9 +274,9 @@ for (const slowdown of [1, 4]) {
             heapMB: ((performance as unknown as { memory?: { usedJSHeapSize: number } }).memory?.usedJSHeapSize ?? 0) / 2 ** 20,
           }
         })
-        // The window: the newest TAIL rows, and "Load earlier" past them.
-        expect(await page.locator('.transcript-inner > :not(.load-earlier)').count()).toBe(shown)
-        expect(await page.locator('.transcript-inner > .load-earlier').count()).toBe(n > TAIL ? 1 : 0)
+        // The window: the newest TAIL rows, and "Load older entries" past them.
+        expect(await page.locator('.transcript-inner > :not(.history-head)').count()).toBe(shown)
+        expect(await page.locator('.transcript-inner > .history-head').count()).toBe(n > TAIL ? 1 : 0)
         const reveal = await revealAll(page)
         // Every row shown, `TAIL` at a time (a reveal the scroll handler
         // made itself saves a click).

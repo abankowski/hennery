@@ -1,13 +1,15 @@
 // One hat's page (redesign 2026-12 §9, `SettingsHat`): what is different in
 // it. Working with other sessions (child sessions, access to the hat's
-// other sessions), the agents in it with a way to their pages, and what
-// its notifications show. Each row saves as it changes; the collaboration
-// rows are confirmed first.
+// other sessions), the agents in it with a way to their pages, how much
+// of a long turn its sessions' transcripts load (§5.1), and what its
+// notifications show. Each row saves as it changes; the collaboration
+// rows are confirmed first, the history limit by the server's step-up.
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { sessionDefaults } from '../../api/defaults'
 import { sessionTools, setSessionTools } from '../../api/delegation'
 import { policies as listPolicies, savePolicy } from '../../api/device'
 import { ApiFailure, messageOf, StepUpCancelled } from '../../api/errors'
+import { hatHistory, setHatHistory } from '../../api/manage'
 import { peerPolicy, setPeerPolicy } from '../../api/peers'
 import { useClient } from '../../app-client'
 import { Button, Icon } from '../../components/ui'
@@ -21,7 +23,7 @@ import { Text, visible } from '../../lib/text'
 import { Link } from '../../router'
 import { sourceAgents } from '../../components/AgentSourcePolicies'
 import { sourcePolicyLabel } from '../../components/McpSourcePolicy'
-import { Group, HatDot, Outcome, Row, SettingsPage, SwitchRow } from './shared'
+import { Group, HatDot, Outcome, Row, Seg, SettingsPage, SwitchRow } from './shared'
 
 /** The agents a hat can hold values for: the known two, those with an
  *  override, and those the live hosts deliver MCP to. */
@@ -38,6 +40,7 @@ export default function Hat({ hat, hosts, push, banner }: { hat: HatItem; hosts:
     <AutoContinue key={`limits-${hat.id}`} hat={hat} />
     <Collaboration key={hat.id} hat={hat} />
     <Agents key={`a-${hat.id}`} hat={hat} hosts={hosts} />
+    <History key={`h-${hat.id}`} hat={hat} />
     {push && <Notifications key={`n-${hat.id}`} hat={hat} />}
   </SettingsPage>
 }
@@ -140,6 +143,81 @@ function Agents({ hat, hosts }: { hat: HatItem; hosts: HostItem[] | null }) {
     {agents.map(agent => <Row key={agent} title={<Text>{agentLabel(agent)}</Text>} hint={<Text>{words(agent)}</Text>}>
       <Link to={`/settings/agents/${encodeURIComponent(agent)}?hat=${encodeURIComponent(hat.id)}`} className="btn btn-secondary btn-sm" aria-label={`Open ${visible(agentLabel(agent))}`}>Open</Link>
     </Row>)}
+  </Group>
+}
+
+/** The limit's presets, and what the switch turns on with. */
+export const HISTORY_PRESETS = [1000, 2000, 5000] as const
+export const HISTORY_DEFAULT = 2000
+export const HISTORY_MIN = 100
+export const HISTORY_MAX = 100_000
+type Preset = `${(typeof HISTORY_PRESETS)[number]}` | 'custom'
+
+/** How much of a long turn the hat's sessions load by themselves
+ *  (redesign 2026-12 §5.1, board `SettingsHatHistory`): off, or a limit of
+ *  entries per turn, a preset or a number of one's own, 100 to 100,000.
+ *  The switch saves the default; a preset saves at once; the number
+ *  saves when left or entered. Nothing is deleted by any of it. */
+function History({ hat }: { hat: HatItem }) {
+  const client = useClient()
+  const history = useResource(() => hatHistory(client, hat.id), [client, hat.id])
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
+  const [custom, setCustom] = useState<string | null>(null)
+  const [fieldError, setFieldError] = useState<string | null>(null)
+  const live = useRef(true)
+  useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  const limit = history.data?.entries_per_turn ?? null
+  const save = async (next: number | null) => {
+    if (busy || hat.purging) return
+    setBusy(true); setError(null)
+    try {
+      const saved = await setHatHistory(client, hat.id, next)
+      if (!live.current) return
+      history.set(saved)
+      if (saved.entries_per_turn !== next) setError('The collector did not save the requested limit.')
+    } catch (err) {
+      if (!live.current) return
+      if (err instanceof StepUpCancelled) setError('Change cancelled. The saved setting is unchanged.')
+      else if (err instanceof ApiFailure && err.code === 'hat_purging') setError('This hat is being deleted. Its settings are read-only.')
+      else if (err instanceof ApiFailure && err.code === 'invalid_limit') setError(`The limit must be a whole number from ${HISTORY_MIN.toLocaleString('en-US')} to ${HISTORY_MAX.toLocaleString('en-US')}.`)
+      else setError(`The limit could not be saved. ${messageOf(err)}`)
+    } finally { if (live.current) setBusy(false) }
+  }
+  const preset: Preset = custom !== null || (limit !== null && !(HISTORY_PRESETS as readonly number[]).includes(limit)) ? 'custom' : `${(limit ?? HISTORY_DEFAULT) as (typeof HISTORY_PRESETS)[number]}`
+  const choose = (value: Preset) => {
+    setFieldError(null)
+    if (value === 'custom') { setCustom(limit === null ? '' : String(limit)); return }
+    setCustom(null)
+    void save(Number(value))
+  }
+  const commitCustom = () => {
+    if (custom === null) return
+    const value = Number(custom.trim())
+    if (custom.trim() === '' || !Number.isInteger(value) || value < HISTORY_MIN || value > HISTORY_MAX) {
+      setFieldError(`A whole number from ${HISTORY_MIN.toLocaleString('en-US')} to ${HISTORY_MAX.toLocaleString('en-US')}.`)
+      return
+    }
+    setFieldError(null)
+    if (value !== limit) void save(value)
+  }
+  const off = busy || hat.purging
+  return <Group title="Conversation history" hint="How much of a long turn Hennery loads. Nothing is deleted." label={`Conversation history in ${visible(hat.name)}`}>
+    {history.error && <Row title="The history limit could not be read" hint={<Text>{history.error}</Text>}><Button small variant="ghost" onClick={history.reload}>Retry history</Button></Row>}
+    {!history.data && !history.error && <Row title="Loading the history limit…" />}
+    {history.data && <>
+      <SwitchRow title="Limit entries per turn" hint="Older entries stop loading at the limit. You can still load the rest." checked={limit !== null} disabled={off} onChange={on => { setCustom(null); setFieldError(null); void save(on ? HISTORY_DEFAULT : null) }} />
+      {limit !== null && <Row title="Entries per turn" hint="An entry is a message, a tool call or a question. The newest ones always show." className="sp-history-row">
+        <div className="sp-history-choice">
+          <Seg label="Entries per turn" value={preset} disabled={off} onChange={choose} options={[...HISTORY_PRESETS.map(n => ({ value: `${n}` as Preset, label: n.toLocaleString('en-US') })), { value: 'custom' as Preset, label: 'Custom' }]} />
+          {preset === 'custom' && <div className="sp-history-custom">
+            <input type="number" className="text-input" aria-label="Custom entries per turn" inputMode="numeric" min={HISTORY_MIN} max={HISTORY_MAX} step={100} disabled={off} value={custom ?? String(limit)} aria-invalid={fieldError ? true : undefined} aria-describedby={fieldError ? 'sp-history-error' : undefined}
+              onChange={e => { setCustom(e.target.value); setFieldError(null) }} onBlur={commitCustom} onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); commitCustom() } }} />
+            {fieldError && <span className="ui-error" id="sp-history-error">{fieldError}</span>}
+          </div>}
+        </div>
+      </Row>}
+    </>}
+    {error && <div className="ui-row"><Outcome error={error} /></div>}
   </Group>
 }
 

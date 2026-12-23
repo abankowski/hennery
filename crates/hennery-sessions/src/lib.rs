@@ -38,6 +38,7 @@ pub mod family;
 pub mod files;
 pub mod forget;
 pub mod hats;
+pub mod history;
 pub mod hosts;
 pub mod hub;
 pub mod idle_hold;
@@ -219,6 +220,7 @@ pub async fn serve_on(listeners: Vec<tokio::net::TcpListener>, state: AppState) 
     external_control::after_startup(&state);
     offline::after_startup(&state);
     sweep::after_startup(&state);
+    history::after_startup(&state);
     work_runner::start(&state);
     serve_all(listeners, router(state.clone()), state.shutdown.clone()).await
 }

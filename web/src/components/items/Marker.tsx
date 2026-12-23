@@ -6,7 +6,6 @@ import { messageOf } from '../../api/errors'
 // behind a disclosure, as text.
 import type { MarkerKind } from '../../generated/view'
 import { clockTime } from '../../lib/time'
-import { CutNote } from './parts'
 import type { ItemEnv, ItemOf } from './types'
 
 type MarkerItem = ItemOf<'marker'>
@@ -142,7 +141,7 @@ export default function Marker({ item, env }: { item: MarkerItem; env: ItemEnv }
           <pre>{item.text}</pre>
         </details>
       )}
-      {item.marker === 'elided' && <CutNote sessionId={env.sessionId}>The rest is in the session’s events.</CutNote>}
+      {item.marker === 'elided' && <p className="item-note">Scroll up to load the rest of this turn.</p>}
     </div>
   )
 }

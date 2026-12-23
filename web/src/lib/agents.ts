@@ -1,6 +1,7 @@
 // Which agents a host can start (frontend spec §7). Everything the New
 // Session form knows about a host's agents comes through `agentsFor`.
 import type { Client } from '../api/client'
+import type { HostItem } from '../generated/protocol'
 import { agentLabel } from './agent'
 
 // LOCAL TYPES: these mirror the shape of 4d's `GET /api/hosts/{id}/agents`
@@ -108,4 +109,14 @@ export function agentOptions(agents: AgentInfo[]): AgentOption[] {
       label: agentLabel(a.agent),
       ...(a.auth === 'missing' ? { disabled: a.note || 'Not signed in on this host.' } : {}),
     }))
+}
+
+/** The other agents a host can start, for "Use <agent> instead" on a
+ *  session that failed (redesign 2026-12 `SessionFailed`): the agents the
+ *  host announced (`mcp_delivery` names one per agent), else the built-in
+ *  profiles `agentsFor` offers, without the session's own; two at most. */
+export function otherAgentsOf(host: Pick<HostItem, 'mcp_delivery'> | undefined, current: string): string[] {
+  const announced = Object.keys(host?.mcp_delivery ?? {})
+  const agents = announced.length > 0 ? announced : ['claude', 'codex']
+  return agents.filter(agent => agent !== current).slice(0, 2)
 }
