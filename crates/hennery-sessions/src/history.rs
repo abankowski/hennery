@@ -752,6 +752,7 @@ impl Store {
         let mut touched: Vec<(i64, i64)> = Vec::new();
         // The turns that ended in this batch, with when.
         let mut ended: Vec<(String, String)> = Vec::new();
+        let before = state.indexed_to;
         let mut last = state.indexed_to;
         let mut refold_from = None;
         for event in &events {
@@ -856,6 +857,19 @@ impl Store {
         state.fold_state = fold.state();
         write_state(tx, owner, session, &state)?;
         if let Some(at) = refold_from {
+            // Every admission not yet accounted for whose place is folded
+            // without it, not only the first met: the re-fold starts at
+            // the earliest of their places, since `admitted_to` moves
+            // past all of them (an admission of an earlier turn met after
+            // one of a later turn would never be folded in otherwise).
+            let earliest: Option<i64> = tx.query_row(
+                "SELECT MIN(json_extract(body, '$.display_at')) FROM events
+                 WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_steering' AND applied = 1
+                 AND event_id > ?3 AND event_id <= ?4 AND json_extract(body, '$.display_at') <= ?5",
+                params![owner, session, state.admitted_to, revision, before],
+                |r| r.get(0),
+            )?;
+            let at = earliest.map_or(at, |earliest| earliest.min(at));
             self.refold_group_in(tx, session, at, revision, &mut state)?;
             return Ok(Progress {
                 folded,
@@ -1792,6 +1806,61 @@ mod tests {
         assert_eq!(steering, vec![1, 3, 3 + i64::from(BATCH) + 51]);
         assert_eq!(db.store.catch_up("s").unwrap().folded, 0);
         assert_eq!(db.state("s").generation, 2);
+    }
+
+    /// Admissions of two turns in one revision, the later turn's met
+    /// first: the re-fold starts at the earlier turn, so both messages
+    /// show where their attempts were, in either order of admission.
+    #[test]
+    fn admissions_of_two_turns_in_one_revision_both_show_whichever_is_met_first() {
+        for later_first in [true, false] {
+            let db = Db::open();
+            db.session("s");
+            db.write("s", "user_turn", &turn("t1"));
+            db.write("s", "acp_update", &chunk("one"));
+            let attempt = |turn_id: &str, request_id: &str| {
+                db.write(
+                    "s",
+                    "steering_attempt",
+                    &json!({"request_id": request_id, "turn_id": turn_id, "content": [{"type": "text", "text": request_id}], "origin": {"kind": "operator"}}),
+                )
+            };
+            let a = attempt("t1", "ra");
+            db.write("s", "acp_update", &chunk("two"));
+            db.write("s", "user_turn", &turn("t2"));
+            db.write("s", "acp_update", &chunk("three"));
+            let b = attempt("t2", "rb");
+            db.write("s", "acp_update", &chunk("four"));
+            assert!(db.store.catch_up("s").unwrap().done);
+            let mut admissions = vec![("t1", "ra", a), ("t2", "rb", b)];
+            if later_first {
+                admissions.reverse();
+            }
+            for (turn_id, request_id, at) in admissions {
+                db.write(
+                    "s",
+                    "user_steering",
+                    &json!({"request_id": request_id, "turn_id": turn_id, "content": [{"type": "text", "text": request_id}],
+                            "origin": {"kind": "operator"}, "display_at": at}),
+                );
+            }
+            assert!(db.store.catch_up("s").unwrap().done);
+            let label = if later_first { "later first" } else { "earlier first" };
+            same(label, &db.entries("s"), &db.whole("s"));
+            let steering: Vec<(i64, Option<String>)> = db
+                .entries("s")
+                .iter()
+                .filter(|e| matches!(&e.item.body, hennery_view::Body::UserTurn { .. }))
+                .map(|e| (e.entry, e.item.turn_id.clone()))
+                .collect();
+            // t1's prompt, its admitted message, t2's prompt, its message.
+            assert_eq!(
+                steering.iter().map(|(_, turn)| turn.as_deref()).collect::<Vec<_>>(),
+                [Some("t1"), Some("t1"), Some("t2"), Some("t2")],
+                "{label}"
+            );
+            assert_eq!(db.state("s").admitted_to, db.store.revision("s").unwrap(), "{label}");
+        }
     }
 
     /// An entry a later turn changed (a question answered in the next
