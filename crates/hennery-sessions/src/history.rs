@@ -32,12 +32,14 @@
 
 use crate::AppState;
 use crate::store::Store;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use hennery_proto::rest::EventDto;
 use hennery_view::api::PageTurn;
 use hennery_view::{FOLD_VERSION, Fold, FoldState, Hydrate, Item, Window};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 use tokio::sync::broadcast::error::RecvError;
 
@@ -135,17 +137,50 @@ pub struct Entry {
     pub item: Item,
 }
 
+/// An index row that cannot be read back (a fold state or an item that
+/// does not parse): the session's index is rebuilt from its events
+/// (`Store::reset_index`), where any other error is tried again later.
+#[derive(Debug)]
+pub struct Corrupt(pub String);
+
+impl std::fmt::Display for Corrupt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Corrupt {}
+
+/// Whether the error is an index row that cannot be read back.
+pub fn is_corrupt(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| cause.downcast_ref::<Corrupt>().is_some())
+}
+
 /// The fold's `Hydrate` over the index: an item the window let go, as the
-/// index last wrote it, with a terminal's bytes.
+/// index last wrote it, with a terminal's bytes. The fold's hook cannot
+/// fail, so a read that does is kept (`failed`) and the item is withheld;
+/// the batch checks after each event and gives up with the error, rolling
+/// back, rather than fold the item again from nothing and write that over
+/// the good entry.
 struct Indexed<'a> {
     tx: &'a Transaction<'a>,
     owner: &'a str,
     session: &'a str,
+    failed: Rc<RefCell<Option<anyhow::Error>>>,
 }
 
 impl Hydrate for Indexed<'_> {
     fn hydrate(&self, id: &str) -> Option<(Item, Vec<u8>)> {
-        entry_item(self.tx, self.owner, self.session, id).ok().flatten()
+        match entry_item(self.tx, self.owner, self.session, id) {
+            Ok(kept) => kept,
+            Err(err) => {
+                let mut failed = self.failed.borrow_mut();
+                if failed.is_none() {
+                    *failed = Some(err.context(format!("reading the entry of {id} back")));
+                }
+                None
+            }
+        }
     }
 }
 
@@ -173,9 +208,15 @@ fn entry_item(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<O
         )
         .optional()?;
     match row {
-        Some((item, bytes)) => Ok(Some((serde_json::from_str(&item)?, bytes.unwrap_or_default()))),
+        Some((item, bytes)) => Ok(Some((parse_item(&item, id)?, bytes.unwrap_or_default()))),
         None => Ok(None),
     }
+}
+
+/// An entry's item from its stored text; one that does not parse is
+/// `Corrupt`.
+fn parse_item(text: &str, id: &str) -> Result<Item> {
+    serde_json::from_str(text).map_err(|err| Corrupt(format!("the entry of {id} does not parse: {err}")).into())
 }
 
 fn entry_number(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Option<i64>> {
@@ -203,7 +244,8 @@ fn state_in(tx: &Connection, owner: &str, session: &str) -> Result<Option<IndexS
             generation,
             indexed_to,
             next_entry,
-            fold_state: serde_json::from_str(&fold_state).context("the index's fold state")?,
+            fold_state: serde_json::from_str(&fold_state)
+                .map_err(|err| Corrupt(format!("the index's fold state of {session} does not parse: {err}")))?,
         }),
         None => None,
     })
@@ -271,6 +313,39 @@ impl Store {
             "DELETE FROM view_index_state WHERE owner_id = ?1 AND session_id = ?2",
             params![owner, session],
         )?;
+        Ok(())
+    }
+
+    /// Forget the session's index and start it over under the next
+    /// generation: for an index that cannot be read back (`Corrupt`).
+    /// Its generation is read on its own, so a state whose fold state
+    /// does not parse still moves on.
+    pub fn reset_index(&self, session_id: &str) -> Result<()> {
+        let owner = self.owner_id();
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let generation: i64 = tx
+            .query_row(
+                "SELECT generation FROM view_index_state WHERE owner_id = ?1 AND session_id = ?2",
+                params![owner, session_id],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        clear_entries(&tx, owner, session_id)?;
+        write_state(
+            &tx,
+            owner,
+            session_id,
+            &IndexState {
+                fold_version: i64::from(FOLD_VERSION),
+                generation: generation + 1,
+                indexed_to: 0,
+                next_entry: 1,
+                fold_state: FoldState::default(),
+            },
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -378,7 +453,13 @@ impl Store {
         }
         let events = self.view_events_between_in(tx, session, state.indexed_to, revision, budget, revision)?;
         let folded = events.len() as u32;
-        let hydrate = Indexed { tx, owner, session };
+        let failed = Rc::new(RefCell::new(None));
+        let hydrate = Indexed {
+            tx,
+            owner,
+            session,
+            failed: failed.clone(),
+        };
         let mut fold = Fold::windowed_from(Window::DEFAULT, hydrate, state.fold_state.clone());
         // Each item's number, and for one made in this batch, the event
         // that made it.
@@ -407,6 +488,9 @@ impl Store {
                 continue;
             }
             fold.apply(event, &unanswerable);
+            if let Some(err) = failed.borrow_mut().take() {
+                return Err(err.context(format!("indexing event {} of {session}", event.event_id)));
+            }
             for id in fold.touched() {
                 let entry = match numbers.get(id) {
                     Some(entry) => *entry,
@@ -429,7 +513,7 @@ impl Store {
             let entry = match numbers.get(&item.id) {
                 Some(entry) => *entry,
                 None => entry_number(tx, owner, session, &item.id)?
-                    .with_context(|| format!("entry {} handed out but never touched", item.id))?,
+                    .ok_or_else(|| Corrupt(format!("entry {} handed out but never touched", item.id)))?,
             };
             let group = item
                 .turn_id
@@ -597,7 +681,7 @@ impl Store {
             out.push(Entry {
                 entry,
                 group_id,
-                item: serde_json::from_str(&item)?,
+                item: parse_item(&item, &format!("#{entry}"))?,
             });
         }
         Ok(out)
@@ -1167,6 +1251,52 @@ mod tests {
             .unwrap();
         assert!(page.contains("\"tn:0\""));
         assert!(db.store.index_next(&[], BATCH).is_err());
+    }
+
+    /// An entry the window let go that cannot be read back when an event
+    /// changes it: the batch fails and leaves the index as it was, the
+    /// unreadable row included, rather than fold the item from nothing
+    /// and write that over it.
+    #[test]
+    fn an_entry_that_cannot_be_read_back_fails_the_batch_and_changes_nothing() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write("s", "acp_update", &tool("call-0", "pending"));
+        for n in 1..=(hennery_view::cap::WINDOW_MAX_ITEMS + 100) {
+            db.write("s", "acp_update", &tool(&format!("call-{n}"), "completed"));
+        }
+        assert!(db.store.catch_up("s").unwrap().done);
+        let before = db.state("s");
+        let conn = db.conn();
+        conn.execute(
+            "UPDATE view_entries SET item = 'not json' WHERE session_id = 's' AND item_id = 't1:tool:call-0'",
+            [],
+        )
+        .unwrap();
+        // The call completes: the fold needs the item back from the index.
+        db.write("s", "acp_update", &tool("call-0", "completed"));
+        let err = db.store.catch_up("s").unwrap_err();
+        assert!(is_corrupt(&err), "{err:#}");
+        assert!(
+            err.to_string().contains("call-0") || format!("{err:#}").contains("call-0"),
+            "{err:#}"
+        );
+        assert_eq!(db.state("s"), before, "the batch was rolled back");
+        let kept: String = conn
+            .query_row(
+                "SELECT item FROM view_entries WHERE session_id = 's' AND item_id = 't1:tool:call-0'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(kept, "not json");
+        // Reset, the index is built again from the events and holds the
+        // completion.
+        db.store.reset_index("s").unwrap();
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert_eq!(db.state("s").generation, before.generation + 1);
+        same("rebuilt", &db.entries("s"), &db.whole("s"));
     }
 
     #[test]
