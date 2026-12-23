@@ -1190,6 +1190,62 @@ async fn a_start_fills_its_configuration_from_the_hat_and_then_from_all_hats() {
         Some(&hennery_proto::frames::ConfigValue::Bool(true))
     );
     drop(call);
+
+    // The host's saved catalogue for the folder no longer offers fast or the
+    // shared model: those are left to the agent, as the launcher leaves them;
+    // the mode, of the security profile, is still requested.
+    use hennery_proto::delegation_host::{CatalogFreshness, HostCatalog, SecurityClassification};
+    collector
+        .state
+        .store
+        .save_runtime_catalog(
+            HOST,
+            &acme,
+            "/home/me/acme",
+            &HostCatalog {
+                agent: "fake".into(),
+                adapter_revision: "r1".into(),
+                config_options: vec![
+                    json!({"id":"model","type":"select","options":[{"value":"small"}]}),
+                    json!({"id":"mode","type":"select","options":[{"value":"default"}]}),
+                    json!({"id":"effort","type":"select","options":[{"value":"low"},{"value":"high"}]}),
+                ],
+                defaults: Default::default(),
+                security: SecurityClassification {
+                    known: true,
+                    axes: [(
+                        "mode".to_string(),
+                        vec![hennery_proto::frames::ConfigValue::Id("default".into())],
+                    )]
+                    .into_iter()
+                    .collect(),
+                },
+                freshness: CatalogFreshness::Fresh,
+                saved_at: None,
+            },
+        )
+        .unwrap();
+    let call = send(
+        &collector,
+        "POST",
+        "/api/sessions",
+        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/acme" }),
+    );
+    host.answer("/home/me/acme", true).await;
+    let CollectorFrame::StartSession { config, .. } = host.next().await else {
+        panic!("expected a start");
+    };
+    assert_eq!((config.model, config.mode.as_deref()), (None, Some("hat-mode")));
+    assert_eq!(
+        config.axes,
+        [(
+            "effort".to_string(),
+            hennery_proto::frames::ConfigValue::Id("low".into())
+        )]
+        .into_iter()
+        .collect()
+    );
+    drop(call);
 }
 
 /// Plan 5c decision 2: a start is refused before any session exists when

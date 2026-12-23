@@ -306,7 +306,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await expect(more.getByRole('link')).toHaveCount(13)
     await more.getByRole('link', { name: /^Codex/ }).click()
     await expect(visual.getByRole('heading', { name: 'Codex', exact: true })).toBeVisible()
-    await expect(visual.getByText('Values for all hats cannot be set in Hennery yet. Every hat follows the host it runs on, unless you set a value for that hat.', { exact: true })).toBeVisible()
+    await expect(visual.getByRole('region', { name: 'Codex for all hats', exact: true }).getByRole('heading', { name: 'For all hats', exact: true })).toBeVisible()
     defaults = false
     await visual.goto(collector.origin + '/new')
     const launcher = visual.getByRole('dialog', { name: 'New session', exact: true })

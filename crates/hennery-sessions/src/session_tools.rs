@@ -183,7 +183,11 @@ pub async fn execute(
             }
             if let Some(defaults) = state.hosts.effective_session_defaults(caller.hat_id(), agent)? {
                 if standalone {
-                    crate::api::fill_defaults(&mut args.config, defaults, false);
+                    crate::api::fill_defaults(
+                        &mut args.config,
+                        crate::api::offered_defaults(&catalog, defaults),
+                        false,
+                    );
                 } else {
                     // Child model/mode inheritance and catalog axes stay independent
                     // of launcher defaults; ACP protocol follows the target hat/agent.
