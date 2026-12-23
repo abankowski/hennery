@@ -280,7 +280,17 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
     if (at < start) setPinned({ id: items[at].id, loads })
     return true
   }
-  return { visible, held: start, reveal, revealTo }
+  /** Back to the tail once more than twice `size` rows are shown (the
+   *  reader came back to the end after a jump or a long way up): the rows
+   *  above stay held, so the way up is a reveal, not a load. `false` when
+   *  the window is small enough as it is. */
+  const collapse = (): boolean => {
+    const tail = Math.max(0, items.length - size)
+    if (start >= tail || items.length - start <= 2 * size) return false
+    setPinned({ id: items[tail].id, loads })
+    return true
+  }
+  return { visible, held: start, reveal, revealTo, collapse }
 }
 
 /** The hat's limit over the first loaded turn (redesign 2026-12 §5.1):
@@ -420,6 +430,10 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     setJumpTarget(null)
   }, [jumpTarget, s.items, win])
   const scrolled = useCallback(() => setScrollTarget(null), [])
+  // Back at the end with a window grown by a jump or a long way up: the
+  // window goes back to the tail (the rows stay held), unless a jump's
+  // row is still on its way.
+  const backAtEnd = useCallback(() => { if (!scrollTarget && !jumpTarget) win.collapse() }, [scrollTarget, jumpTarget, win])
   const loadEarlier = useCallback(() => {
     if (win.reveal(limit.behind)) return
     if (limit.reached || s.olderError || s.loadingOlder || s.jump) return
@@ -713,6 +727,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
         autoLoad={head.kind === 'older' && !s.loadingOlder}
         loadEarlier={loadEarlier}
         onTop={setTopId}
+        onEnd={backAtEnd}
         head={<HistoryHead state={head} onLoadOlder={loadEarlier} onRetry={() => void s.retryOlder()} onStopJump={s.cancelJump} />}
         scrollTo={scrollTarget}
         onScrolled={scrolled}
@@ -783,6 +798,8 @@ interface ScrollerProps {
   loadEarlier: () => void
   /** The row at the top of the view changed: its item's id, or none. */
   onTop?: (id: string | null) => void
+  /** The reader came back to the end (by scrolling, or by the pill). */
+  onEnd?: () => void
   /** What stands above the oldest row (`HistoryHead`). */
   head?: React.ReactNode
   /** What lies over the top of the view (the turn's strip). Over it, not
@@ -834,7 +851,7 @@ function topRow(el: HTMLElement): { row: HTMLElement; top: number } | null {
  *  as much as the anchor did. Where nothing is laid out (jsdom), the
  *  content's height stands in for rows going in above. The browser's own
  *  anchoring is off (`overflow-anchor: none`): it would move twice. */
-function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, top, scrollTo, onScrolled, children }: ScrollerProps) {
+function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top, scrollTo, onScrolled, children }: ScrollerProps) {
   const ref = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -920,8 +937,10 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, top, scrol
   const onScroll = () => {
     const el = ref.current
     if (!el) return
+    const wasEnd = atEnd.current
     atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - STICK_PX
     if (atEnd.current && fresh) setFresh(0)
+    if (atEnd.current && !wasEnd) onEnd?.()
     remember()
     if (el.scrollTop < Math.max(TOP_PX, el.clientHeight) && autoLoad) loadEarlier()
   }
@@ -931,6 +950,7 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, top, scrol
     if (!el) return
     atEnd.current = true
     setFresh(0)
+    onEnd?.()
     if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
     else el.scrollTop = el.scrollHeight
   }

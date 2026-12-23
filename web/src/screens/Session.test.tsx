@@ -661,6 +661,32 @@ describe('the tail window', () => {
     expect(s.of(PAGE)).toHaveLength(1)
   })
 
+  it('goes back to the tail when the reader comes back to the end with more than twice the window shown', async () => {
+    const s = server({ pages: [() => json(page(rows(15, 't5')))] })
+    render(<SessionView id={ID} tail={4} timing={FAST} />, { wrapper: s.wrapper })
+    await screen.findByText('t5-14')
+    const earlier = () => fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
+    earlier()
+    await screen.findByText('t5-7')
+    expect(shown()).toHaveLength(8)
+    // Away from the end and back: twice the window is not too much.
+    scrollTo(300)
+    scrollTo(8 * ROW - VIEW)
+    expect(shown()).toHaveLength(8)
+    earlier()
+    await screen.findByText('t5-3')
+    expect(shown()).toHaveLength(12)
+    // Back at the end with three windows shown: the tail again, at the end.
+    scrollTo(300)
+    scrollTo(12 * ROW - VIEW)
+    await waitFor(() => expect(shown()).toEqual(['t5-11', 't5-12', 't5-13', 't5-14']))
+    expect(scroller().scrollTop).toBe(4 * ROW - VIEW)
+    // The rows are still held: the way up is a reveal, not a fetch.
+    earlier()
+    await screen.findByText('t5-7')
+    expect(s.of(PAGE)).toHaveLength(1)
+  })
+
   it('pins its first row by id: a new item at the end leaves it, and shows while at the end', async () => {
     const s = server({ pages: [() => json(page(rows(6, 't5')))] })
     render(<SessionView id={ID} tail={4} timing={FAST} />, { wrapper: s.wrapper })
