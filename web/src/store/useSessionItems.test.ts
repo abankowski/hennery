@@ -893,6 +893,49 @@ describe('useSessionItems by entries', () => {
     expect(result.current.items.map(i => i.id)).toEqual([...range(51, 250).map(i => i.id), 'e251'])
   })
 
+  it('a page read again while items kept aside were let go once more is not applied either, and “Try again” asks for it', async () => {
+    const all = range(1, 250)
+    const first = deferred<Response>(), second = deferred<Response>()
+    let reads = 0
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        if (before === null) return json(entryPage(all.slice(-100)))
+        reads++
+        if (reads === 1) return first.promise
+        if (reads === 2) return second.promise
+        return json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))
+      },
+    })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    act(() => { void result.current.loadOlder() })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(true))
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`x${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${10 + i}`)
+      s.streams[0].event('item', at('e251', 251), 'e1:300')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e251'))
+    await act(async () => { first.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(reads).toBe(2))
+    // Items aside go once more while the page is read again.
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`y${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${400 + i}`)
+      s.streams[0].event('item', at('e252', 252), 'e1:700')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e252'))
+    await act(async () => { second.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false))
+    // Neither read is applied: the page may lack a change of the items let go.
+    expect(result.current.olderError).toBe(true)
+    expect(result.current.items[0].id).toBe('e151')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100&before=c151'])
+    await act(() => result.current.retryOlder())
+    expect(s.entriesOf().map(u => u.search).at(-1)).toBe('?entries=100&before=c151')
+    expect(result.current.olderError).toBe(false)
+    expect(result.current.items[0].id).toBe('e51')
+  })
+
   it('a page read while items kept aside were let go is read again, once', async () => {
     const all = range(1, 250)
     const held = deferred<Response>()
