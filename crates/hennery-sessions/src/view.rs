@@ -726,10 +726,14 @@ pub(crate) fn read_entry_page_in(
         page.push_str(&format!(",\"before\":{}", serde_json::to_string(&before)?));
     }
     page.push_str(&format!(
-        ",\"entries\":{},\"generation\":{}}}",
+        ",\"entries\":{},\"generation\":{}",
         state.next_entry - 1,
         state.generation
     ));
+    if let Some(limit) = store.session_history_limit_in(conn, id)? {
+        page.push_str(&format!(",\"limit\":{limit}"));
+    }
+    page.push('}');
     Ok(EntryRead::Page(page))
 }
 

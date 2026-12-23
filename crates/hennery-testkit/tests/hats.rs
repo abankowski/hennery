@@ -8,12 +8,13 @@ use hennery_kernel::hosts::{Enrollment, Hosts};
 use hennery_kernel::operator::Operator;
 use hennery_kernel::secret::unix_now;
 use hennery_proto::rest::{
-    ApiError, CreateHatRequest, HatItem, HostItem, PathRuleInput, PathRuleItem, PathRulesRequest, SetupRequest,
-    UpdateHatRequest, UpdateHostRequest,
+    ApiError, CreateHatRequest, HatHistory, HatItem, HostItem, PathRuleInput, PathRuleItem, PathRulesRequest,
+    SetupRequest, UpdateHatRequest, UpdateHostRequest,
 };
 use hennery_sessions::AppState;
 use hennery_sessions::store::Store;
 use hennery_testkit::{OWNER_PASSWORD, PUBLIC_URL};
+use serde_json::json;
 use std::net::SocketAddr;
 
 /// Valid Ed25519 public keys (RFC 8032 §7.1, tests 1 to 3).
@@ -26,6 +27,7 @@ const KEYS: [&str; 3] = [
 struct Collector {
     addr: SocketAddr,
     state: AppState,
+    db: std::path::PathBuf,
     _dir: tempfile::TempDir,
 }
 
@@ -43,7 +45,12 @@ impl Collector {
             Operator::open(&db).unwrap(),
         );
         tokio::spawn(hennery_sessions::serve(listener, state.clone()));
-        Self { addr, state, _dir: dir }
+        Self {
+            addr,
+            state,
+            db,
+            _dir: dir,
+        }
     }
 
     fn url(&self, path: &str) -> String {
@@ -325,4 +332,142 @@ async fn hat_routes_need_the_operator() {
             .unwrap();
         assert_eq!(code_of(resp).await, (401, "unauthenticated".into()), "{method} {path}");
     }
+}
+
+/// A hat's history limit (`GET/PUT /api/hats/{id}/history`; slice 9):
+/// off by default, a whole number from 100 to 100,000 or `null`, both
+/// ends taken, shown on the hat wherever it is served, and gone with the
+/// hat's row as a purge removes it. The table refuses what the API does.
+#[tokio::test]
+async fn a_hats_history_limit_is_off_by_default_bounded_shown_and_gone_with_the_hat() {
+    let c = Collector::start().await;
+    let acme: HatItem = c.create("Acme", None).await.json().await.unwrap();
+    assert_eq!(acme.history_limit, None);
+    let path = format!("/api/hats/{}/history", acme.id);
+    let get = || async {
+        let resp = c.client().get(c.url(&path)).send().await.unwrap();
+        assert_eq!(resp.status(), 200);
+        resp.json::<HatHistory>().await.unwrap().entries_per_turn
+    };
+    let put = |body: serde_json::Value| c.client().put(c.url(&path)).json(&body).send();
+    assert_eq!(get().await, None);
+    for bad in [
+        json!({"entries_per_turn": 99}),
+        json!({"entries_per_turn": 100_001}),
+        json!({"entries_per_turn": 1000.5}),
+        json!({"entries_per_turn": "1000"}),
+        json!({"entries_per_turn": true}),
+        json!({"entries_per_turn": -1000}),
+    ] {
+        assert_eq!(
+            code_of(put(bad.clone()).await.unwrap()).await,
+            (400, "invalid_limit".into()),
+            "{bad}"
+        );
+    }
+    assert_eq!(get().await, None, "a refused limit changes nothing");
+    for limit in [100, 100_000, 2000] {
+        let resp = put(json!({"entries_per_turn": limit})).await.unwrap();
+        assert_eq!(resp.status(), 200);
+        assert_eq!(resp.json::<HatHistory>().await.unwrap().entries_per_turn, Some(limit));
+        assert_eq!(get().await, Some(limit));
+    }
+    // On the hat: listed, and as a change answers.
+    let hats: Vec<HatItem> = c
+        .client()
+        .get(c.url("/api/hats"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let listed = hats.iter().find(|hat| hat.id == acme.id).unwrap();
+    assert_eq!(listed.history_limit, Some(2000));
+    assert!(hats.iter().all(|hat| hat.id == acme.id || hat.history_limit.is_none()));
+    let changed: HatItem = c
+        .client()
+        .patch(c.url(&format!("/api/hats/{}", acme.id)))
+        .json(&UpdateHatRequest {
+            mcp_source_overrides: None,
+            mcp_source_policy: None,
+            name: Some("Acme Corp".into()),
+            colour: None,
+            default_for_new_hosts: None,
+        })
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(changed.history_limit, Some(2000));
+    // An unknown hat.
+    for resp in [
+        c.client()
+            .get(c.url("/api/hats/hat-nope/history"))
+            .send()
+            .await
+            .unwrap(),
+        c.client()
+            .put(c.url("/api/hats/hat-nope/history"))
+            .json(&json!({"entries_per_turn": 1000}))
+            .send()
+            .await
+            .unwrap(),
+    ] {
+        assert_eq!(code_of(resp).await, (404, "not_found".into()));
+    }
+    // `null`, or no field, clears it.
+    let resp = put(json!({"entries_per_turn": null})).await.unwrap();
+    assert_eq!(resp.status(), 200);
+    assert_eq!(resp.json::<HatHistory>().await.unwrap().entries_per_turn, None);
+    assert_eq!(get().await, None);
+    assert_eq!(put(json!({"entries_per_turn": 5000})).await.unwrap().status(), 200);
+    assert_eq!(put(json!({})).await.unwrap().status(), 200);
+    assert_eq!(get().await, None);
+    assert_eq!(
+        code_of(put(json!({"entries_per_turn": 5000, "x": 1})).await.unwrap()).await,
+        (422, "invalid_body".into()),
+        "an unknown field"
+    );
+    // Gone with the hat's row, as the purge removes it last.
+    assert_eq!(put(json!({"entries_per_turn": 5000})).await.unwrap().status(), 200);
+    let conn = rusqlite::Connection::open(&c.db).unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    let rows = || {
+        conn.query_row("SELECT COUNT(*) FROM hat_history", [], |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    assert_eq!(rows(), 1);
+    conn.execute("DELETE FROM hats WHERE id = ?1", [&acme.id]).unwrap();
+    assert_eq!(rows(), 0);
+    // The table refuses what the API refuses.
+    let owner = c.state.store.owner_id().to_string();
+    let hats: Vec<String> = conn
+        .prepare("SELECT id FROM hats WHERE owner_id = ?1")
+        .unwrap()
+        .query_map([&owner], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let other = hats.first().expect("the default hat");
+    for bad in [99, 100_001] {
+        assert!(
+            conn.execute(
+                "INSERT INTO hat_history(owner_id, hat_id, entries_per_turn) VALUES (?1, ?2, ?3)",
+                rusqlite::params![owner, other, bad],
+            )
+            .is_err(),
+            "{bad}"
+        );
+    }
+    assert!(
+        conn.execute(
+            "INSERT INTO hat_history(owner_id, hat_id, entries_per_turn) VALUES (?1, 'hat-nope', 1000)",
+            [&owner],
+        )
+        .is_err(),
+        "a hat that does not exist"
+    );
 }

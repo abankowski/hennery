@@ -1579,7 +1579,21 @@ purging: boolean,
  * serves it; a client may add `?v=<logo>` to that URL so a new logo is
  * a new URL to its cache.
  */
-logo?: string | undefined, };
+logo?: string | undefined,
+/**
+ * How many entries of one turn the transcript loads by itself in the
+ * hat's sessions (`PUT /api/hats/{id}/history`); absent without a
+ * limit, the default.
+ */
+history_limit?: number | undefined, };
+
+/**
+ * `GET/PUT /api/hats/{id}/history`: how many entries of one turn the
+ * transcript loads by itself in the hat's sessions, a whole number from
+ * 100 to 100,000, or `null` for no limit. The limit is the client's: the
+ * collector keeps every entry and serves any page asked for.
+ */
+export type HatHistory = { entries_per_turn: number | null, };
 
 /**
  * `GET /api/hats/{id}/purge` (kernel spec §5.5; plan 9c decision 11, A13):

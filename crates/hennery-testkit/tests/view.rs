@@ -3499,6 +3499,47 @@ fn same_history(label: &str, got: &[Item], want: &[Item]) {
     }
 }
 
+/// An entry page tells the hat's history limit (`limit`, slice 9) when
+/// the session's hat has one, and nothing otherwise: what the client stops
+/// loading a turn at is the hat's setting, read with the page.
+#[tokio::test]
+async fn an_entry_page_tells_the_hats_history_limit() {
+    let collector = Collector::start().await;
+    let owner = collector.owner();
+    collector.session(&owner, "s");
+    collector.write(&owner, "s", "user_turn", &turn("t1"));
+    assert_eq!(collector.entry_page("s", "?entries=100").await.limit, None);
+    let hennery_kernel::hats::HatChange::Done(hat) = collector.state.hosts.create_hat("Family", None, 1).unwrap()
+    else {
+        panic!()
+    };
+    collector
+        .conn()
+        .execute("UPDATE sessions SET hat_id = ?1 WHERE id = 's'", [&hat.id])
+        .unwrap();
+    assert_eq!(collector.entry_page("s", "?entries=100").await.limit, None);
+    assert_eq!(
+        collector.state.store.set_hat_history(&hat.id, Some(2000)).unwrap(),
+        hennery_sessions::history::HatHistoryChange::Done(Some(2000))
+    );
+    assert_eq!(collector.entry_page("s", "?entries=100").await.limit, Some(2000));
+    let legacy: Value = collector
+        .client()
+        .get(collector.url("/api/view/sessions/s"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(legacy.get("limit").is_none(), "not the legacy page's");
+    assert_eq!(
+        collector.state.store.set_hat_history(&hat.id, None).unwrap(),
+        hennery_sessions::history::HatHistoryChange::Done(None)
+    );
+    assert_eq!(collector.entry_page("s", "?entries=100").await.limit, None);
+}
+
 /// Entry pages (`?entries=`) walk back from the last item to the first
 /// through their cursors, and together hold every item of the whole
 /// history once, numbered densely; each page tells the turn it starts

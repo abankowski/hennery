@@ -345,6 +345,13 @@ async fn minting_changing_revoking_a_host_and_revoking_a_session_need_a_fresh_pa
         // upload is decoded, so this body, which is no image, never is.
         ("PUT", "/api/hats/hat-9/logo".to_string(), Some(r#"{"data":""}"#), 404),
         ("DELETE", "/api/hats/hat-9/logo".to_string(), None, 404),
+        // A hat's history limit (slice 9): an unknown hat is 404.
+        (
+            "PUT",
+            "/api/hats/hat-9/history".to_string(),
+            Some(r#"{"entries_per_turn":1000}"#),
+            404,
+        ),
         (
             "PATCH",
             "/api/sessions/s-9".to_string(),

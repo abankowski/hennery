@@ -86,6 +86,11 @@ pub struct EntryPage {
     /// one generation number the same items the same.
     #[ts(type = "number")]
     pub generation: i64,
+    /// How many entries of one turn the transcript loads by itself, when
+    /// the session's hat has a limit (`HatItem.history_limit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub limit: Option<i64>,
 }
 
 /// The turn an entry page starts in (`EntryPage::turn`): what the strip

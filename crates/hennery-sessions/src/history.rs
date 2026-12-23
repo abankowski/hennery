@@ -58,7 +58,8 @@ pub const COMPONENT: &str = "history";
 /// changed an entry from a later group than its own (a question answered
 /// in a later turn), which a group's re-fold needs to put the entry back
 /// as it stood: an entry's own group's events are found by the group.
-pub const MIGRATIONS: &[&str] = &["
+pub const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE view_index_state (
         owner_id TEXT NOT NULL,
         session_id TEXT NOT NULL,
@@ -89,7 +90,32 @@ pub const MIGRATIONS: &[&str] = &["
         session_id TEXT NOT NULL,
         PRIMARY KEY (event_id, entry)) WITHOUT ROWID;
     CREATE INDEX view_entry_events_by_entry ON view_entry_events(owner_id, session_id, entry, event_id);
-"];
+",
+    "
+    CREATE TABLE hat_history (
+        owner_id TEXT NOT NULL,
+        hat_id TEXT NOT NULL,
+        entries_per_turn INTEGER NOT NULL CHECK (entries_per_turn BETWEEN 100 AND 100000),
+        PRIMARY KEY (owner_id, hat_id),
+        FOREIGN KEY (hat_id, owner_id) REFERENCES hats(id, owner_id) ON DELETE CASCADE);
+",
+];
+
+/// The least and the most a hat's history limit can be
+/// (`hat_history.entries_per_turn`, as the table's check has it).
+pub const HISTORY_LIMIT_MIN: i64 = 100;
+pub const HISTORY_LIMIT_MAX: i64 = 100_000;
+
+/// What `Store::set_hat_history` did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HatHistoryChange {
+    /// Stored: the limit as it stands.
+    Done(Option<i64>),
+    /// No such hat of the owner's.
+    NotFound,
+    /// A limit outside `HISTORY_LIMIT_MIN..=HISTORY_LIMIT_MAX`.
+    Invalid,
+}
 
 /// Events folded under one hold of the store's lock: the writers get it
 /// back between batches, and a batch's fold holds this many events at
@@ -179,6 +205,87 @@ pub struct Progress {
     pub generation: i64,
     /// Every applied event up to it is in, after this.
     pub indexed_to: i64,
+}
+
+/// A hat's history limit (`hat_history`): how many entries of one turn
+/// the transcript loads by itself in the hat's sessions. The limit is the
+/// client's: the index keeps every entry and a page serves what is asked.
+impl Store {
+    /// The hat's limit: `None` for no hat of the owner's by that id,
+    /// `Some(None)` for a hat without a limit (the default).
+    pub fn hat_history(&self, hat_id: &str) -> Result<Option<Option<i64>>> {
+        let conn = self.conn();
+        let owner = self.owner_id();
+        let known: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM hats WHERE id = ?1 AND owner_id = ?2)",
+            params![hat_id, owner],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Ok(None);
+        }
+        let limit = conn
+            .query_row(
+                "SELECT entries_per_turn FROM hat_history WHERE owner_id = ?1 AND hat_id = ?2",
+                params![owner, hat_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(Some(limit))
+    }
+
+    /// Set the hat's limit, or clear it with `None`.
+    pub fn set_hat_history(&self, hat_id: &str, limit: Option<i64>) -> Result<HatHistoryChange> {
+        if limit.is_some_and(|limit| !(HISTORY_LIMIT_MIN..=HISTORY_LIMIT_MAX).contains(&limit)) {
+            return Ok(HatHistoryChange::Invalid);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let owner = self.owner_id();
+        let known: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM hats WHERE id = ?1 AND owner_id = ?2)",
+            params![hat_id, owner],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Ok(HatHistoryChange::NotFound);
+        }
+        match limit {
+            Some(limit) => tx.execute(
+                "INSERT INTO hat_history(owner_id, hat_id, entries_per_turn) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(owner_id, hat_id) DO UPDATE SET entries_per_turn = excluded.entries_per_turn",
+                params![owner, hat_id, limit],
+            )?,
+            None => tx.execute(
+                "DELETE FROM hat_history WHERE owner_id = ?1 AND hat_id = ?2",
+                params![owner, hat_id],
+            )?,
+        };
+        tx.commit()?;
+        Ok(HatHistoryChange::Done(limit))
+    }
+
+    /// Every hat's limit, by hat id: the hats without one are not here.
+    pub fn hat_history_limits(&self) -> Result<HashMap<String, i64>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare("SELECT hat_id, entries_per_turn FROM hat_history WHERE owner_id = ?1")?;
+        let rows = stmt.query_map([self.owner_id()], |r| Ok((r.get(0)?, r.get(1)?)))?;
+        rows.collect::<rusqlite::Result<_>>().map_err(Into::into)
+    }
+
+    /// The limit of the session's hat, on `conn`: what an entry page tells.
+    pub(crate) fn session_history_limit_in(&self, conn: &Connection, session_id: &str) -> Result<Option<i64>> {
+        let owner = self.owner_id();
+        Ok(conn
+            .query_row(
+                "SELECT h.entries_per_turn FROM sessions s
+                 JOIN hat_history h ON h.owner_id = ?2 AND h.hat_id = s.hat_id
+                 WHERE s.id = ?1 AND s.owner_id = ?2",
+                params![session_id, owner],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
 }
 
 /// An entry as read back: its item and its number.

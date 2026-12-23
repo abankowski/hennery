@@ -273,7 +273,12 @@ entries: number,
  * The index's generation the page and its cursor are of: pages of
  * one generation number the same items the same.
  */
-generation: number, };
+generation: number,
+/**
+ * How many entries of one turn the transcript loads by itself, when
+ * the session's hat has a limit (`HatItem.history_limit`).
+ */
+limit?: number, };
 
 export type PageTurn = {
 /**

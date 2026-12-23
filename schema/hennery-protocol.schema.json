@@ -2773,6 +2773,19 @@
       ],
       "type": "object"
     },
+    "HatHistory": {
+      "description": "`GET/PUT /api/hats/{id}/history`: how many entries of one turn the\ntranscript loads by itself in the hat's sessions, a whole number from\n100 to 100,000, or `null` for no limit. The limit is the client's: the\ncollector keeps every entry and serves any page asked for.",
+      "properties": {
+        "entries_per_turn": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HatHostsResponse": {
       "description": "`GET /api/skills/hat-hosts/{hat_id}`: the hosts that have sessions of the\nhat, the candidates for assigning a skill. 404 `not_found`.",
       "properties": {
@@ -2802,6 +2815,14 @@
         "default_for_new_hosts": {
           "description": "The hat newly paired hosts get as their default.",
           "type": "boolean"
+        },
+        "history_limit": {
+          "description": "How many entries of one turn the transcript loads by itself in the\nhat's sessions (`PUT /api/hats/{id}/history`); absent without a\nlimit, the default.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "id": {
           "type": "string"

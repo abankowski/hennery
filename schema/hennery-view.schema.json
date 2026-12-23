@@ -237,6 +237,14 @@
           },
           "type": "array"
         },
+        "limit": {
+          "description": "How many entries of one turn the transcript loads by itself, when\nthe session's hat has a limit (`HatItem.history_limit`).",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "older": {
           "description": "Entries exist before the page's first: `before` gets them.",
           "type": "boolean"
