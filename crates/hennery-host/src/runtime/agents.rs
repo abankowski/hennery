@@ -13,6 +13,9 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 
+/// Grok Build speaks ACP directly and has no bundled CLI.
+pub const GROK: &str = "grok";
+
 /// The variable through which each pinned adapter takes another CLI.
 pub const CLI_VARS: &[(&str, &str)] = &[("claude", "CLAUDE_CODE_EXECUTABLE"), ("codex", "CODEX_PATH")];
 
@@ -30,11 +33,11 @@ fn cli_var(agent: &str) -> Option<&'static str> {
     CLI_VARS.iter().find(|(a, _)| *a == agent).map(|(_, v)| *v)
 }
 
-/// One `--use-cli` argument: `agent=/absolute/path`, or `agent=bundled`.
+/// One `--use-cli` argument: `agent=/absolute/path`, or reset with `agent=bundled` (`grok=disabled` for Grok).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UseCli {
     pub agent: String,
-    /// `None`: the bundled CLI again.
+    /// `None` removes the entry.
     pub path: Option<PathBuf>,
 }
 
@@ -43,11 +46,12 @@ impl UseCli {
         let (agent, path) = arg
             .split_once('=')
             .context("expected agent=/path/to/cli or agent=bundled")?;
-        if cli_var(agent).is_none() {
-            let known: Vec<&str> = CLI_VARS.iter().map(|(a, _)| *a).collect();
+        if agent != GROK && cli_var(agent).is_none() {
+            let known: Vec<&str> = CLI_VARS.iter().map(|(a, _)| *a).chain([GROK]).collect();
             bail!("--use-cli knows the agents {known:?}, not {agent:?}");
         }
-        let path = if path == BUNDLED {
+        let reset = if agent == GROK { "disabled" } else { BUNDLED };
+        let path = if path == reset {
             None
         } else {
             Some(check_cli(Path::new(path))?)
@@ -153,6 +157,29 @@ pub struct Agents {
     pub notes: Vec<String>,
 }
 
+impl Agents {
+    /// Include standalone CLIs even when the pinned set is unavailable.
+    pub fn add_standalone(&mut self, overrides: &BTreeMap<String, PathBuf>) {
+        let Some(path) = overrides.get(GROK) else { return };
+        match check_cli(path) {
+            Ok(path) => {
+                self.agents.insert(
+                    GROK.into(),
+                    AgentCommand {
+                        program: path.to_string_lossy().into_owned(),
+                        // Keep the process local to this session even if the user's
+                        // interactive CLI is configured to share a leader.
+                        args: vec!["agent".into(), "--no-leader".into(), "stdio".into()],
+                        env: Vec::new(),
+                    },
+                );
+                self.profiles.insert(GROK.into(), Profile::Generic);
+            }
+            Err(err) => self.notes.push(format!("grok is unavailable: {err:#}")),
+        }
+    }
+}
+
 /// Each adapter of `set`, started as `<node> <set>/<agent>/<entry>`, with
 /// the override's variable when `host.toml` has one (checked again now).
 /// A set without an agent's bundled CLI launches that agent only with an
@@ -244,7 +271,7 @@ pub struct Prepared {
 /// `sources` if it is not current (unless a rollback holds the host, or
 /// there are no valid sources), then take the agents from the current set.
 /// Never fails: a host offline at start keeps the set it has, and one with
-/// none runs with no agents; `notes` says which.
+/// none can still run standalone agents.
 pub async fn prepare(
     data_dir: &Path,
     selection: Option<&Selection>,
@@ -252,6 +279,23 @@ pub async fn prepare(
     progress: &(dyn Fn(&str) + Sync),
 ) -> Prepared {
     let mut notes = Vec::new();
+    let overrides = cli_overrides(data_dir).unwrap_or_else(|err| {
+        notes.push(format!("host.toml's CLI overrides are ignored: {err:#}"));
+        BTreeMap::new()
+    });
+    let mut prepared = prepare_set(data_dir, selection, sources, progress, &overrides, notes).await;
+    prepared.agents.add_standalone(&overrides);
+    prepared
+}
+
+async fn prepare_set(
+    data_dir: &Path,
+    selection: Option<&Selection>,
+    sources: Option<&Sources>,
+    progress: &(dyn Fn(&str) + Sync),
+    overrides: &BTreeMap<String, PathBuf>,
+    mut notes: Vec<String>,
+) -> Prepared {
     let layout = match Layout::new(data_dir) {
         Ok(layout) => layout,
         Err(err) => {
@@ -265,10 +309,6 @@ pub async fn prepare(
             };
         }
     };
-    let overrides = cli_overrides(data_dir).unwrap_or_else(|err| {
-        notes.push(format!("host.toml's CLI overrides are ignored: {err:#}"));
-        BTreeMap::new()
-    });
     let current = layout.current().ok().flatten();
     match selection {
         None => notes.push("this platform has no pinned adapter set".into()),
@@ -330,7 +370,7 @@ pub async fn prepare(
         }
         if !set.node.is_file() {
             notes.push(format!(
-                "the adapter set's Node ({}) is missing: no agents run; `hennery host adapters update` installs it again",
+                "the adapter set's Node ({}) is missing: no bundled adapters run; `hennery host adapters update` installs it again",
                 set.node.display()
             ));
             return Prepared {
@@ -342,7 +382,7 @@ pub async fn prepare(
                 set: Some(set),
             };
         }
-        let mut agents = from_set(&set, &overrides);
+        let mut agents = from_set(&set, overrides);
         notes.append(&mut agents.notes);
         agents.notes = notes;
         return Prepared {
@@ -383,6 +423,41 @@ pub async fn prepare_pinned(data_dir: &Path, sources: Option<&Sources>, progress
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn grok_runs_without_a_set_and_can_be_disabled() {
+        let dir = tempfile::tempdir().unwrap();
+        write_private(&dir.path().join(CONFIG_FILE), b"").unwrap();
+        assert!(UseCli::parse("grok=bundled").is_err());
+        assert!(UseCli::parse("grok=relative").is_err());
+        let choice = UseCli::parse("grok=/bin/sh").unwrap();
+        set_cli_override(dir.path(), &choice).unwrap();
+        assert!(skipped(&cli_overrides(dir.path()).unwrap()).is_empty());
+        let started = prepare(dir.path(), None, None, &|_| {}).await.agents;
+        assert_eq!(started.agents[GROK].program, "/bin/sh");
+        assert_eq!(started.agents[GROK].args, ["agent", "--no-leader", "stdio"]);
+        assert_eq!(started.profiles[GROK], Profile::Generic);
+        set_cli_override(dir.path(), &UseCli::parse("grok=disabled").unwrap()).unwrap();
+        assert!(prepare(dir.path(), None, None, &|_| {}).await.agents.agents.is_empty());
+    }
+
+    #[tokio::test]
+    #[ignore = "requires a local Grok Build installation and login"]
+    async fn grok_live_catalog() {
+        let path = PathBuf::from(std::env::var_os("GROK_BIN").expect("set GROK_BIN to the Grok executable"));
+        let mut agents = Agents::default();
+        agents.add_standalone(&BTreeMap::from([(GROK.into(), path)]));
+        let dir = tempfile::tempdir().unwrap();
+        let catalog = crate::session::probe_catalog(
+            &agents.agents[GROK],
+            dir.path().to_owned(),
+            agents.profiles[GROK],
+            std::time::Duration::from_secs(30),
+        )
+        .await
+        .expect("Grok session/new");
+        assert!(catalog.current_model.is_some());
+    }
 
     #[test]
     fn use_cli_takes_an_absolute_executable_or_bundled() {

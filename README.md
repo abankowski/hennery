@@ -2,7 +2,7 @@
 
 hennery is a self-hosted cockpit for coding agents. It lets one developer drive
 [Agent Client Protocol](https://agentclientprotocol.com) (ACP) sessions — Claude
-Code, Codex, or any other ACP adapter — running on any of their machines, from a
+Code, Codex, Grok Build, or any other ACP adapter — running on any of their machines, from a
 single browser tab or a phone. It also includes an MCP gateway: connect a
 server once, then choose its hat and the machines whose sessions may use it.
 
@@ -377,6 +377,28 @@ and overrides with the terminal that works. Test an authenticated metadata
 read with `pnpm view @example/private-package version`, substituting a
 private package you can access. Repeat the read in a fresh session after
 changing the service environment. See the [pnpm auth file locations](https://pnpm.io/npmrc#auth-file-locations).
+
+### Optional Grok Build agent
+
+Install [Grok Build](https://github.com/xai-org/grok-build) on the agent
+machine. As the user running the paired host, sign in and register its CLI.
+
+```sh
+grok login
+hennery host adapters update --use-cli "grok=$(command -v grok)"
+```
+
+Restart the host and select **Grok** in **New session**. The same
+`--use-cli` option works during `host join`. Explicit `--agent` commands
+replace the entire default list, including Grok.
+
+The host runs `grok agent --no-leader stdio` directly alongside the managed
+agents. You maintain the Grok installation. `hennery doctor` checks the ACP
+connection and cannot verify Grok login automatically. Grok uses the generic
+ACP profile and receives Hennery MCP servers only in the default hat.
+
+To remove Grok, run `hennery host adapters update --use-cli grok=disabled`
+and restart the host.
 
 ### Deployment modes
 
