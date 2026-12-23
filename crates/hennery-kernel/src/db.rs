@@ -236,6 +236,7 @@ pub fn migrate_component(conn: &mut Connection, component: &str, migrations: &[&
 /// finds the owner.
 pub fn kernel_owner(conn: &mut Connection) -> Result<String> {
     migrate_component(conn, crate::schema::COMPONENT, crate::schema::MIGRATIONS)?;
+    crate::hosts::Hosts::migrate_launcher(conn)?;
     conn.query_row("SELECT id FROM owners ORDER BY created_at, id LIMIT 1", [], |r| {
         r.get(0)
     })

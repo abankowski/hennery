@@ -837,6 +837,18 @@ No kernel import of sessions/gateway is introduced.
 |---|---|
 | `GET /api/hats/{id}/session-defaults?agent=<id>` | 200 typed owned record, sparse empty/revision 0 when unset; cookie/operator-only, no step-up |
 | `PUT /api/hats/{id}/session-defaults?agent=<id>` | Replace this agent's sparse config atomically using supplied revision; 200 stored record; cookie, Origin and fresh step-up on **every** write |
+| `GET /api/session-defaults?agent=<id>` | 200 `OwnerSessionDefaults {agent, revision, config}`, the owner's values for all hats; sparse empty/revision 0 when unset; cookie/operator-only, no step-up |
+| `PUT /api/session-defaults?agent=<id>` | Replace the all-hats sparse config using the supplied revision; 409 `defaults_changed` when it moved; same guards as the hat write |
+
+What a new session gets is Host > All hats > hat > session (redesign
+2026-12 §9): at every start the server fills only the fields the request
+left unset, the hat's saved value over the all-hats value, for the web
+launcher and an external `session_create` alike; a value the client names
+always wins, and clones ("new like this", `session_clone`), existing
+sessions and resumes are left alone. The all-hats values live in schema
+component `launcher` (`owner_session_defaults`), which a binary without it
+ignores, so a release before this one still opens the database and starts
+sessions from the hat records alone.
 
 No collection-wide PUT or new DELETE endpoint. UI saves a deliberately
 edited hat/agent record; unrelated agent/hat defaults cannot be overwritten.

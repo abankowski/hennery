@@ -181,13 +181,13 @@ pub async fn execute(
                     });
                 }
             }
-            if let Some(defaults) = state.hosts.session_defaults(caller.hat_id(), agent)? {
+            if let Some(defaults) = state.hosts.effective_session_defaults(caller.hat_id(), agent)? {
                 if standalone {
-                    crate::api::fill_defaults(&mut args.config, defaults.config, false);
+                    crate::api::fill_defaults(&mut args.config, defaults, false);
                 } else {
                     // Child model/mode inheritance and catalog axes stay independent
                     // of launcher defaults; ACP protocol follows the target hat/agent.
-                    args.config.protocol = defaults.config.protocol;
+                    args.config.protocol = defaults.protocol;
                 }
             }
             let required = crate::delegation_runtime::launch_configuration(&catalog, &args.config);

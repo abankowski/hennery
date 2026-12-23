@@ -587,13 +587,16 @@ pub(crate) async fn start_in_hat(
             "the project now belongs to a different hat; review its path rules before starting a session like this one",
         );
     }
-    // The launcher prefills the hat's saved defaults for this agent and sends
-    // the merged result; an external create names only what it chose, so the
-    // same defaults fill in underneath here. Clones carry their source's
-    // configuration and are left alone, as in the launcher.
-    if external.as_ref().is_some_and(|c| c.tool == "session_create") {
-        match state.hosts.session_defaults(&hat.hat_id, &req.agent) {
-            Ok(Some(defaults)) => fill_defaults(&mut req.config, defaults.config, req.protocol_explicit),
+    // What a new session gets (redesign 2026-12 §9): Host > All hats > hat >
+    // session. The saved values, the hat's over the owner's, fill in only
+    // what the request leaves unset, for the launcher's start and an
+    // external `session_create` alike; what either names wins. Clones (a
+    // "new like this", an external `session_clone`) carry their source's
+    // configuration and are left alone.
+    let clone = expected_hat.is_some() || external.as_ref().is_some_and(|c| c.tool != "session_create");
+    if !clone {
+        match state.hosts.effective_session_defaults(&hat.hat_id, &req.agent) {
+            Ok(Some(defaults)) => fill_defaults(&mut req.config, defaults, req.protocol_explicit),
             Ok(None) => {}
             Err(err) => return internal(err),
         }

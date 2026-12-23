@@ -16,6 +16,22 @@ pub struct HatSessionDefaults {
     pub config: SessionConfig,
 }
 
+/// The owner's launcher preferences for an agent in every hat ("All hats",
+/// redesign 2026-12 §9): what a new session gets where neither the hat nor
+/// the request names a value. `GET/PUT /api/session-defaults?agent=`.
+/// `revision` 0: nothing saved yet.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct OwnerSessionDefaults {
+    pub agent: String,
+    #[ts(type = "number")]
+    pub revision: i64,
+    #[serde(deserialize_with = "strict_config")]
+    pub config: SessionConfig,
+}
+
+/// The body of a `PUT` of a hat's or the owner's session defaults: the
+/// revision read, and the whole sparse record that replaces it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 #[serde(deny_unknown_fields)]
 pub struct PutHatSessionDefaults {

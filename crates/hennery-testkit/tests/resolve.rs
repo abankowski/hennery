@@ -1112,6 +1112,86 @@ async fn a_start_stores_the_canonical_cwd_and_the_hat_its_rules_give() {
     assert_eq!(row.hat_id, default);
 }
 
+/// Redesign 2026-12 §9: what a new session gets is Host > All hats > hat >
+/// session. The request's own value always wins, the hat's saved value
+/// beats the owner's "All hats" value, and the owner's fills whatever
+/// neither of them names.
+#[tokio::test]
+async fn a_start_fills_its_configuration_from_the_hat_and_then_from_all_hats() {
+    let collector = Collector::start().await;
+    let acme = collector.hat("Acme");
+    rule(&collector, "/home/me/acme", &acme, true);
+    let (status, body) = send(
+        &collector,
+        "PUT",
+        "/api/session-defaults?agent=fake",
+        json!({"revision":0,"config":{"model":"shared-model","mode":"shared-mode","axes":{"fast":true,"effort":"low"}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let (status, body) = send(
+        &collector,
+        "PUT",
+        &format!("/api/hats/{acme}/session-defaults?agent=fake"),
+        json!({"revision":0,"config":{"mode":"hat-mode","axes":{"fast":false}}}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(status, 200, "{body}");
+    let mut host = ScriptedHost::connect(&collector).await;
+
+    // In the Acme hat: the request's mode, the hat's axis, the owner's model and other axis.
+    let call = send(
+        &collector,
+        "POST",
+        "/api/sessions",
+        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/acme", "mode": "asked-mode" }),
+    );
+    host.answer("/home/me/acme", true).await;
+    let CollectorFrame::StartSession { config, .. } = host.next().await else {
+        panic!("expected a start");
+    };
+    assert_eq!(
+        (config.model.as_deref(), config.mode.as_deref()),
+        (Some("shared-model"), Some("asked-mode"))
+    );
+    assert_eq!(
+        config.axes,
+        [
+            (
+                "effort".to_string(),
+                hennery_proto::frames::ConfigValue::Id("low".into())
+            ),
+            ("fast".to_string(), hennery_proto::frames::ConfigValue::Bool(false)),
+        ]
+        .into_iter()
+        .collect()
+    );
+    drop(call);
+
+    // Outside any rule, in the host's default hat without saved values: the owner's alone.
+    let call = send(
+        &collector,
+        "POST",
+        "/api/sessions",
+        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/other" }),
+    );
+    host.answer("/home/me/other", true).await;
+    let CollectorFrame::StartSession { config, .. } = host.next().await else {
+        panic!("expected a start");
+    };
+    assert_eq!(
+        (config.model.as_deref(), config.mode.as_deref()),
+        (Some("shared-model"), Some("shared-mode"))
+    );
+    assert_eq!(
+        config.axes.get("fast"),
+        Some(&hennery_proto::frames::ConfigValue::Bool(true))
+    );
+    drop(call);
+}
+
 /// Plan 5c decision 2: a start is refused before any session exists when
 /// its host is away, its cwd is not a directory there, or its hat is in
 /// doubt (decision 3).

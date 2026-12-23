@@ -1,5 +1,18 @@
 //! Owner/hat/agent launcher preferences. All writes recheck authorization,
 //! freeze and compare-and-swap revision under the same IMMEDIATE transaction.
+//!
+//! Two records per agent: the owner's, for all hats (redesign 2026-12 §9,
+//! "All hats"), and each hat's own. What a new session gets is the chain
+//! Host > All hats > hat > session: `effective_defaults` lays the hat's
+//! values over the owner's, and a start fills in only what the request
+//! leaves unset (`fill_defaults` in the sessions crate); the host decides
+//! what neither names.
+//!
+//! The owner's record lives in a schema component of its own
+//! (`COMPONENT`): a binary from before it opens the database as ever and
+//! starts sessions from the hats' records alone, so its sessions miss the
+//! "All hats" values until the newer binary is back; what it saves for a
+//! hat is read by both.
 use crate::{
     hosts::Hosts,
     operator::{Authenticated, STEP_UP_SECS},
@@ -7,10 +20,25 @@ use crate::{
 };
 use anyhow::Result;
 use hennery_proto::{
-    frames::ConfigValue,
-    session_defaults::{HatSessionDefaults, PutHatSessionDefaults},
+    frames::{AcpProtocolPreference, ConfigValue, SessionConfig},
+    session_defaults::{HatSessionDefaults, OwnerSessionDefaults, PutHatSessionDefaults},
 };
-use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
+
+/// The schema component of the owner's record, beside the kernel's own
+/// (`schema::COMPONENT`): a binary that does not know it leaves it be.
+pub const COMPONENT: &str = "launcher";
+
+/// Its migrations: the owner's values per agent, shaped like a hat's
+/// (`hat_session_defaults`, kernel `schema`), with nothing to cascade from.
+pub const MIGRATIONS: &[&str] = &["
+    CREATE TABLE owner_session_defaults (
+        owner_id TEXT NOT NULL REFERENCES owners(id),
+        agent TEXT NOT NULL,
+        config_json TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK (revision > 0),
+        PRIMARY KEY (owner_id, agent));
+"];
 
 /// JavaScript can represent every revision exactly; reserve one for increment.
 pub const MAX_REVISION: i64 = 9_007_199_254_740_990;
@@ -23,6 +51,59 @@ pub enum DefaultsChange {
     Changed,
     StepUpRequired,
     Invalid,
+}
+
+/// The outcome of `Hosts::put_owner_session_defaults`.
+#[derive(Debug, PartialEq)]
+pub enum OwnerDefaultsChange {
+    Done(OwnerSessionDefaults),
+    Changed,
+    StepUpRequired,
+    Invalid,
+}
+
+/// The hat's values laid over the owner's: a model, mode or axis the hat
+/// sets wins, the owner's fills the rest. The protocol is a value, not an
+/// option, so a hat's record that leaves it at the default (`v1`) does not
+/// hide the owner's choice; one that names another preference does.
+pub fn effective_defaults(hat: Option<SessionConfig>, owner: Option<SessionConfig>) -> SessionConfig {
+    let mut out = hat.unwrap_or_default();
+    if let Some(owner) = owner {
+        if out.protocol == AcpProtocolPreference::default() {
+            out.protocol = owner.protocol;
+        }
+        if out.model.is_none() {
+            out.model = owner.model;
+        }
+        if out.mode.is_none() {
+            out.mode = owner.mode;
+        }
+        for (axis, value) in owner.axes {
+            out.axes.entry(axis).or_insert(value);
+        }
+    }
+    out
+}
+
+/// What a new session of `agent` in `hat` starts from, before the request's
+/// own values (`effective_defaults`), read on `conn` for `owner`: the
+/// sessions crate reads it inside its own transactions too.
+pub fn effective_defaults_in(conn: &Connection, owner: &str, hat: &str, agent: &str) -> Result<SessionConfig> {
+    let read = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<Option<SessionConfig>> {
+        conn.query_row(sql, params, |r| r.get::<_, String>(0))
+            .optional()?
+            .map(|json| Ok(serde_json::from_str(&json)?))
+            .transpose()
+    };
+    let hat_values = read(
+        "SELECT config_json FROM hat_session_defaults WHERE owner_id = ?1 AND hat_id = ?2 AND agent = ?3",
+        &[&owner, &hat, &agent],
+    )?;
+    let owner_values = read(
+        "SELECT config_json FROM owner_session_defaults WHERE owner_id = ?1 AND agent = ?2",
+        &[&owner, &agent],
+    )?;
+    Ok(effective_defaults(hat_values, owner_values))
 }
 
 pub fn valid_id(value: &str, max: usize) -> bool {
@@ -47,6 +128,102 @@ pub fn valid_defaults(agent: &str, request: &PutHatSessionDefaults) -> bool {
 }
 
 impl Hosts {
+    /// The component's migrations, at `open`, after the kernel's own.
+    pub(crate) fn migrate_launcher(conn: &mut Connection) -> Result<()> {
+        crate::db::migrate_component(conn, COMPONENT, MIGRATIONS)
+    }
+
+    /// What a new session of `agent` in `hat` starts from: the hat's values
+    /// over the owner's (`effective_defaults`); `None` for an unknown hat.
+    pub fn effective_session_defaults(&self, hat: &str, agent: &str) -> Result<Option<SessionConfig>> {
+        let conn = self.conn();
+        let known: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM hats WHERE id = ?1 AND owner_id = ?2)",
+            params![hat, self.owner_id()],
+            |r| r.get(0),
+        )?;
+        if !known {
+            return Ok(None);
+        }
+        effective_defaults_in(&conn, self.owner_id(), hat, agent).map(Some)
+    }
+
+    /// The owner's record for `agent`, for all hats; `revision` 0 and an
+    /// empty config until something is saved.
+    pub fn owner_session_defaults(&self, agent: &str) -> Result<OwnerSessionDefaults> {
+        let conn = self.conn();
+        let row: Option<(String, i64)> = conn
+            .query_row(
+                "SELECT config_json, revision FROM owner_session_defaults WHERE owner_id = ?1 AND agent = ?2",
+                params![self.owner_id(), agent],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        Ok(OwnerSessionDefaults {
+            agent: agent.into(),
+            revision: row.as_ref().map_or(0, |(_, revision)| *revision),
+            config: match row {
+                Some((json, _)) => serde_json::from_str(&json)?,
+                None => Default::default(),
+            },
+        })
+    }
+
+    /// Replace the owner's record for `agent` from the revision read, with
+    /// a fresh step-up (as `put_session_defaults`).
+    pub fn put_owner_session_defaults(
+        &self,
+        agent: &str,
+        request: &PutHatSessionDefaults,
+        auth: &Authenticated,
+    ) -> Result<OwnerDefaultsChange> {
+        if !valid_defaults(agent, request) {
+            return Ok(OwnerDefaultsChange::Invalid);
+        }
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let now = unix_now();
+        let authorized = auth.owner_id == self.owner_id()
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM auth_sessions WHERE id_hash = ?1 AND owner_id = ?2
+             AND expires_at > ?3 AND last_step_up_at > ?4)",
+                params![auth.session_id, self.owner_id(), now, now - STEP_UP_SECS],
+                |r| r.get::<_, bool>(0),
+            )?;
+        if !authorized {
+            return Ok(OwnerDefaultsChange::StepUpRequired);
+        }
+        let revision: i64 = tx
+            .query_row(
+                "SELECT revision FROM owner_session_defaults WHERE owner_id = ?1 AND agent = ?2",
+                params![self.owner_id(), agent],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        if revision != request.revision {
+            return Ok(OwnerDefaultsChange::Changed);
+        }
+        let stored = OwnerSessionDefaults {
+            agent: agent.into(),
+            revision: revision + 1,
+            config: request.config.clone(),
+        };
+        tx.execute(
+            "INSERT INTO owner_session_defaults(owner_id, agent, config_json, revision) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(owner_id, agent) DO UPDATE SET config_json = excluded.config_json, revision = excluded.revision
+             WHERE owner_session_defaults.owner_id = ?1",
+            params![
+                self.owner_id(),
+                agent,
+                serde_json::to_string(&request.config)?,
+                stored.revision
+            ],
+        )?;
+        tx.commit()?;
+        Ok(OwnerDefaultsChange::Done(stored))
+    }
+
     pub fn session_defaults(&self, hat: &str, agent: &str) -> Result<Option<HatSessionDefaults>> {
         let conn = self.conn();
         let row: Option<(Option<String>, Option<i64>)> = conn
@@ -206,6 +383,106 @@ mod tests {
             mode: Some("full".into()),
             axes: [("fast".into(), ConfigValue::Bool(false))].into(),
         }
+    }
+
+    fn owner_config() -> SessionConfig {
+        SessionConfig {
+            protocol: hennery_proto::frames::AcpProtocolPreference::V2V1,
+            cache_retention: Default::default(),
+            model: Some("owner-model".into()),
+            mode: Some("owner-mode".into()),
+            axes: [
+                ("fast".into(), ConfigValue::Bool(true)),
+                ("effort".into(), ConfigValue::Id("high".into())),
+            ]
+            .into(),
+        }
+    }
+
+    /// Plan 9 B: the owner's record is saved and replaced like a hat's,
+    /// and what a session starts from is the hat's values over the
+    /// owner's: the hat's model, mode and `fast` win, the owner's `effort`
+    /// and protocol fill in; a hat with no record takes the owner's whole.
+    #[test]
+    fn all_hats_values_are_saved_with_a_revision_and_lie_under_each_hats_own() {
+        let f = Fixture::new();
+        let empty = f.hosts.owner_session_defaults("custom").unwrap();
+        assert_eq!((empty.revision, empty.config.is_empty()), (0, true));
+        assert_eq!(
+            f.hosts.effective_session_defaults(&f.hat, "custom").unwrap().unwrap(),
+            SessionConfig::default()
+        );
+        let put = |revision, config| {
+            f.hosts
+                .put_owner_session_defaults("custom", &PutHatSessionDefaults { revision, config }, &f.auth)
+                .unwrap()
+        };
+        assert!(
+            matches!(put(0, owner_config()), OwnerDefaultsChange::Done(v) if v.revision == 1 && v.config == owner_config())
+        );
+        assert_eq!(put(0, SessionConfig::default()), OwnerDefaultsChange::Changed);
+        assert_eq!(f.hosts.owner_session_defaults("custom").unwrap().config, owner_config());
+        assert_eq!(f.hosts.owner_session_defaults("other").unwrap().revision, 0);
+        // No hat record yet: the owner's values, whole.
+        assert_eq!(
+            f.hosts.effective_session_defaults(&f.hat, "custom").unwrap().unwrap(),
+            owner_config()
+        );
+        // The hat's own values over them.
+        assert!(matches!(f.put(0, config()), DefaultsChange::Done(_)));
+        let effective = f.hosts.effective_session_defaults(&f.hat, "custom").unwrap().unwrap();
+        assert_eq!(effective.model.as_deref(), Some("model-a"));
+        assert_eq!(effective.mode.as_deref(), Some("full"));
+        assert_eq!(effective.axes.get("fast"), Some(&ConfigValue::Bool(false)));
+        assert_eq!(effective.axes.get("effort"), Some(&ConfigValue::Id("high".into())));
+        assert_eq!(effective.protocol, hennery_proto::frames::AcpProtocolPreference::V2V1);
+        // A hat that names a protocol keeps it over the owner's.
+        assert!(matches!(
+            f.put(
+                1,
+                SessionConfig {
+                    protocol: hennery_proto::frames::AcpProtocolPreference::V2,
+                    ..config()
+                }
+            ),
+            DefaultsChange::Done(_)
+        ));
+        assert_eq!(
+            f.hosts
+                .effective_session_defaults(&f.hat, "custom")
+                .unwrap()
+                .unwrap()
+                .protocol,
+            hennery_proto::frames::AcpProtocolPreference::V2
+        );
+        assert!(
+            f.hosts
+                .effective_session_defaults("missing", "custom")
+                .unwrap()
+                .is_none()
+        );
+        // Reopened: the component is there, and so is the record.
+        let reopened = Hosts::open(&f.path).unwrap();
+        assert_eq!(reopened.owner_session_defaults("custom").unwrap().revision, 1);
+        // A stale step-up refuses the write as the hat's does.
+        f.hosts
+            .conn()
+            .execute(
+                "UPDATE auth_sessions SET last_step_up_at = ?1",
+                [unix_now() - STEP_UP_SECS],
+            )
+            .unwrap();
+        assert_eq!(put(1, SessionConfig::default()), OwnerDefaultsChange::StepUpRequired);
+        assert_eq!(
+            put(
+                1,
+                SessionConfig {
+                    model: Some("\u{7f}".into()),
+                    ..Default::default()
+                }
+            ),
+            OwnerDefaultsChange::Invalid
+        );
     }
 
     #[test]

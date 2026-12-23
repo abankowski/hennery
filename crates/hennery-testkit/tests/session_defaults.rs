@@ -222,3 +222,81 @@ async fn bounds_strict_fields_and_frozen_hats() {
     assert_eq!(response.status(), 409);
     assert_eq!(response.json::<Value>().await.unwrap()["code"], "hat_purging");
 }
+#[tokio::test]
+async fn all_hats_values_have_their_own_route_with_the_same_guards() {
+    let f = Fixture::new().await;
+    let owner_url = format!("{}/api/session-defaults?agent=custom", f.url);
+    let request = |method: &str, token: &str| {
+        reqwest::Client::new()
+            .request(method.parse().unwrap(), &owner_url)
+            .header("origin", PUBLIC_URL)
+            .header("cookie", format!("__Host-hennery_session={token}"))
+    };
+    let response = request("GET", &f.token).send().await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["revision"], 0);
+    assert_eq!(body["agent"], "custom");
+    assert_eq!(body["config"], json!({}));
+    let config = json!({"model":"shared","axes":{"fast":true}});
+    let response = request("PUT", &f.token)
+        .json(&json!({"revision":0,"config":config}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    let stored: Value = response.json().await.unwrap();
+    assert_eq!(stored["config"], config);
+    assert_eq!(stored["revision"], 1);
+    let response = request("PUT", &f.token)
+        .json(&json!({"revision":0,"config":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 409);
+    assert_eq!(response.json::<Value>().await.unwrap()["code"], "defaults_changed");
+    let response = request("PUT", &f.token)
+        .json(&json!({"revision":1,"config":{"model":""}}))
+        .send()
+        .await
+        .unwrap();
+    assert!([400, 422].contains(&response.status().as_u16()));
+    let hat: Value = f
+        .request("GET", &f.hat, "custom")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(hat["revision"], 0, "hat values stay separate from the shared ones");
+    let stale = f
+        .state
+        .operator
+        .open_session("stale", &owner_phc(&f.state.operator), unix_now() - 301)
+        .unwrap()
+        .unwrap();
+    let response = request("PUT", &stale)
+        .json(&json!({"revision":1,"config":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(response.json::<Value>().await.unwrap()["code"], "step_up_required");
+    let response = reqwest::Client::new()
+        .put(&owner_url)
+        .header("cookie", format!("__Host-hennery_session={}", f.token))
+        .header("origin", "https://foreign.example")
+        .json(&json!({"revision":1,"config":{}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 403);
+    assert_eq!(
+        reqwest::Client::new().get(&owner_url).send().await.unwrap().status(),
+        401
+    );
+    let response = request("GET", &f.token).send().await.unwrap();
+    assert_eq!(response.json::<Value>().await.unwrap()["revision"], 1);
+}

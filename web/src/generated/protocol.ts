@@ -146,6 +146,18 @@ hosts_without_quota: Array<string>, generated_at: string, };
 
 export type HatSessionDefaults = { hat_id: string, agent: string, revision: number, config: SessionConfig, };
 
+/**
+ * The owner's launcher preferences for an agent in every hat ("All hats",
+ * redesign 2026-12 §9): what a new session gets where neither the hat nor
+ * the request names a value. `GET/PUT /api/session-defaults?agent=`.
+ * `revision` 0: nothing saved yet.
+ */
+export type OwnerSessionDefaults = { agent: string, revision: number, config: SessionConfig, };
+
+/**
+ * The body of a `PUT` of a hat's or the owner's session defaults: the
+ * revision read, and the whole sparse record that replaces it.
+ */
 export type PutHatSessionDefaults = { revision: number, config: SessionConfig, };
 
 /**
