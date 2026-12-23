@@ -310,21 +310,24 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
 }
 
 /** The hat's limit over the first loaded turn (redesign 2026-12 §5.1):
- *  reached when that many of its entries are held and more are above it,
- *  unless lifted for the turn. `behind` is how many held rows of the turn
- *  are hidden behind the card: the excess over the limit, but never a row
- *  at or below the window's first (`held`), so nothing on screen moves.
- *  `remaining` is what a page loaded by itself may still ask for before
- *  the limit, at most a page (`ENTRY_PAGE`); none when the limit does not
- *  apply. */
+ *  reached when that many of its entries are held and there is something
+ *  to keep behind the card (entries above it not loaded, or held rows
+ *  above the window), unless lifted for the turn; a turn loaded whole
+ *  that grows past the limit while it runs reaches it too. `behind` is
+ *  how many held rows of the turn are hidden behind the card: the excess
+ *  over the limit, but never a row at or below the window's first
+ *  (`held`), so nothing on screen moves. `remaining` is what a page
+ *  loaded by itself may still ask for before the limit, at most a page
+ *  (`ENTRY_PAGE`); none when the limit does not apply. */
 function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'items' | 'older'>, held: number) {
   const [lifted, setLifted] = useState<string[]>([])
   const group = s.turn?.group_id
-  const applies = s.mode === 'entries' && s.limit !== undefined && group !== undefined && s.older && (s.turn?.entries_before ?? 0) > 0 && !lifted.includes(group) && s.items.length > 0 && groupKeyOf(s.items[0]) === group
+  const applies = s.mode === 'entries' && s.limit !== undefined && group !== undefined && !lifted.includes(group) && s.items.length > 0 && groupKeyOf(s.items[0]) === group
   let loaded = 0
   if (applies) for (const item of s.items) { if (groupKeyOf(item) !== group) break; loaded++ }
-  const reached = applies && s.limit !== undefined && loaded >= s.limit
-  const behind = reached && s.limit !== undefined ? Math.max(0, Math.min(loaded - s.limit, held)) : 0
+  const over = applies && s.limit !== undefined && loaded >= s.limit
+  const behind = over && s.limit !== undefined ? Math.max(0, Math.min(loaded - s.limit, held)) : 0
+  const reached = over && ((s.turn?.entries_before ?? 0) > 0 || behind > 0)
   const remaining = applies && s.limit !== undefined && loaded < s.limit ? Math.min(ENTRY_PAGE, s.limit - loaded) : undefined
   const lift = useCallback(() => { if (group) setLifted(list => [...list, group]) }, [group])
   return { reached, behind, remaining, group, lift }

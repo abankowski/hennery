@@ -914,6 +914,34 @@ describe('conversation history by entries', () => {
     expect(screen.getByText('e152')).toBeInTheDocument()
   })
 
+  it('a turn loaded whole that grows past the limit reaches it: rows above the window go behind the card, none on screen', async () => {
+    // Ten entries of a running turn, whole, limit 20: thirty more come.
+    const s = entriesServer(range(1, 10), { page: page => ({ ...page, limit: 20 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]), detail: () => json(detail('claude', { activity: 'running' })) })
+    render(<SessionView id={ID} timing={FAST} tail={3} />, { wrapper: s.wrapper })
+    await screen.findByText('e10')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    expect(shown()).toEqual(['e8', 'e9', 'e10'])
+    expect(older()).toBeInTheDocument()
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    act(() => { for (let n = 11; n <= 40; n++) s.streams[0].event('item', { ...at(`e${n}`, n), version: n }, `e1:${n}`) })
+    await screen.findByText('e40')
+    // Nothing on screen went: the rows shown stay, the new ones below them.
+    expect(shown().slice(0, 3)).toEqual(['e8', 'e9', 'e10'])
+    expect(shown()).toHaveLength(33)
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('Limit reached: 20 entries per turn in Work')
+    expect(card).toHaveTextContent('7 older entries of this turn')
+    expect(screen.queryByRole('button', { name: /Load older entries/ })).toBeNull()
+    expect(screen.queryByText('e7')).toBeNull()
+    // Lifted: the rows behind the card are the way up again, three at a
+    // time here; nothing is loaded, the turn is whole.
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    for (let i = 0; i < 10 && !screen.queryByText('e1'); i++) fireEvent.click(older())
+    expect(screen.getByText('e1')).toBeInTheDocument()
+    expect(s.entriesOf()).toHaveLength(1)
+  })
+
   it('a page loaded by itself is at most a page, under a limit far off too, and so is its retry', async () => {
     const s = entriesServer(range(1, 2500), { page: page => ({ ...page, limit: 1000 }), fail: { c2401: 500 } })
     render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
