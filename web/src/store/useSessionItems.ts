@@ -326,9 +326,9 @@ export class SessionItemsController {
   }
 
   /** "Try again" after a failed older page. */
-  retryOlder = (): Promise<boolean> => {
+  retryOlder = (entries?: number): Promise<boolean> => {
     this.update({ olderError: false })
-    return this.loadOlder()
+    return this.loadOlder(entries)
   }
 
   /** The newest page by entries afresh, in place of everything held (a
@@ -652,8 +652,10 @@ export interface SessionItems extends Omit<SessionItemsSnapshot, 'store'> {
   turn: PageTurn | undefined
   /** The hat's limit of entries loaded by themselves per turn. */
   limit: number | undefined
-  loadOlder: () => Promise<boolean>
-  retryOlder: () => Promise<boolean>
+  /** `entries`: the page's size, `ENTRY_PAGE` by default (the hat's
+   *  limit asks for no more than what is left to it). */
+  loadOlder: (entries?: number) => Promise<boolean>
+  retryOlder: (entries?: number) => Promise<boolean>
   loadUntil: (entry: number) => Promise<Item | undefined>
   cancelJump: () => void
   switchTo: (firstShown?: string) => boolean
@@ -682,6 +684,6 @@ export function useSessionItems(id: string, timing?: Partial<Timing>): SessionIt
   }, [controller])
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const { store, ...rest } = snapshot
-  const loadOlder = useCallback(() => controller.loadOlder(), [controller])
+  const loadOlder = useCallback((entries?: number) => controller.loadOlder(entries), [controller])
   return { ...rest, revision: store.items.reduce((max, item) => Math.max(max, item.version), store.revision), items: store.items, pinned: store.pinned, older: store.older, mode: store.mode, turn: store.turn, limit: store.limit, mergeQuestion: controller.mergeQuestion, loadQuestion: controller.loadQuestion, loadOlder, retryOlder: controller.retryOlder, loadUntil: controller.loadUntil, cancelJump: controller.cancelJump, switchTo: controller.switchTo, setCatalog: controller.setCatalog, refreshQueue: controller.refreshQueue, markRemoved: controller.markRemoved }
 }

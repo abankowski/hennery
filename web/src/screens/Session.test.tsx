@@ -864,6 +864,29 @@ describe('conversation history by entries', () => {
     expect(s.entriesOf()).toHaveLength(3)
   })
 
+  it('a page loaded by itself asks for no more than what is left to the limit, so the card comes at the limit', async () => {
+    // The newest 100 of a turn of 250 loaded, limit 150: the next page is
+    // the 50 left to the limit, not 100, and the card stands at 150.
+    const s = entriesServer(range(1, 250), { page: page => ({ ...page, limit: 150 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]) })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e250')
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    scrollTo(0)
+    await screen.findByText('e101')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=50&before=c151'])
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    expect(card).toHaveTextContent('Limit reached: 150 entries per turn in Work')
+    expect(card).toHaveTextContent('100 older entries of this turn are saved but not loaded.')
+    expect(screen.queryByText('e100')).toBeNull()
+    // Scrolling up loads nothing more.
+    scrollTo(0)
+    expect(s.entriesOf()).toHaveLength(2)
+    // Lifted: whole pages again.
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    await screen.findByText('e1')
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=50&before=c151', '?entries=100&before=c101'])
+  })
+
   it('a finished turn’s card does not say the agent keeps working, and new entries of a running one push the oldest behind it', async () => {
     const finished = entriesServer(range(1, 250), { page: page => ({ ...page, limit: 4, turn: { ...page.turn!, ended_at: '2026-10-02T11:00:00.000Z' } }) })
     const { unmount } = render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: finished.wrapper })

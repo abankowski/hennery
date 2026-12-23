@@ -23,8 +23,10 @@ import '../styles/session.css'
 // - The hat's limit (`s.limit`): once that many entries of the first
 //   loaded turn are held and more are above, the limit card stands in for
 //   the button, and new entries of a running turn push the oldest held
-//   ones behind it, never a row on screen. "Load them anyway" lifts it for
-//   that turn, in this view.
+//   ones behind it, never a row on screen. A page loaded by itself asks
+//   for no more than what is left to the limit, so the card comes at the
+//   limit, not a page past it. "Load them anyway" lifts it for that turn,
+//   in this view.
 // - The strip under the header names the turn at the top of the view
 //   when the message that started it is out of view; a click goes there,
 //   loading what lies between. A jump to an entry not loaded (a pinned
@@ -310,7 +312,9 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
  *  reached when that many of its entries are held and more are above it,
  *  unless lifted for the turn. `behind` is how many held rows of the turn
  *  are hidden behind the card: the excess over the limit, but never a row
- *  at or below the window's first (`held`), so nothing on screen moves. */
+ *  at or below the window's first (`held`), so nothing on screen moves.
+ *  `remaining` is what a page loaded by itself may still ask for before
+ *  the limit; none when the limit does not apply. */
 function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'items' | 'older'>, held: number) {
   const [lifted, setLifted] = useState<string[]>([])
   const group = s.turn?.group_id
@@ -319,8 +323,9 @@ function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'item
   if (applies) for (const item of s.items) { if (groupKeyOf(item) !== group) break; loaded++ }
   const reached = applies && s.limit !== undefined && loaded >= s.limit
   const behind = reached && s.limit !== undefined ? Math.max(0, Math.min(loaded - s.limit, held)) : 0
+  const remaining = applies && s.limit !== undefined && loaded < s.limit ? s.limit - loaded : undefined
   const lift = useCallback(() => { if (group) setLifted(list => [...list, group]) }, [group])
-  return { reached, behind, group, lift }
+  return { reached, behind, remaining, group, lift }
 }
 
 export default function SessionView(props: Props) {
@@ -450,8 +455,9 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   const loadEarlier = useCallback(() => {
     if (win.reveal(limit.behind)) return
     if (limit.reached || s.olderError || s.loadingOlder || s.jump) return
-    if (s.older) void s.loadOlder()
-  }, [win, limit.behind, limit.reached, s])
+    if (s.older) void s.loadOlder(limit.remaining)
+  }, [win, limit.behind, limit.reached, limit.remaining, s])
+  const retryEarlier = useCallback(() => { void s.retryOlder(limit.remaining) }, [limit.remaining, s])
   // "Load them anyway": the limit lifted for this turn, and the first
   // page of them at once (the rows behind the card first).
   const loadAnyway = useCallback(() => {
@@ -748,7 +754,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
         loadEarlier={loadEarlier}
         onTop={setTopId}
         onEnd={backAtEnd}
-        head={<HistoryHead state={head} onLoadOlder={loadEarlier} onRetry={() => void s.retryOlder()} onStopJump={s.cancelJump} />}
+        head={<HistoryHead state={head} onLoadOlder={loadEarlier} onRetry={retryEarlier} onStopJump={s.cancelJump} />}
         scrollTo={scrollTarget}
         onScrolled={scrolled}
       >
