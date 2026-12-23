@@ -706,9 +706,9 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
         </p>
       )}
       {s.questionError && <p className="form-error" role="status">{s.questionError}</p>}
-      {strip && <TurnStrip strip={strip} now={now} onJump={() => void jumpTo(strip.start?.id, strip.start ? undefined : strip.turn?.entry)} />}
       <Scroller
         items={win.visible}
+        top={strip && <TurnStrip strip={strip} now={now} onJump={() => void jumpTo(strip.start?.id, strip.start ? undefined : strip.turn?.entry)} />}
         loads={s.loads}
         autoLoad={head.kind === 'older' && !s.loadingOlder}
         loadEarlier={loadEarlier}
@@ -785,6 +785,12 @@ interface ScrollerProps {
   onTop?: (id: string | null) => void
   /** What stands above the oldest row (`HistoryHead`). */
   head?: React.ReactNode
+  /** What lies over the top of the view (the turn's strip). Over it, not
+   *  above it, on purpose: above the transcript, its coming and going
+   *  changed the view's height, so the row at the top, so the strip, for
+   *  ever. Over it, the view's padding grows instead, which the end pin
+   *  and the anchor absorb, and at the very top nothing is under it. */
+  top?: React.ReactNode
   /** A row to put at the top of the view and focus, once rendered (a jump). */
   scrollTo?: string | null
   /** The jump's row was shown. */
@@ -828,7 +834,7 @@ function topRow(el: HTMLElement): { row: HTMLElement; top: number } | null {
  *  as much as the anchor did. Where nothing is laid out (jsdom), the
  *  content's height stands in for rows going in above. The browser's own
  *  anchoring is off (`overflow-anchor: none`): it would move twice. */
-function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, scrollTo, onScrolled, children }: ScrollerProps) {
+function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, top, scrollTo, onScrolled, children }: ScrollerProps) {
   const ref = useRef<HTMLDivElement>(null)
   const inner = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
@@ -885,7 +891,9 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, scrollTo, 
       const row = rowOf(el, scrollTo)
       if (row) {
         atEnd.current = false
-        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top
+        // Below the strip over the top, when there is one.
+        const over = el.parentElement?.querySelector<HTMLElement>('.turn-strip')?.getBoundingClientRect().height ?? 0
+        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - over
         row.tabIndex = -1
         row.focus({ preventScroll: true })
         onScrolled?.()
@@ -928,7 +936,8 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, head, scrollTo, 
   }
 
   return (
-    <div className="transcript-wrap">
+    <div className={top ? 'transcript-wrap with-strip' : 'transcript-wrap'}>
+      {top}
       <div className="transcript" ref={ref} onScroll={onScroll} tabIndex={-1}>
         <div className="transcript-inner" ref={inner}>
           {head}

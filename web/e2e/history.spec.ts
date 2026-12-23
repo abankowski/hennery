@@ -55,6 +55,8 @@ test.describe('a turn of thousands of entries', () => {
   let host: TestHost
   let page: Page
   let project: string
+  /** Errors the page threw (a render loop shows here, not in a locator). */
+  const pageErrors: string[] = []
 
   test.beforeAll(async ({ browser }) => {
     if (!existsSync(FAKE_ACP)) throw new Error(`no ${FAKE_ACP}: cargo build -p hennery -p hennery-testkit --bins`)
@@ -64,6 +66,7 @@ test.describe('a turn of thousands of entries', () => {
     mkdirSync(project)
     const context = await browser.newContext({ baseURL: collector.origin, viewport: { width: 1280, height: 900 } })
     page = await context.newPage()
+    page.on('pageerror', error => pageErrors.push(error.message))
   })
 
   test.afterAll(async () => {
@@ -120,9 +123,18 @@ test.describe('a turn of thousands of entries', () => {
     const rows = () => page.locator('.entry').count()
     const before = await rows()
     // Near the top, not at it: the page before loads, the reader stays.
-    await transcript.evaluate(el => { el.scrollTop = Math.min(300, el.scrollHeight - el.clientHeight - 10) })
-    const was = await anchor(page)
-    await expect.poll(rows, { timeout: 30_000 }).toBeGreaterThan(before + 50)
+    // A change of size while the view is at the end (fonts, images) puts
+    // it back at the end: scroll again until the load is under way.
+    let was = { id: '', top: 0 }
+    await expect.poll(async () => {
+      const n = await rows()
+      if (n > before) return n
+      const atEnd = await transcript.evaluate(el => el.scrollTop + el.clientHeight >= el.scrollHeight - 1)
+      if (atEnd) await transcript.evaluate(el => { el.scrollTop = 300 })
+      was = await anchor(page)
+      return n
+    }, { timeout: 30_000 }).toBeGreaterThan(before + 50)
+    expect(was.id).not.toBe('')
     // A frame for the layout after the rows went in.
     await page.evaluate(() => new Promise(requestAnimationFrame))
     expect(Math.abs((await topOf(page, was.id)) - was.top)).toBeLessThanOrEqual(1)
@@ -202,5 +214,12 @@ test.describe('a turn of thousands of entries', () => {
     const group = page.getByRole('region', { name: `Conversation history in ${hat.name}` })
     await expect(group.getByRole('switch', { name: 'Limit entries per turn' })).toBeChecked()
     await expect(group.getByRole('spinbutton', { name: 'Custom entries per turn' })).toHaveValue('100')
+  })
+
+  test('the page threw nothing on the way', async () => {
+    // The strip's coming and going once moved the rows under it and so
+    // the row at the top, and so the strip: React gave up with "Maximum
+    // update depth exceeded" and the view went blank.
+    expect(pageErrors).toEqual([])
   })
 })

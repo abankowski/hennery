@@ -885,7 +885,10 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
 .history-limit strong { font:600 14px/20px var(--font-display); overflow-wrap:anywhere; }
 .history-limit p { margin:0; font:400 13px/19px var(--font-body); color:var(--hn-fg-2); }
 .history-limit-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px; }
-.turn-strip { flex:none; border-bottom:1px solid var(--hn-line); background:var(--hn-panel); }
+/* Over the top of the transcript, out of the flow (see Scroller's `top`);
+   the transcript's padding makes room for it, so nothing starts under it. */
+.turn-strip { position:absolute; top:0; left:0; right:0; z-index:2; border-bottom:1px solid var(--hn-line); background:var(--hn-panel); }
+.transcript-wrap.with-strip > .transcript { padding-top:65px; }
 .turn-strip-button { display:flex; align-items:center; gap:10px; width:100%; max-width:760px; margin:0 auto; min-height:40px; padding:6px 24px; border:0; background:transparent; color:var(--hn-fg-2); font:400 13px/18px var(--font-body); text-align:left; cursor:pointer; }
 .turn-strip-button:hover { color:var(--hn-fg-1); }
 .turn-strip-button:focus-visible { outline:none; box-shadow:inset var(--hn-focus); }
@@ -899,6 +902,7 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
 .pinned-show { display:block; margin:-10px 0 18px auto; }
 @media (max-width:767px) {
   .turn-strip-button { padding:6px 16px; }
+  .transcript-wrap.with-strip > .transcript { padding-top:53px; }
   .turn-strip-when { display:none; }
   .history-limit { padding:12px; }
   .latest-pill { bottom:10px; }
