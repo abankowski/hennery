@@ -17,6 +17,10 @@ light: `<screen>-<width>-<theme>.png`.
 | `history-latest` | "Latest 14 new entries" while scrolled up | HistoryStates |
 | `settings-hat-history` | The hat page's Conversation history group | SettingsHatHistory |
 
+Taken at `edd0ff06`, after the review's fixes: the strip's text and time
+meet the rows' column edges at 1280 px, and the hat page's "Entries per
+turn" row stacks without a gap on a phone.
+
 Differences from the boards: times and dates follow the browser's locale
 (`05:10 AM`, `December 23, 12:32 PM`), tool rows show the tool's title and
 command as the transcript does today (the boards' grouped "Ran 48 commands"
