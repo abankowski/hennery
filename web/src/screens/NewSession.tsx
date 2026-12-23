@@ -406,6 +406,9 @@ export default function NewSession() {
       }
       launchConfig = requested
       if (!sameLogin()) return
+      // The kept worktree goes with this start; till here it stays kept, so
+      // a start held back (values changed, a read failed) can use it next.
+      if (existing) setKept(null)
       try { localStorage.setItem('hennery.new-session-worktree', String(workspace !== null)) } catch { /* optional preference */ }
       const request: StartSessionRequest = { host_id: hostId, agent: agentName, cwd: current!.canonical, ...launchConfig }
       const where = existing ? { workspace: { existing } } : workspace ? { workspace } : {}
@@ -506,7 +509,6 @@ export default function NewSession() {
       const again = await prepareAgain(client, kept, workspace)
       if (!liveRef.current) return
       if (again) { setKept(again); return }
-      setKept(null)
       await launch(form.current, picks, kept.workspace_id)
     } catch (err) {
       if (liveRef.current) setError(startRefusal(err))
@@ -514,9 +516,7 @@ export default function NewSession() {
   }
   async function startWithoutPreparation() {
     if (!kept || !form.current) return
-    const id = kept.workspace_id
-    setKept(null)
-    await launch(form.current, picks, id)
+    await launch(form.current, picks, kept.workspace_id)
   }
   // Asked and confirmed in the panel; a refusal shows there.
   async function removeKept() {

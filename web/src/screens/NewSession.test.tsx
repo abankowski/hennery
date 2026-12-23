@@ -697,6 +697,28 @@ describe('start', () => {
       expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ host_id: 'h1', agent: 'claude', workspace: { existing: 'w1' } })
       expect(server.sent.find(s => s.path === '/api/sessions/s-1/prompt')?.body).toEqual({ content: [{ type: 'text', text: 'Fix the tests' }] })
     })
+    it('a start held back by a change of the saved values keeps the worktree, and the next Start uses it', async () => {
+      const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: {}, security: { known: true, axes: {} }, config_options: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }] }
+      const server = mount({
+        ...WORKTREE,
+        'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': json(200, catalog),
+        // Shown, read at the first start, then changed under "Start without it".
+        'GET /api/session-defaults?agent=claude': [json(200, { agent: 'claude', revision: 1, config: { model: 'a' } }), json(200, { agent: 'claude', revision: 1, config: { model: 'a' } }), json(200, { agent: 'claude', revision: 2, config: { model: 'b' } })],
+        'POST /api/sessions': [json(409, { code: 'workspace_prep_failed', message: 'npm ci failed', workspace: failure }), json(202, { session_id: 's-1' })],
+      })
+      const user = await fill('/srv/work/cat', 'Fix the tests')
+      await waitFor(() => expect(startButton()).toBeEnabled())
+      await user.click(startButton())
+      expect(await screen.findByRole('alert')).toHaveTextContent('npm ci failed')
+      await user.click(screen.getByRole('button', { name: 'Start without it' }))
+      expect(await screen.findByText(/^The saved values changed since they were shown/)).toBeVisible()
+      expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
+      // The worktree is still kept: the next Start goes with it, and the new values.
+      expect(screen.getByRole('button', { name: 'Start without it' })).toBeEnabled()
+      await user.click(screen.getByRole('button', { name: 'Start without it' }))
+      await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+      expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ model: 'b', workspace: { existing: 'w1' } })
+    })
     it('says that “Run it again” has an unknown outcome and when to try once more, keeping the worktree', async () => {
       const unknown = 'the host did not answer, so the outcome is unknown: the preparation may still be running there. The worktree can be tried again in about 3 minutes'
       const server = mount({
