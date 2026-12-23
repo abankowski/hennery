@@ -244,10 +244,7 @@ impl Store {
                     if matches!(
                         err.to_string().as_str(),
                         "continuation_unavailable" | "queue_unavailable" | "host_revoked" | "queue_full"
-                    ) =>
-                {
-                    ()
-                }
+                    ) => {}
                 Err(err) => return Err(err),
             }
         }
