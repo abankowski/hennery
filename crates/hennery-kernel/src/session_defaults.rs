@@ -20,8 +20,8 @@ use crate::{
 };
 use anyhow::Result;
 use hennery_proto::{
-    frames::{AcpProtocolPreference, ConfigValue, SessionConfig},
-    session_defaults::{HatSessionDefaults, OwnerSessionDefaults, PutHatSessionDefaults},
+    frames::{ConfigValue, SessionConfig},
+    session_defaults::{HatSessionDefaults, OwnerSessionDefaults, PutHatSessionDefaults, config_value},
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
@@ -66,10 +66,12 @@ pub enum OwnerDefaultsChange {
 /// sets wins, the owner's fills the rest. The protocol is a value, not an
 /// option, so a hat's record that leaves it at the default (`v1`) does not
 /// hide the owner's choice; one that names another preference does.
-pub fn effective_defaults(hat: Option<SessionConfig>, owner: Option<SessionConfig>) -> SessionConfig {
-    let mut out = hat.unwrap_or_default();
+pub fn effective_defaults(hat: Option<(SessionConfig, bool)>, owner: Option<SessionConfig>) -> SessionConfig {
+    let (mut out, protocol_explicit) = hat.unwrap_or_default();
     if let Some(owner) = owner {
-        if out.protocol == AcpProtocolPreference::default() {
+        // A hat that names its protocol keeps it, `v1` included: the
+        // record tells an explicit `v1` from none (`config_value`).
+        if !protocol_explicit {
             out.protocol = owner.protocol;
         }
         if out.model.is_none() {
@@ -89,10 +91,10 @@ pub fn effective_defaults(hat: Option<SessionConfig>, owner: Option<SessionConfi
 /// own values (`effective_defaults`), read on `conn` for `owner`: the
 /// sessions crate reads it inside its own transactions too.
 pub fn effective_defaults_in(conn: &Connection, owner: &str, hat: &str, agent: &str) -> Result<SessionConfig> {
-    let read = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<Option<SessionConfig>> {
+    let read = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<Option<(SessionConfig, bool)>> {
         conn.query_row(sql, params, |r| r.get::<_, String>(0))
             .optional()?
-            .map(|json| Ok(serde_json::from_str(&json)?))
+            .map(|json| stored_config(&json))
             .transpose()
     };
     let hat_values = read(
@@ -103,7 +105,16 @@ pub fn effective_defaults_in(conn: &Connection, owner: &str, hat: &str, agent: &
         "SELECT config_json FROM owner_session_defaults WHERE owner_id = ?1 AND agent = ?2",
         &[&owner, &agent],
     )?;
-    Ok(effective_defaults(hat_values, owner_values))
+    Ok(effective_defaults(hat_values, owner_values.map(|(config, _)| config)))
+}
+
+/// A stored record's config and whether it names its protocol: the same
+/// form as on the wire (`config_value`), so a record a binary before this
+/// one stored reads as before (its `v1` was never written, so not named).
+fn stored_config(json: &str) -> Result<(SessionConfig, bool)> {
+    Ok(hennery_proto::session_defaults::strict_config(serde_json::from_str(
+        json,
+    )?)?)
 }
 
 pub fn valid_id(value: &str, max: usize) -> bool {
@@ -159,13 +170,15 @@ impl Hosts {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let (config, protocol_explicit) = match &row {
+            Some((json, _)) => stored_config(json)?,
+            None => Default::default(),
+        };
         Ok(OwnerSessionDefaults {
             agent: agent.into(),
             revision: row.as_ref().map_or(0, |(_, revision)| *revision),
-            config: match row {
-                Some((json, _)) => serde_json::from_str(&json)?,
-                None => Default::default(),
-            },
+            config,
+            protocol_explicit,
         })
     }
 
@@ -208,6 +221,7 @@ impl Hosts {
             agent: agent.into(),
             revision: revision + 1,
             config: request.config.clone(),
+            protocol_explicit: request.protocol_explicit,
         };
         tx.execute(
             "INSERT INTO owner_session_defaults(owner_id, agent, config_json, revision) VALUES (?1, ?2, ?3, ?4)
@@ -216,7 +230,7 @@ impl Hosts {
             params![
                 self.owner_id(),
                 agent,
-                serde_json::to_string(&request.config)?,
+                serde_json::to_string(&config_value(&request.config, request.protocol_explicit))?,
                 stored.revision
             ],
         )?;
@@ -236,14 +250,16 @@ impl Hosts {
             )
             .optional()?;
         row.map(|(json, revision)| {
+            let (config, protocol_explicit) = match json {
+                Some(json) => stored_config(&json)?,
+                None => Default::default(),
+            };
             Ok(HatSessionDefaults {
                 hat_id: hat.into(),
                 agent: agent.into(),
                 revision: revision.unwrap_or(0),
-                config: match json {
-                    Some(json) => serde_json::from_str(&json)?,
-                    None => Default::default(),
-                },
+                config,
+                protocol_explicit,
             })
         })
         .transpose()
@@ -301,12 +317,19 @@ impl Hosts {
             agent: agent.into(),
             revision: revision + 1,
             config: request.config.clone(),
+            protocol_explicit: request.protocol_explicit,
         };
         tx.execute(
             "INSERT INTO hat_session_defaults(owner_id, hat_id, agent, config_json, revision) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(owner_id, hat_id, agent) DO UPDATE SET config_json = excluded.config_json, revision = excluded.revision
              WHERE hat_session_defaults.owner_id = ?1",
-            params![self.owner_id(), hat, agent, serde_json::to_string(&request.config)?, stored.revision],
+            params![
+                self.owner_id(),
+                hat,
+                agent,
+                serde_json::to_string(&config_value(&request.config, request.protocol_explicit))?,
+                stored.revision
+            ],
         )?;
         tx.commit()?;
         Ok(DefaultsChange::Done(stored))
@@ -369,7 +392,11 @@ mod tests {
                 .put_session_defaults(
                     &self.hat,
                     "custom",
-                    &PutHatSessionDefaults { revision, config },
+                    &PutHatSessionDefaults {
+                        revision,
+                        config,
+                        protocol_explicit: false,
+                    },
                     &self.auth,
                 )
                 .unwrap()
@@ -399,6 +426,66 @@ mod tests {
         }
     }
 
+    /// A hat's explicit `v1` is its own value: it beats the owner's
+    /// protocol and survives a read as named; a hat without one takes the
+    /// owner's.
+    #[test]
+    fn a_hats_explicit_v1_wins_over_the_owners_protocol() {
+        use hennery_proto::frames::AcpProtocolPreference;
+        let f = Fixture::new();
+        f.hosts
+            .put_owner_session_defaults(
+                "custom",
+                &PutHatSessionDefaults {
+                    revision: 0,
+                    config: owner_config(),
+                    protocol_explicit: true,
+                },
+                &f.auth,
+            )
+            .unwrap();
+        let put = |revision, protocol_explicit| {
+            f.hosts
+                .put_session_defaults(
+                    &f.hat,
+                    "custom",
+                    &PutHatSessionDefaults {
+                        revision,
+                        config: SessionConfig::default(),
+                        protocol_explicit,
+                    },
+                    &f.auth,
+                )
+                .unwrap()
+        };
+        let effective = || {
+            f.hosts
+                .effective_session_defaults(&f.hat, "custom")
+                .unwrap()
+                .unwrap()
+                .protocol
+        };
+        assert!(matches!(put(0, false), DefaultsChange::Done(_)));
+        assert_eq!(effective(), AcpProtocolPreference::V2V1);
+        assert!(
+            !f.hosts
+                .session_defaults(&f.hat, "custom")
+                .unwrap()
+                .unwrap()
+                .protocol_explicit
+        );
+        assert!(matches!(put(1, true), DefaultsChange::Done(record) if record.protocol_explicit));
+        let read = f.hosts.session_defaults(&f.hat, "custom").unwrap().unwrap();
+        assert!(read.protocol_explicit && read.config.protocol.is_v1());
+        assert_eq!(
+            serde_json::to_value(&read).unwrap()["config"],
+            serde_json::json!({"protocol":"v1"})
+        );
+        assert_eq!(effective(), AcpProtocolPreference::V1);
+        assert!(matches!(put(2, false), DefaultsChange::Done(_)));
+        assert_eq!(effective(), AcpProtocolPreference::V2V1);
+    }
+
     /// Plan 9 B: the owner's record is saved and replaced like a hat's,
     /// and what a session starts from is the hat's values over the
     /// owner's: the hat's model, mode and `fast` win, the owner's `effort`
@@ -414,7 +501,15 @@ mod tests {
         );
         let put = |revision, config| {
             f.hosts
-                .put_owner_session_defaults("custom", &PutHatSessionDefaults { revision, config }, &f.auth)
+                .put_owner_session_defaults(
+                    "custom",
+                    &PutHatSessionDefaults {
+                        revision,
+                        config,
+                        protocol_explicit: false,
+                    },
+                    &f.auth,
+                )
                 .unwrap()
         };
         assert!(
@@ -508,6 +603,7 @@ mod tests {
         let req = PutHatSessionDefaults {
             revision: 0,
             config: config(),
+            protocol_explicit: false,
         };
         assert!(f.hosts.session_defaults("foreign-hat", "custom").unwrap().is_none());
         assert_eq!(
@@ -586,6 +682,7 @@ mod tests {
                                 &PutHatSessionDefaults {
                                     revision: 0,
                                     config: config(),
+                                    protocol_explicit: false,
                                 },
                                 &f.auth,
                             )
@@ -609,6 +706,7 @@ mod tests {
         let mut request = PutHatSessionDefaults {
             revision: 0,
             config: config(),
+            protocol_explicit: false,
         };
         assert!(valid_defaults("custom", &request));
         for agent in ["".into(), "a".repeat(129), "a\n".into()] {

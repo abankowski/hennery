@@ -1488,12 +1488,24 @@ async fn create_applies_hat_defaults_under_explicit_config_like_the_launcher() {
         .open_session("test", &owner_phc(&h.state.operator), unix_now())
         .unwrap()
         .unwrap();
+    // The values for all hats lie under the hat's: the owner's effort fills
+    // in, the owner's protocol does not, as the hat names v1 itself.
+    let saved = h
+        .http
+        .put(format!("{}/api/session-defaults?agent=fake", h.url))
+        .header("origin", PUBLIC_URL)
+        .header("cookie", format!("__Host-hennery_session={operator}"))
+        .json(&json!({"revision":0,"config":{"protocol":"v2","model":"small","axes":{"effort":"high"}}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(saved.status(), 200);
     let saved = h
         .http
         .put(format!("{}/api/hats/{hat}/session-defaults?agent=fake", h.url))
         .header("origin", PUBLIC_URL)
         .header("cookie", format!("__Host-hennery_session={operator}"))
-        .json(&json!({"revision":0,"config":{"model":"large","mode":"bypass","axes":{"fast":true}}}))
+        .json(&json!({"revision":0,"config":{"protocol":"v1","model":"large","mode":"bypass","axes":{"fast":true}}}))
         .send()
         .await
         .unwrap();
@@ -1508,6 +1520,9 @@ async fn create_applies_hat_defaults_under_explicit_config_like_the_launcher() {
     assert_eq!(detail["detail"]["catalog"]["mode"], "bypass", "{detail}");
     assert_eq!(detail["detail"]["catalog"]["model"], "large", "{detail}");
     assert_eq!(detail["detail"]["catalog"]["axes"]["fast"], true, "{detail}");
+    assert_eq!(detail["detail"]["catalog"]["axes"]["effort"], "high", "{detail}");
+    let row = h.state.store.find_session(session).unwrap().unwrap();
+    assert_eq!(row.config.protocol, hennery_proto::frames::AcpProtocolPreference::V1);
     let explicit = h
         .rpc(
             "session_create",

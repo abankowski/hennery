@@ -300,3 +300,34 @@ async fn all_hats_values_have_their_own_route_with_the_same_guards() {
     let response = request("GET", &f.token).send().await.unwrap();
     assert_eq!(response.json::<Value>().await.unwrap()["revision"], 1);
 }
+#[tokio::test]
+async fn an_explicit_v1_is_kept_as_the_hats_own_value() {
+    let f = Fixture::new().await;
+    let response = f
+        .request("PUT", &f.hat, "custom")
+        .json(&json!({"revision":0,"config":{"protocol":"v1"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<Value>().await.unwrap()["config"],
+        json!({"protocol":"v1"})
+    );
+    let read: Value = f
+        .request("GET", &f.hat, "custom")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(read["config"], json!({"protocol":"v1"}));
+    let response = f
+        .request("PUT", &f.hat, "custom")
+        .json(&json!({"revision":1,"config":{"model":"a"}}))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.json::<Value>().await.unwrap()["config"], json!({"model":"a"}));
+}

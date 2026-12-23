@@ -2918,7 +2918,6 @@
       "type": "object"
     },
     "HatSessionDefaults": {
-      "additionalProperties": false,
       "properties": {
         "agent": {
           "type": "string"
@@ -5354,7 +5353,6 @@
       "type": "object"
     },
     "OwnerSessionDefaults": {
-      "additionalProperties": false,
       "description": "The owner's launcher preferences for an agent in every hat (\"All hats\",\nredesign 2026-12 §9): what a new session gets where neither the hat nor\nthe request names a value. `GET/PUT /api/session-defaults?agent=`.\n`revision` 0: nothing saved yet.",
       "properties": {
         "agent": {
@@ -6611,7 +6609,6 @@
       "type": "object"
     },
     "PutHatSessionDefaults": {
-      "additionalProperties": false,
       "description": "The body of a `PUT` of a hat's or the owner's session defaults: the\nrevision read, and the whole sparse record that replaces it.",
       "properties": {
         "config": {
