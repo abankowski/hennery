@@ -968,6 +968,30 @@ describe('conversation history by entries', () => {
     expect(s.entriesOf()).toHaveLength(1)
   })
 
+  it('with two turns over the limit, the card is the newer one’s: the older turn is behind it too', async () => {
+    // A whole turn of 25 (limit 20), then a new turn of 30.
+    const s = entriesServer(range(1, 25), { page: page => ({ ...page, limit: 20 }), hats: () => json([hat({ id: 'hat1', name: 'Work' })]) })
+    render(<SessionView id={ID} timing={FAST} tail={3} />, { wrapper: s.wrapper })
+    await screen.findByText('e25')
+    await waitFor(() => expect(s.streams).toHaveLength(1))
+    expect(shown()).toEqual(['e23', 'e24', 'e25'])
+    act(() => { for (let n = 26; n <= 55; n++) s.streams[0].event('item', { ...at(`f${n}`, n, 't2'), version: n }, `e1:${n}`) })
+    await screen.findByText('f55')
+    const card = await screen.findByRole('region', { name: 'History limit reached' })
+    // All 22 rows above the window are behind the card: 10 of the new turn's excess would be, were it alone, and the 25 before it.
+    expect(card).toHaveTextContent('22 older entries are saved but not loaded')
+    expect(shown().slice(0, 3)).toEqual(['e23', 'e24', 'e25'])
+    fireEvent.click(within(card).getByRole('button', { name: 'Load them anyway' }))
+    // Lifted for the new turn, the held rows are the way up again, down to
+    // the older turn's own card: it is over the limit too.
+    expect(screen.queryByRole('region', { name: 'History limit reached' })).toBeNull()
+    for (let i = 0; i < 10 && !screen.queryByRole('region', { name: 'History limit reached' }); i++) fireEvent.click(older())
+    const next = screen.getByRole('region', { name: 'History limit reached' })
+    expect(next).toHaveTextContent('5 older entries of this turn are saved but not loaded')
+    expect(screen.queryByText('e5')).toBeNull()
+    expect(s.entriesOf()).toHaveLength(1)
+  })
+
   it('a page loaded by itself is at most a page, under a limit far off too, and so is its retry', async () => {
     const s = entriesServer(range(1, 2500), { page: page => ({ ...page, limit: 1000 }), fail: { c2401: 500 } })
     render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })

@@ -313,7 +313,7 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
  *  many entries of one loaded turn are held and there is something to
  *  keep behind the card (entries above the first loaded turn not loaded,
  *  or held rows above the window), unless lifted for the turn. The turn
- *  is the topmost one over the limit: the first loaded, or one that began
+ *  is the newest one over the limit: the first loaded, or one that began
  *  in the open view and grew past it. `behind` is where the rows hidden
  *  behind the card end: the turn's excess over the limit, and every row
  *  of earlier turns above it, but never a row at or below the window's
@@ -333,7 +333,9 @@ function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'item
   }
   const first = groups[0]
   const firstTurn = first !== undefined && s.turn?.group_id === first.group && !lifted.includes(first.group) ? first : undefined
-  const over = limit !== undefined ? groups.find(g => g.loaded >= limit && !lifted.includes(g.group)) : undefined
+  // Of the turns over the limit, the newest: its rows hidden behind the card
+  // reach the furthest down, so no turn over the limit stands in front of it.
+  const over = limit !== undefined ? groups.filter(g => g.loaded >= limit && !lifted.includes(g.group)).at(-1) : undefined
   const group = over?.group ?? firstTurn?.group
   const behind = over !== undefined && limit !== undefined ? Math.max(0, Math.min(over.start + over.loaded - limit, held)) : 0
   const reached = over !== undefined && ((s.turn?.entries_before ?? 0) > 0 || behind > 0)
