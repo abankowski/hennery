@@ -3442,10 +3442,12 @@ async fn entry_pages_walk_back_to_the_start_and_hold_the_whole_history_once() {
                         .collect::<Vec<_>>()
                         .join(" ");
                     assert!(text.starts_with(&turn.text), "{recording}: {group}'s text");
-                    // The recording's last turn was still running.
-                    let ended = events
-                        .iter()
-                        .any(|event| event.kind == "turn_ended" && event.body["turn_id"] == group.as_str());
+                    // A turn ends by its `turn_ended`, or by the end the
+                    // collector synthesizes for one cut short.
+                    let ended = events.iter().any(|event| {
+                        ["turn_ended", "turn_ended_synthesized"].contains(&event.kind.as_str())
+                            && event.body["turn_id"] == group.as_str()
+                    });
                     assert_eq!(turn.ended_at.is_some(), ended, "{recording}: {group} ended");
                 }
                 None => {

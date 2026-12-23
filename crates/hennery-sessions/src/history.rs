@@ -51,7 +51,9 @@ use tokio::sync::broadcast::error::RecvError;
 pub const COMPONENT: &str = "history";
 
 /// Its migrations: `view_index_state`, where each session's fold stands;
-/// `view_entries`, its items; `view_entry_events`, which events made or
+/// `view_entries`, its items, and on a group's first entry when its turn
+/// ended (`ended_at`, from the `turn_ended` event: a page's turn strip
+/// reads the index alone); `view_entry_events`, which events made or
 /// changed each (what a group's re-fold undoes, and what hydrates an item
 /// from its events alone).
 pub const MIGRATIONS: &[&str] = &["
@@ -74,6 +76,7 @@ pub const MIGRATIONS: &[&str] = &["
         version INTEGER NOT NULL,
         item TEXT NOT NULL,
         terminal_bytes BLOB,
+        ended_at TEXT,
         PRIMARY KEY (owner_id, session_id, entry),
         UNIQUE (owner_id, session_id, item_id));
     CREATE INDEX view_entries_by_group ON view_entries(owner_id, session_id, group_id, entry);
@@ -99,6 +102,8 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(30);
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
 /// The event that ends a session (plan 9a): it makes no item.
 const SESSION_DELETED: &str = "session_deleted";
+/// The events that end a turn: their time is the group's `ended_at`.
+const TURN_ENDED: [&str; 2] = ["turn_ended", "turn_ended_synthesized"];
 /// The most of a turn's prompt its strip shows (`PageTurn::text`).
 pub const TURN_TEXT_MAX_BYTES: usize = 240;
 
@@ -494,6 +499,8 @@ impl Store {
         let mut numbers: HashMap<String, i64> = HashMap::new();
         let mut made: HashMap<i64, i64> = HashMap::new();
         let mut touched: Vec<(i64, i64)> = Vec::new();
+        // The turns that ended in this batch, with when.
+        let mut ended: Vec<(String, String)> = Vec::new();
         let mut last = state.indexed_to;
         let mut refold_from = None;
         for event in &events {
@@ -514,6 +521,11 @@ impl Store {
             if event.kind == SESSION_DELETED {
                 last = event.event_id;
                 continue;
+            }
+            if TURN_ENDED.contains(&event.kind.as_str())
+                && let Some(turn_id) = event.body.get("turn_id").and_then(serde_json::Value::as_str)
+            {
+                ended.push((hennery_view::group_key(event.event_id, Some(turn_id)), event.ts.clone()));
             }
             fold.apply(event, &unanswerable);
             if let Some(err) = failed.borrow_mut().take() {
@@ -565,6 +577,13 @@ impl Store {
                     serde_json::to_string(&item)?,
                     bytes
                 ],
+            )?;
+        }
+        for (group, ts) in &ended {
+            tx.execute(
+                "UPDATE view_entries SET ended_at = ?4 WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3
+                 AND entry = (SELECT MIN(entry) FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3)",
+                params![owner, session, group, ts],
             )?;
         }
         touched.sort_unstable();
@@ -723,9 +742,21 @@ impl Store {
     /// What an entry page says of the turn its first entry (`first`, of
     /// the group `group_id`) is in (`PageTurn`): the prompt that started
     /// it, when it started and ended, and how many of its entries lie
-    /// before the page. `None` for a group with no entries.
+    /// before the page. `None` for a group with no entries. All of it is
+    /// read from the index: the group's first entry (the prompt, in a
+    /// turn) carries `ended_at`, so the cost does not grow with the
+    /// session's events.
     pub fn page_turn(&self, session_id: &str, group_id: &str, first: i64) -> Result<Option<PageTurn>> {
-        let conn = self.conn();
+        self.page_turn_in(&self.conn(), session_id, group_id, first)
+    }
+
+    pub(crate) fn page_turn_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        group_id: &str,
+        first: i64,
+    ) -> Result<Option<PageTurn>> {
         let owner = self.owner_id();
         let (entries, before): (i64, i64) = conn.query_row(
             "SELECT COUNT(*), COALESCE(SUM(entry < ?4), 0) FROM view_entries
@@ -736,58 +767,32 @@ impl Store {
         if entries == 0 {
             return Ok(None);
         }
-        let prompt: Option<(i64, String)> = conn
-            .query_row(
-                "SELECT entry, item FROM view_entries
-                 WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3 AND json_extract(item, '$.kind') = 'user_turn'
-                 ORDER BY entry LIMIT 1",
-                params![owner, session_id, group_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (entry, text, started_at) = match prompt {
-            Some((entry, item)) => {
-                let item: Item = serde_json::from_str(&item)?;
-                let text = match &item.body {
-                    hennery_view::Body::UserTurn { content, .. } => content
-                        .iter()
-                        .filter_map(|block| match block {
-                            hennery_proto::rest::StoredBlock::Text { text } => Some(text.as_str()),
-                            _ => None,
-                        })
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                    _ => String::new(),
-                };
-                (
-                    Some(entry),
-                    hennery_view::cap::clip(&text, TURN_TEXT_MAX_BYTES),
-                    item.ts,
-                )
+        let (entry, item, ended_at): (i64, String, Option<String>) = conn.query_row(
+            "SELECT entry, item, ended_at FROM view_entries
+             WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3 ORDER BY entry LIMIT 1",
+            params![owner, session_id, group_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?;
+        let item = parse_item(&item, &format!("#{entry}"))?;
+        let (entry, text) = match &item.body {
+            hennery_view::Body::UserTurn { content, .. } => {
+                let text = content
+                    .iter()
+                    .filter_map(|block| match block {
+                        hennery_proto::rest::StoredBlock::Text { text } => Some(text.as_str()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                (Some(entry), hennery_view::cap::clip(&text, TURN_TEXT_MAX_BYTES))
             }
-            None => {
-                let ts: String = conn.query_row(
-                    "SELECT json_extract(item, '$.ts') FROM view_entries
-                     WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3 ORDER BY entry LIMIT 1",
-                    params![owner, session_id, group_id],
-                    |r| r.get(0),
-                )?;
-                (None, String::new(), ts)
-            }
+            _ => (None, String::new()),
         };
-        let ended_at: Option<String> = conn
-            .query_row(
-                "SELECT ts FROM events WHERE session_id = ?1 AND owner_id = ?2 AND kind = 'turn_ended' AND applied = 1
-                 AND json_extract(body, '$.turn_id') = ?3 ORDER BY event_id DESC LIMIT 1",
-                params![session_id, owner, group_id],
-                |r| r.get(0),
-            )
-            .optional()?;
         Ok(Some(PageTurn {
             group_id: group_id.to_string(),
             entry,
             text,
-            started_at,
+            started_at: item.ts,
             ended_at,
             entries_before: before,
             entries,
@@ -1452,6 +1457,54 @@ mod tests {
         let mut after = store.entries_before("kept", None, u32::MAX).unwrap();
         after.reverse();
         assert_eq!(after, kept);
+    }
+
+    /// A page's turn strip (the prompt, when the turn started and ended)
+    /// is read from the index alone, so it costs the same whatever the
+    /// session's length: with the events gone, it still answers.
+    #[test]
+    fn the_turn_strip_is_read_from_the_index_alone() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write("s", "acp_update", &tool("call-1", "completed"));
+        let ended = db.write(
+            "s",
+            "turn_ended",
+            &json!({"turn_id": "t1", "outcome": "completed", "stop_reason": "end_turn"}),
+        );
+        db.write("s", "user_turn", &turn("t2"));
+        db.write("s", "acp_update", &chunk("still going"));
+        assert!(db.store.catch_up("s").unwrap().done);
+        let ended_at: String = db
+            .conn()
+            .query_row("SELECT ts FROM events WHERE event_id = ?1", [ended], |r| r.get(0))
+            .unwrap();
+        db.conn()
+            .execute("DELETE FROM events WHERE session_id = 's'", [])
+            .unwrap();
+        let first = db.store.page_turn("s", "t1", 2).unwrap().unwrap();
+        assert_eq!(
+            (
+                first.entry,
+                first.text.as_str(),
+                first.ended_at.as_deref(),
+                first.entries_before
+            ),
+            (Some(1), "go", Some(ended_at.as_str()), 1)
+        );
+        let t2 = db.entries("s").iter().find(|e| e.group_id == "t2").unwrap().entry;
+        let second = db.store.page_turn("s", "t2", t2 + 1).unwrap().unwrap();
+        assert_eq!(
+            (
+                second.entry,
+                second.text.as_str(),
+                second.ended_at,
+                second.entries_before
+            ),
+            (Some(t2), "go", None, 1)
+        );
+        assert!(!second.started_at.is_empty());
     }
 
     #[test]
