@@ -309,28 +309,39 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
   return { visible, held: start, reveal, revealTo, collapse }
 }
 
-/** The hat's limit over the first loaded turn (redesign 2026-12 §5.1):
- *  reached when that many of its entries are held and there is something
- *  to keep behind the card (entries above it not loaded, or held rows
- *  above the window), unless lifted for the turn; a turn loaded whole
- *  that grows past the limit while it runs reaches it too. `behind` is
- *  how many held rows of the turn are hidden behind the card: the excess
- *  over the limit, but never a row at or below the window's first
- *  (`held`), so nothing on screen moves. `remaining` is what a page
- *  loaded by itself may still ask for before the limit, at most a page
- *  (`ENTRY_PAGE`); none when the limit does not apply. */
+/** The hat's limit over a turn (redesign 2026-12 §5.1): reached when that
+ *  many entries of one loaded turn are held and there is something to
+ *  keep behind the card (entries above the first loaded turn not loaded,
+ *  or held rows above the window), unless lifted for the turn. The turn
+ *  is the topmost one over the limit: the first loaded, or one that began
+ *  in the open view and grew past it. `behind` is where the rows hidden
+ *  behind the card end: the turn's excess over the limit, and every row
+ *  of earlier turns above it, but never a row at or below the window's
+ *  first (`held`), so nothing on screen moves. `remaining` is what a page
+ *  loaded by itself may still ask for before the first loaded turn
+ *  reaches the limit, at most a page (`ENTRY_PAGE`); none when the limit
+ *  does not apply. */
 function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'items' | 'older'>, held: number) {
   const [lifted, setLifted] = useState<string[]>([])
-  const group = s.turn?.group_id
-  const applies = s.mode === 'entries' && s.limit !== undefined && group !== undefined && !lifted.includes(group) && s.items.length > 0 && groupKeyOf(s.items[0]) === group
-  let loaded = 0
-  if (applies) for (const item of s.items) { if (groupKeyOf(item) !== group) break; loaded++ }
-  const over = applies && s.limit !== undefined && loaded >= s.limit
-  const behind = over && s.limit !== undefined ? Math.max(0, Math.min(loaded - s.limit, held)) : 0
-  const reached = over && ((s.turn?.entries_before ?? 0) > 0 || behind > 0)
-  const remaining = applies && s.limit !== undefined && loaded < s.limit ? Math.min(ENTRY_PAGE, s.limit - loaded) : undefined
+  const limit = s.mode === 'entries' ? s.limit : undefined
+  // Each loaded turn in order: where it starts and how many of its rows are held.
+  const groups: { group: string; start: number; loaded: number }[] = []
+  if (limit !== undefined) for (const [index, item] of s.items.entries()) {
+    const group = groupKeyOf(item), last = groups[groups.length - 1]
+    if (last && last.group === group) last.loaded++
+    else groups.push({ group, start: index, loaded: 1 })
+  }
+  const first = groups[0]
+  const firstTurn = first !== undefined && s.turn?.group_id === first.group && !lifted.includes(first.group) ? first : undefined
+  const over = limit !== undefined ? groups.find(g => g.loaded >= limit && !lifted.includes(g.group)) : undefined
+  const group = over?.group ?? firstTurn?.group
+  const behind = over !== undefined && limit !== undefined ? Math.max(0, Math.min(over.start + over.loaded - limit, held)) : 0
+  const reached = over !== undefined && ((s.turn?.entries_before ?? 0) > 0 || behind > 0)
+  const remaining = limit !== undefined && firstTurn !== undefined && firstTurn.loaded < limit ? Math.min(ENTRY_PAGE, limit - firstTurn.loaded) : undefined
+  // The rows behind the card are all of the turn when it is the first loaded.
+  const ofTurn = over !== undefined && over.start === 0
   const lift = useCallback(() => { if (group) setLifted(list => [...list, group]) }, [group])
-  return { reached, behind, remaining, group, lift }
+  return { reached, behind, remaining, group, ofTurn, lift }
 }
 
 export default function SessionView(props: Props) {
@@ -621,7 +632,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   const headHeld = win.held > limit.behind
   const head: HistoryHeadState = s.loading ? { kind: 'none' }
     : s.jump ? { kind: 'jump', jump: s.jump }
-    : limit.reached && !headHeld ? { kind: 'limit', card: { limit: s.limit ?? 0, hidden: (s.turn?.entries_before ?? 0) + limit.behind, hatName: actualHat?.name ?? (info?.hat_id ? hats.get(info.hat_id) : undefined) ?? 'this hat', hatId: info?.hat_id, running: !!s.turn && !s.turn.ended_at && !turnEnds.has(s.turn.group_id) && info?.lifecycle === 'active' && info.activity !== 'idle', onLoadAnyway: loadAnyway } }
+    : limit.reached && !headHeld ? { kind: 'limit', card: { limit: s.limit ?? 0, hidden: (s.turn?.entries_before ?? 0) + limit.behind, hatName: actualHat?.name ?? (info?.hat_id ? hats.get(info.hat_id) : undefined) ?? 'this hat', hatId: info?.hat_id, ofTurn: limit.ofTurn, running: !!limit.group && groupKeyOf(s.items[s.items.length - 1]) === limit.group && !(s.turn?.group_id === limit.group && s.turn.ended_at) && !turnEnds.has(limit.group) && info?.lifecycle === 'active' && info.activity !== 'idle', onLoadAnyway: loadAnyway } }
     : s.olderError && !headHeld ? { kind: 'error' }
     : headHeld || s.older ? { kind: 'older', loading: s.loadingOlder }
     : s.items.length > 0 ? { kind: 'start', startedAt: s.items[0].ts }

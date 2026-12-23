@@ -58,6 +58,9 @@ export interface LimitCardProps {
   /** Entries of the turn above the oldest shown: not loaded, or loaded and
    *  held behind the card. */
   hidden: number
+  /** The hidden entries are all of the turn over the limit: none of an
+   *  earlier turn is among them. */
+  ofTurn?: boolean
   hatName: string
   hatId?: string
   /** The turn is still running: new entries keep coming below. */
@@ -65,13 +68,13 @@ export interface LimitCardProps {
   onLoadAnyway: () => void
 }
 
-export function LimitCard({ limit, hidden, hatName, hatId, running, onLoadAnyway }: LimitCardProps) {
+export function LimitCard({ limit, hidden, ofTurn = true, hatName, hatId, running, onLoadAnyway }: LimitCardProps) {
   return (
     <section className="history-limit" aria-label="History limit reached">
       <Icon name="clock" size={20} />
       <div>
         <strong>Limit reached: {count(limit)} entries per turn in <bdi>{visible(hatName)}</bdi></strong>
-        <p>{count(hidden)} older {hidden === 1 ? 'entry' : 'entries'} of this turn {hidden === 1 ? 'is' : 'are'} saved but not loaded.{running && ' The agent keeps working, and new entries still appear below.'}</p>
+        <p>{count(hidden)} older {hidden === 1 ? 'entry' : 'entries'}{ofTurn ? ' of this turn' : ''} {hidden === 1 ? 'is' : 'are'} saved but not loaded.{running && ' The agent keeps working, and new entries still appear below.'}</p>
         <div className="history-limit-actions">
           <button type="button" className="btn btn-secondary btn-sm" onClick={onLoadAnyway}>Load them anyway</button>
           {hatId && <Link to={`/settings/hats/${encodeURIComponent(hatId)}`} className="btn btn-ghost btn-sm">Change the limit</Link>}
