@@ -99,6 +99,10 @@ pub const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (owner_id, hat_id),
         FOREIGN KEY (hat_id, owner_id) REFERENCES hats(id, owner_id) ON DELETE CASCADE);
 ",
+    // The admissions the entries account for (`IndexState::admitted_to`):
+    // an index from before this column reads 0 and folds a late admission's
+    // group again once, then remembers.
+    "ALTER TABLE view_index_state ADD COLUMN admitted_to INTEGER NOT NULL DEFAULT 0;",
 ];
 
 /// The least and the most a hat's history limit can be
@@ -210,6 +214,14 @@ pub struct IndexState {
     pub generation: i64,
     /// Every applied event up to it is folded in.
     pub indexed_to: i64,
+    /// Every steering admission (`user_steering` with a `display_at`) up
+    /// to this event is shown where its attempt was: the entries up to
+    /// `indexed_to` were folded with the admissions up to here in place.
+    /// An admission past it whose place is folded already folds its
+    /// group again (`refold_group_in`), which sets this to the revision
+    /// the group was folded again under, so the same admission, met
+    /// again a batch later, is known to be in and folds nothing twice.
+    pub admitted_to: i64,
     /// The number the next new item gets: entries so far are 1 to one
     /// less.
     pub next_entry: i64,
@@ -426,19 +438,20 @@ fn entry_row(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Op
 }
 
 fn state_in(tx: &Connection, owner: &str, session: &str) -> Result<Option<IndexState>> {
-    let row: Option<(i64, i64, i64, i64, String)> = tx
+    let row: Option<(i64, i64, i64, i64, i64, String)> = tx
         .query_row(
-            "SELECT fold_version, generation, indexed_to, next_entry, fold_state FROM view_index_state
+            "SELECT fold_version, generation, indexed_to, admitted_to, next_entry, fold_state FROM view_index_state
              WHERE owner_id = ?1 AND session_id = ?2",
             params![owner, session],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
         )
         .optional()?;
     Ok(match row {
-        Some((fold_version, generation, indexed_to, next_entry, fold_state)) => Some(IndexState {
+        Some((fold_version, generation, indexed_to, admitted_to, next_entry, fold_state)) => Some(IndexState {
             fold_version,
             generation,
             indexed_to,
+            admitted_to,
             next_entry,
             fold_state: serde_json::from_str(&fold_state)
                 .map_err(|err| Corrupt(format!("the index's fold state of {session} does not parse: {err}")))?,
@@ -449,10 +462,10 @@ fn state_in(tx: &Connection, owner: &str, session: &str) -> Result<Option<IndexS
 
 fn write_state(tx: &Connection, owner: &str, session: &str, state: &IndexState) -> Result<()> {
     tx.execute(
-        "INSERT INTO view_index_state(owner_id, session_id, fold_version, generation, indexed_to, next_entry, fold_state)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+        "INSERT INTO view_index_state(owner_id, session_id, fold_version, generation, indexed_to, admitted_to, next_entry, fold_state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
          ON CONFLICT(owner_id, session_id) DO UPDATE SET fold_version = excluded.fold_version,
-             generation = excluded.generation, indexed_to = excluded.indexed_to,
+             generation = excluded.generation, indexed_to = excluded.indexed_to, admitted_to = excluded.admitted_to,
              next_entry = excluded.next_entry, fold_state = excluded.fold_state",
         params![
             owner,
@@ -460,6 +473,7 @@ fn write_state(tx: &Connection, owner: &str, session: &str, state: &IndexState) 
             state.fold_version,
             state.generation,
             state.indexed_to,
+            state.admitted_to,
             state.next_entry,
             serde_json::to_string(&state.fold_state)?
         ],
@@ -568,6 +582,7 @@ impl Store {
                 fold_version: i64::from(FOLD_VERSION),
                 generation: generation + 1,
                 indexed_to: 0,
+                admitted_to: 0,
                 next_entry: 1,
                 fold_state: FoldState::default(),
             },
@@ -664,6 +679,7 @@ impl Store {
                     fold_version: i64::from(FOLD_VERSION),
                     generation: stale.generation + 1,
                     indexed_to: 0,
+                    admitted_to: 0,
                     next_entry: 1,
                     fold_state: FoldState::default(),
                 }
@@ -672,6 +688,7 @@ impl Store {
                 fold_version: i64::from(FOLD_VERSION),
                 generation: 1,
                 indexed_to: 0,
+                admitted_to: 0,
                 next_entry: 1,
                 fold_state: FoldState::default(),
             },
@@ -684,6 +701,11 @@ impl Store {
                 generation: state.generation,
                 indexed_to: state.indexed_to,
             });
+        }
+        if state.indexed_to == 0 {
+            // A generation's start: every batch of it reads with the
+            // admissions up to at least this revision in place.
+            state.admitted_to = revision;
         }
         let events = self.view_events_between_in(tx, session, state.indexed_to, revision, budget, revision)?;
         let folded = events.len() as u32;
@@ -709,11 +731,13 @@ impl Store {
         for event in &events {
             if event.kind == "steering_history_changed" {
                 // A late admission: a page shows its message at the
-                // attempt's place. If that place is already folded, the
-                // group is folded again from its start; if not, this
-                // batch's read showed it admitted already.
+                // attempt's place. If that place is already folded without
+                // it (the admission is past `admitted_to`), the group is
+                // folded again from its start; if not, this batch's read,
+                // or the one that folded the place, showed it admitted.
                 if let Some(at) = event.body.get("display_at").and_then(serde_json::Value::as_i64)
                     && at <= state.indexed_to
+                    && event.event_id > state.admitted_to
                 {
                     refold_from = Some(at);
                     break;
@@ -806,7 +830,7 @@ impl Store {
         state.fold_state = fold.state();
         write_state(tx, owner, session, &state)?;
         if let Some(at) = refold_from {
-            self.refold_group_in(tx, session, at, &mut state)?;
+            self.refold_group_in(tx, session, at, revision, &mut state)?;
             return Ok(Progress {
                 folded,
                 done: false,
@@ -826,8 +850,17 @@ impl Store {
     /// admission now shows: its entries go (they are the newest, so the
     /// numbering stays dense), an older entry it changed goes back to how
     /// it stood before the group (folded from its own events), and the
-    /// index resumes at the group's start under a new generation.
-    fn refold_group_in(&self, tx: &Transaction<'_>, session: &str, at: i64, state: &mut IndexState) -> Result<()> {
+    /// index resumes at the group's start under a new generation, with
+    /// the admissions up to `revision` (the horizon the batches read
+    /// with) known to be in place.
+    fn refold_group_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        at: i64,
+        revision: i64,
+        state: &mut IndexState,
+    ) -> Result<()> {
         let owner = self.owner_id();
         let start: i64 = tx
             .query_row(
@@ -894,6 +927,7 @@ impl Store {
         )?;
         state.generation += 1;
         state.indexed_to = (start - 1).max(0);
+        state.admitted_to = revision;
         state.next_entry = next;
         state.fold_state = FoldState::default();
         write_state(tx, owner, session, state)
@@ -1659,6 +1693,83 @@ mod tests {
         );
         assert!(db.store.catch_up("s").unwrap().done);
         same("in group", &db.entries("s"), &db.whole("s"));
+        assert_eq!(db.state("s").generation, 2);
+    }
+
+    /// Two admissions of one turn, each more than a batch of events from
+    /// its attempt, admitted once the turn is indexed: the group is folded
+    /// again once, and the same admissions, met again a batch later in the
+    /// fold that follows, fold nothing twice (`admitted_to`, kept with the
+    /// state, so a restart between batches changes nothing). Without it
+    /// each admission would fold the group again every time it came
+    /// round, and the index would never finish.
+    #[test]
+    fn a_late_admission_met_again_a_batch_later_does_not_refold_for_ever() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write("s", "acp_update", &chunk("one"));
+        let filler = |n: i64| {
+            db.conn()
+                .execute(
+                    "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                     INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                     SELECT 's', NULL, 'operator_resumed', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2 FROM n",
+                    params![n, db.store.owner_id()],
+                )
+                .unwrap();
+        };
+        let attempt = |request_id: &str| {
+            db.write(
+                "s",
+                "steering_attempt",
+                &json!({"request_id": request_id, "turn_id": "t1", "content": [{"type": "text", "text": request_id}], "origin": {"kind": "operator"}}),
+            )
+        };
+        let first = attempt("r1");
+        filler(i64::from(BATCH) + 50);
+        let second = attempt("r2");
+        filler(i64::from(BATCH) + 50);
+        db.write("s", "acp_update", &chunk("two"));
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert_eq!(db.state("s").generation, 1);
+        for (request_id, at) in [("r1", first), ("r2", second)] {
+            db.write(
+                "s",
+                "user_steering",
+                &json!({"request_id": request_id, "turn_id": "t1", "content": [{"type": "text", "text": request_id}],
+                        "origin": {"kind": "operator"}, "display_at": at}),
+            );
+        }
+        let revision = db.store.revision("s").unwrap();
+        // A batch at a time, as the scan and a restart between batches
+        // do: the group folded again once, then every batch of the whole
+        // turn, and done.
+        let mut batches = 0;
+        loop {
+            let progress = db.store.index_session("s", BATCH).unwrap();
+            batches += 1;
+            assert!(
+                batches <= 4 * (revision / i64::from(BATCH) + 2),
+                "the index never finishes"
+            );
+            if progress.done {
+                break;
+            }
+        }
+        let state = db.state("s");
+        assert_eq!(state.generation, 2);
+        assert_eq!(state.admitted_to, revision);
+        same("admitted", &db.entries("s"), &db.whole("s"));
+        let steering: Vec<i64> = db
+            .entries("s")
+            .iter()
+            .filter(|e| matches!(&e.item.body, hennery_view::Body::UserTurn { .. }))
+            .map(|e| e.entry)
+            .collect();
+        // The prompt, then each message where its attempt was.
+        assert_eq!(steering, vec![1, 3, 3 + i64::from(BATCH) + 51]);
+        assert_eq!(db.store.catch_up("s").unwrap().folded, 0);
         assert_eq!(db.state("s").generation, 2);
     }
 
