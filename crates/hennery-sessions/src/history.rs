@@ -713,25 +713,48 @@ impl Store {
     /// The session's entries before `before` (every one with no bound),
     /// newest first, at most `limit`.
     pub fn entries_before(&self, session_id: &str, before: Option<i64>, limit: u32) -> Result<Vec<Entry>> {
-        let conn = self.conn();
+        Ok(self
+            .entries_before_in(&self.conn(), session_id, before, limit, usize::MAX)?
+            .0)
+    }
+
+    /// The session's entries before `before`, newest first: at most
+    /// `limit`, and no more than hold within `budget` bytes of stored
+    /// item text (the newest always). They are read a row at a time and
+    /// the read stops at the first row that does not fit, so a page costs
+    /// what it holds, not `limit` entries. Whether an entry was left
+    /// beyond them.
+    pub(crate) fn entries_before_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        before: Option<i64>,
+        limit: u32,
+        budget: usize,
+    ) -> Result<(Vec<Entry>, bool)> {
         let mut stmt = conn.prepare(
             "SELECT entry, group_id, item FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry < ?3
-             ORDER BY entry DESC LIMIT ?4",
+             ORDER BY entry DESC",
         )?;
-        let rows = stmt.query_map(
-            params![self.owner_id(), session_id, before.unwrap_or(i64::MAX), limit],
-            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
-        )?;
-        let mut out = Vec::new();
-        for row in rows {
-            let (entry, group_id, item) = row?;
+        let mut rows = stmt.query(params![self.owner_id(), session_id, before.unwrap_or(i64::MAX)])?;
+        let mut out: Vec<Entry> = Vec::new();
+        let mut bytes = 0;
+        while let Some(row) = rows.next()? {
+            if out.len() >= limit as usize {
+                return Ok((out, true));
+            }
+            let (entry, group_id, item): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            if !out.is_empty() && bytes + item.len() > budget {
+                return Ok((out, true));
+            }
+            bytes += item.len();
             out.push(Entry {
                 entry,
                 group_id,
                 item: parse_item(&item, &format!("#{entry}"))?,
             });
         }
-        Ok(out)
+        Ok((out, false))
     }
 
     /// The entry of the session's item `item_id`, if indexed.
@@ -1505,6 +1528,50 @@ mod tests {
             (Some(t2), "go", None, 1)
         );
         assert!(!second.started_at.is_empty());
+    }
+
+    /// A page's read takes entries newest first until its limit or its
+    /// byte budget, whichever comes first, keeps the newest whatever it
+    /// weighs, and says whether an older one was left.
+    #[test]
+    fn a_page_read_stops_at_its_limit_or_its_budget() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        for n in 0..20 {
+            db.write(
+                "s",
+                "acp_update",
+                &acp(
+                    json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("call-{n}"),
+                            "title": "x".repeat(1000), "status": "completed"}),
+                ),
+            );
+        }
+        assert!(db.store.catch_up("s").unwrap().done);
+        let conn = db.conn();
+        let sizes: Vec<usize> = conn
+            .prepare("SELECT LENGTH(item) FROM view_entries WHERE session_id = 's' ORDER BY entry DESC LIMIT 3")
+            .unwrap()
+            .query_map([], |r| r.get::<_, i64>(0).map(|n| n as usize))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert!(sizes.iter().all(|size| *size > 1000));
+        let read = |limit: u32, budget: usize| {
+            let (entries, older) = db.store.entries_before_in(&conn, "s", None, limit, budget).unwrap();
+            (entries.iter().map(|e| e.entry).collect::<Vec<_>>(), older)
+        };
+        // Within the budget: the two newest, the third left.
+        assert_eq!(read(1000, sizes[0] + sizes[1]), (vec![21, 20], true));
+        // Under a budget too small for one: the newest alone.
+        assert_eq!(read(1000, 1), (vec![21], true));
+        // The limit first.
+        assert_eq!(read(3, usize::MAX), (vec![21, 20, 19], true));
+        // Everything, nothing left.
+        assert_eq!(read(1000, usize::MAX).0.len(), 21);
+        assert!(!read(1000, usize::MAX).1);
+        assert_eq!(read(21, usize::MAX), (read(1000, usize::MAX).0, false));
     }
 
     #[test]

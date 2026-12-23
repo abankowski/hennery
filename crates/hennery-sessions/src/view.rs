@@ -528,26 +528,18 @@ pub(crate) fn read_entry_page(
             Some(cursor.b)
         }
     };
-    let rows = store.entries_before(id, before_entry, entries + 1)?;
-    let mut older = rows.len() > entries as usize;
-    // Newest first, each written out as it is read, within the budget:
-    // the page never holds an item's text twice (the security review's
-    // 6c), and keeps its newest whatever it weighs.
+    // Newest first, read within the budget (the newest whatever it
+    // weighs) and each written out once: the page never holds an item's
+    // text twice (the security review's 6c).
+    let (rows, older) = store.entries_before_in(&store.conn(), id, before_entry, entries, budget)?;
     let mut written: Vec<(i64, String, String)> = Vec::new();
-    let mut bytes = 0;
     let mut ids: Vec<String> = Vec::new();
-    for row in rows.into_iter().take(entries as usize) {
+    for row in rows {
         let mut item = row.item;
         item.entry = Some(row.entry);
         overlay(store, id, &mut item)?;
-        let text = serde_json::to_string(&item)?;
-        if !written.is_empty() && bytes + text.len() > budget {
-            older = true;
-            break;
-        }
-        bytes += text.len();
-        ids.push(item.id);
-        written.push((row.entry, row.group_id, text));
+        ids.push(item.id.clone());
+        written.push((row.entry, row.group_id, serde_json::to_string(&item)?));
     }
     written.reverse();
     let first = written.first().map(|(entry, group, _)| (*entry, group.clone()));
