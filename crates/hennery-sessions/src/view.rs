@@ -338,18 +338,25 @@ async fn page(State(state): State<AppState>, Path(id): Path<String>, Query(param
             Err(_) => return error(StatusCode::BAD_REQUEST, "invalid", "entries must be a whole number"),
         };
         return match read_entry_page(&state.store, &id, params.before.as_deref(), entries, PAGE_MAX_BYTES) {
-            Ok(EntryRead::Page(page)) => ([(header::CONTENT_TYPE, "application/json")], page).into_response(),
-            Ok(EntryRead::BadCursor) => error(
+            EntryRead::Page(page) => ([(header::CONTENT_TYPE, "application/json")], page).into_response(),
+            EntryRead::BadCursor => error(
                 StatusCode::BAD_REQUEST,
                 "invalid",
                 "before is not a cursor of this session",
             ),
-            Ok(EntryRead::StaleCursor) => error(
+            EntryRead::StaleCursor => error(
                 StatusCode::BAD_REQUEST,
                 "stale_cursor",
                 "the transcript was renumbered since this cursor was made: read the last page again",
             ),
-            Err(err) => internal(err),
+            EntryRead::Unavailable(err) => {
+                tracing::error!(session = %id, "the transcript index is unavailable: {err:#}");
+                error(
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "index_unavailable",
+                    "the transcript index of this session is unavailable: read the page by turns",
+                )
+            }
         };
     }
     let limit = match params.limit.as_deref().map(str::parse::<u32>) {
@@ -464,6 +471,9 @@ pub(crate) enum EntryRead {
     BadCursor,
     /// `before` is of another generation of the session's index.
     StaleCursor,
+    /// The session's index cannot be caught up, nor rebuilt: the page by
+    /// turns is the way to the session (503 `index_unavailable`).
+    Unavailable(anyhow::Error),
 }
 
 /// An entry page's cursor (`EntryPage::before`): bound to the session,
@@ -501,7 +511,30 @@ fn decode_cursor(raw: &str) -> Option<EntryCursor> {
 /// cursor `before`, as `EntryPage`'s JSON. The index is caught up first,
 /// so the page holds every applied event (its `revision`). Past `budget`
 /// bytes of items its oldest are left out (`older`), the newest kept.
-pub(crate) fn read_entry_page(
+///
+/// The session opens whatever the index's state: an index that cannot
+/// be read back is reset and built again once, and one that cannot be
+/// caught up even so is `Unavailable`, which sends the client to the page
+/// by turns; neither is an error of the request.
+pub(crate) fn read_entry_page(store: &Store, id: &str, before: Option<&str>, entries: u32, budget: usize) -> EntryRead {
+    match read_entry_page_once(store, id, before, entries, budget) {
+        Ok(page) => page,
+        Err(err) if crate::history::is_corrupt(&err) => {
+            tracing::warn!(session = %id, "the transcript index is rebuilt: {err:#}");
+            match store
+                .reset_index(id)
+                .and_then(|()| read_entry_page_once(store, id, before, entries, budget))
+            {
+                Ok(page) => page,
+                Err(err) => EntryRead::Unavailable(err),
+            }
+        }
+        Err(err) => EntryRead::Unavailable(err),
+    }
+}
+
+/// `read_entry_page`'s one attempt: catch the index up, then read.
+fn read_entry_page_once(
     store: &Store,
     id: &str,
     before: Option<&str>,

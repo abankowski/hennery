@@ -3580,6 +3580,43 @@ async fn an_entry_cursor_is_refused_when_foreign_or_stale() {
     );
 }
 
+/// A session opens by entries whatever its index's state: an index that
+/// cannot be read back is rebuilt once, under a new generation, and one
+/// that cannot be rebuilt either is said so, in a reply of its own that
+/// sends the client to the page by turns, which still opens the session.
+#[tokio::test]
+async fn a_session_opens_by_entries_with_a_broken_index_and_says_so_when_it_cannot_be_rebuilt() {
+    let collector = Collector::start().await;
+    collector.recorded(RECORDINGS[0], "s");
+    let page = collector.entry_page("s", "?entries=5").await;
+    assert_eq!(page.generation, 1);
+    collector
+        .conn()
+        .execute(
+            "UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = 's'",
+            [],
+        )
+        .unwrap();
+    collector.write(&collector.owner(), "s", "user_turn", &turn("tn"));
+    let rebuilt = collector.entry_page("s", "?entries=5").await;
+    assert_eq!(rebuilt.generation, 2);
+    assert_eq!(rebuilt.items.last().unwrap().id, "tn:0");
+    assert_eq!(rebuilt.entries, page.entries + 1);
+    assert_eq!(rebuilt.items[..4], page.items[1..]);
+    // Nothing to rebuild into: the table is gone.
+    collector.conn().execute_batch("DROP TABLE view_entries").unwrap();
+    let resp = collector
+        .client()
+        .get(collector.url("/api/view/sessions/s?entries=5"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 503);
+    assert_eq!(resp.json::<Value>().await.unwrap()["code"], "index_unavailable");
+    let by_turns = collector.page("s", "").await;
+    assert_eq!(by_turns.items.last().unwrap().id, "tn:0");
+}
+
 /// An open question is on every entry page: among its items where the
 /// page holds it, pinned where it does not, as the store has it.
 #[tokio::test]
