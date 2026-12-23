@@ -120,6 +120,23 @@ One session is an ordered list of items. Each item has:
 - An unknown session, or one the operator may not see, answers 404 on both
   routes. Neither route loads a session's whole history before answering
   (live smoke test, finding F2).
+- `GET /api/view/sessions/{id}?entries=N[&before=<cursor>]` pages the same
+  items by entries instead of by turns (design 2026-12-14, "dynamic
+  history"): the last `N` (at most 1,000) items the session's events ever
+  made, or the `N` before a cursor, oldest first, as `{items, pinned, turn,
+  revision, epoch, older, before, entries, generation, limit}`. `pinned`
+  holds the session's open questions wherever their turn is; `turn` tells
+  the turn the page's first item is in (`group_id`, the `entry` and clipped
+  text of the prompt that started it, `started_at`, `ended_at`,
+  `entries_before` it and its `entries` so far); `before` is the opaque
+  cursor of the page above, when `older`; each item carries its `entry`;
+  `limit` is the hat's entries per turn, when set. A turn of any length
+  pages like any other. The items come from the transcript index the
+  collector keeps behind the events; a session whose index has more to catch
+  up than the request waits for answers 503 `index_building` with
+  `Retry-After`, one whose index cannot be used 503 `index_unavailable`, a
+  cursor from before the index was rebuilt 400 `stale_cursor`, and a bad
+  query 400 `invalid`. The page by turns above stays as it is.
 
 ### 4.2 Session list
 
@@ -173,6 +190,27 @@ over:
   is dropped: the CSP is `script-src 'self'`.
 - **Routes:** a small router for real links (`/sessions/<id>` and the routes
   of frontend §2), so a push opens its session (F-19).
+- **History (redesign 2026-12, §5.1):** the session view asks for the page
+  by entries first and falls back to the page by turns on 503 `index_*`,
+  asking again after `Retry-After` (then longer each time) while the index
+  builds; when it answers, the view switches to entries only if the row at
+  the top of the screen stays, so nothing moves. Older entries load a
+  hundred at a time near the top of the transcript, by cursor; the row at
+  the top of the view is the anchor, put back where it was after every
+  render and every change of the content's size (an image, an opened tool
+  call), so the reader's place never jumps. A failed page shows an error
+  with "Try again" and loads nothing by itself; `stale_cursor` refetches the
+  newest page once. A jump to an entry not loaded (the strip's message, a
+  link, an earlier question) loads pages of up to a thousand until it is
+  held, with progress and a way to stop, then scrolls to it and makes it the
+  anchor. Stream items that arrive during a page's load are merged by id and
+  version; an item of the cut first turn older than the first held row is
+  ignored (a question goes to `pinned`). The hat's limit applies to what the
+  view loads of one turn, never to what the collector keeps: the card stands
+  in for the button once that many of the turn's entries are held; "Load
+  them anyway" lifts it for that turn in that view and loads the next page.
+  The rows rendered are a window over the held items (the tail, widened as
+  the reader asks), the held items stay in memory.
 - **New screens:** setup, login with the passkey button (D6), the step-up
   dialog, hosts and pairing, hats and path rules, passkeys, settings with push
   devices and policies, and the gateway's connections, OAuth consent and
