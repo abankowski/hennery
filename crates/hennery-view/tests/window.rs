@@ -328,6 +328,71 @@ fn touched_names_what_the_last_event_changed() {
     assert!(fold.touched().is_empty());
 }
 
+/// A fold behind an index by any distance (a stream whose window let an
+/// item go reads it back as the index has it, with events the fold has
+/// not seen yet applied) makes the same items as the whole fold: the
+/// same ids (so the same ordinals), the same runs of text, the same
+/// content. The events skipped as already in an item still break the
+/// run they would break.
+#[test]
+fn a_fold_behind_its_index_by_any_distance_makes_the_same_items() {
+    let mut events = vec![turn(1, "t1")];
+    let mut seed: u64 = 7;
+    let mut next = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+        (seed >> 33) as usize
+    };
+    for id in 2..600 {
+        events.push(match next() % 5 {
+            0 => tool(id, &format!("c{}", next() % 3), "in_progress"),
+            1 | 2 => chunk(id, &format!("{id} ")),
+            3 => terminal_chunk(id, &format!("term{}", next() % 2), b"x"),
+            _ => tool(id, &format!("c{}", next() % 3), "completed"),
+        });
+    }
+    let whole = latest(fold(&events, &none));
+    // What an index has after each event: `after[i]` once `events[i]`
+    // is applied.
+    let mut after: Vec<HashMap<String, (Item, Vec<u8>)>> = Vec::new();
+    {
+        let mut kept = Kept::default();
+        let mut fold = Fold::windowed(Window::UNBOUNDED, hennery_view::NoHydrate);
+        for event in &events {
+            fold.apply(event, &none);
+            for (item, bytes) in fold.drain() {
+                kept.put(item, bytes);
+            }
+            after.push(kept.items.clone());
+        }
+    }
+    let after = Arc::new(after);
+    for ahead in [0usize, 1, 2, 3, 7, 50] {
+        let at = Arc::new(Mutex::new(0usize));
+        let (source, snapshots) = (at.clone(), after.clone());
+        let mut fold = Fold::windowed(
+            Window {
+                items: 2,
+                bytes: 1 << 20,
+            },
+            move |id: &str| {
+                // The index applied `ahead` events past the one at hand.
+                let applied = *source.lock().unwrap() + ahead;
+                let done = applied.checked_sub(1)?;
+                snapshots[done.min(snapshots.len() - 1)].get(id).cloned()
+            },
+        );
+        let mut kept = Kept::default();
+        for (i, event) in events.iter().enumerate() {
+            *at.lock().unwrap() = i;
+            fold.apply(event, &none);
+            for (item, bytes) in fold.drain() {
+                kept.put(item, bytes);
+            }
+        }
+        same(&format!("ahead by {ahead}"), &kept.entries(), &whole);
+    }
+}
+
 /// Fold `events` through a window, a fresh fold taking up the saved state
 /// every `every` events: what an index does across restarts.
 fn index_resuming(events: &[EventDto], window: Window, every: usize) -> Vec<Item> {

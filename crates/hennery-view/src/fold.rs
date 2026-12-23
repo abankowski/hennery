@@ -322,6 +322,9 @@ pub struct Fold<H: Hydrate = NoHydrate> {
     flushed_bytes: HashMap<String, Vec<u8>>,
     /// Ids the event being applied changed.
     touched: Vec<String>,
+    /// Ids the event being applied is about (changed or not): an event
+    /// about another item than the run's breaks the run.
+    addressed: Vec<String>,
     /// The event being applied (`apply`).
     applying: i64,
     /// Items read back from the owner at a version at or past the event
@@ -395,6 +398,7 @@ impl<H: Hydrate> Fold<H> {
             flushed: Items::default(),
             flushed_bytes: HashMap::new(),
             touched: Vec::new(),
+            addressed: Vec::new(),
             applying: 0,
             ahead: HashMap::new(),
             limits,
@@ -461,12 +465,21 @@ impl<H: Hydrate> Fold<H> {
     /// changed any item.
     pub fn apply(&mut self, event: &EventDto, answerable: &dyn Answerable) -> bool {
         self.touched.clear();
+        self.addressed.clear();
         self.applying = event.event_id;
         self.hydrate(event);
         self.event(event, answerable);
-        // Only an event that makes or changes an item breaks a run: one
-        // that changes the run's own item continues it.
-        if self.touched.iter().any(|id| Some(id) != self.run.as_ref()) {
+        // An event that makes an item, or is about one (changed by it or
+        // not), breaks a run of text; one about the run's own item
+        // continues it. Whether the event changed the item plays no part,
+        // so a fold behind its index, which skips what the index applied
+        // already (`skips`), breaks the same runs.
+        if self
+            .touched
+            .iter()
+            .chain(&self.addressed)
+            .any(|id| Some(id) != self.run.as_ref())
+        {
             self.run = None;
         }
         if let Limits::Window(window) = self.limits {
@@ -1134,6 +1147,7 @@ impl<H: Hydrate> Fold<H> {
         {
             return;
         }
+        self.addressed.push(id.clone());
         if self.skips(&id, event) {
             return;
         }
@@ -1379,7 +1393,12 @@ impl<H: Hydrate> Fold<H> {
     /// Change an item of the group with `f`, which says whether it changed
     /// anything; only a change raises its version.
     fn change(&mut self, event: &EventDto, id: &str, f: impl FnOnce(&mut Body) -> bool) {
-        if !self.present(id) || self.skips(id, event) {
+        if !self.present(id) {
+            return;
+        }
+        self.addressed.push(id.to_string());
+        if self.skips(id, event) {
+            // The content is in the item already (`ahead`).
             return;
         }
         let Some(item) = self.items.get_mut(id) else {
