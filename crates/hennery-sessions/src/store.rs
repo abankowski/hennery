@@ -542,7 +542,7 @@ END;",
         reported_at TEXT NOT NULL,
         PRIMARY KEY(owner_id, session_id)
      );",
-    "CREATE TABLE hat_auto_continue(
+    "CREATE TABLE IF NOT EXISTS hat_auto_continue(
         owner_id TEXT NOT NULL,
         hat_id TEXT NOT NULL,
         PRIMARY KEY(owner_id,hat_id),
