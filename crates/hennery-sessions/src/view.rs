@@ -56,7 +56,7 @@ use hennery_view::api::{
 use hennery_view::cap::{GROUP_MAX_QUESTIONS, ID_MAX_BYTES};
 use hennery_view::{Body, Fold, Hydrate, Item, Window, group_key, question_id};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -1130,6 +1130,10 @@ struct ItemStream {
     /// `GROUP_MAX_QUESTIONS`: the stream resyncs rather than leave any out
     /// (the security review's B-2).
     overflow: bool,
+    /// The most items the fold held at once during the resume (`Fold::held`,
+    /// after each batch): the window and a batch at most, whatever the
+    /// turn's length.
+    peak_held: usize,
 }
 
 impl ItemStream {
@@ -1158,6 +1162,7 @@ impl ItemStream {
             catalog: false,
             queue: false,
             overflow: false,
+            peak_held: 0,
         }
     }
 
@@ -1256,12 +1261,16 @@ impl ItemStream {
         (self.group_start, _) = self.store.group_start_at(&self.id, first)?;
         let window = self.group_start;
         self.cursor = window - 1;
-        // Group by group (the security review's B-1): a group's changes are
-        // taken when the next begins (locality: nothing later changes
-        // them), written out and counted against `budget`.
+        // Batch by batch (the security review's B-1): what changed, and
+        // what the window let go changed, is taken after every batch and
+        // at a group's end, dropped at once when its version is at or
+        // before the anchor, else written out, each item once (a later
+        // change replaces the message), and counted against `budget`. So
+        // a turn of any length is held no further than the fold's window
+        // and one batch.
         let mut burst = Burst {
             messages: Vec::new(),
-            sent: HashSet::new(),
+            sent: HashMap::new(),
             bytes: 0,
             budget,
         };
@@ -1280,8 +1289,7 @@ impl ItemStream {
                 self.catalog |= event.event_id > after && changes_catalogue(event);
                 self.queue |= event.event_id > after && event.kind == "queue_changed";
                 if event.kind == "user_turn" {
-                    let ended = self.fold.take().into_iter().filter(|item| item.version > after);
-                    if !burst.add_items(self, ended.collect())? {
+                    if !self.take_changed(after, &mut burst)? {
                         return Ok(None);
                     }
                     self.group_start = event.event_id;
@@ -1291,10 +1299,10 @@ impl ItemStream {
                     return Ok(None);
                 }
             }
-        }
-        let last = self.fold.take().into_iter().filter(|item| item.version > after);
-        if !burst.add_items(self, last.collect())? {
-            return Ok(None);
+            self.peak_held = self.peak_held.max(self.fold.held());
+            if !self.take_changed(after, &mut burst)? {
+                return Ok(None);
+            }
         }
         self.cursor = self.cursor.max(revision);
         let mut stored = 0;
@@ -1302,7 +1310,7 @@ impl ItemStream {
             // One asked in the window is the fold's (or was elided there),
             // as is one of an earlier group the fold read back from the
             // index and sent.
-            if burst.sent.contains(&question_id(&pending_id)) {
+            if burst.sent.contains_key(&question_id(&pending_id)) {
                 continue;
             }
             let opened = self.store.pending_opened_at(&self.id, &pending_id)?;
@@ -1333,6 +1341,19 @@ impl ItemStream {
             return Ok(None);
         }
         Ok(Some(burst.messages))
+    }
+
+    /// Take what the fold changed, drop what stood changed at or before
+    /// the anchor, and write the rest into the burst. Whether the burst is
+    /// still within its budget.
+    fn take_changed(&mut self, after: i64, burst: &mut Burst) -> Result<bool> {
+        let changed: Vec<Item> = self
+            .fold
+            .take()
+            .into_iter()
+            .filter(|item| item.version > after)
+            .collect();
+        burst.add_items(self, changed)
     }
 
     fn queue_changed(&self) -> Result<Out> {
@@ -1498,18 +1519,33 @@ impl ItemStream {
 /// What a resume sends, as it is written, and its budget.
 struct Burst {
     messages: Vec<Out>,
-    /// The ids of the items the fold gave.
-    sent: HashSet<String>,
+    /// The items the fold gave, by id: where each one's message is.
+    sent: HashMap<String, usize>,
     bytes: usize,
     budget: usize,
 }
 
 impl Burst {
-    /// Add the fold's `items` as `stream` writes them out; whether the
-    /// burst is still within its budget.
+    /// Add the fold's `items` as `stream` writes them out, an item given
+    /// before replaced where it was (the client takes the newer version
+    /// either way); whether the burst is still within its budget.
     fn add_items(&mut self, stream: &ItemStream, items: Vec<Item>) -> Result<bool> {
-        self.sent.extend(items.iter().map(|item| item.id.clone()));
-        Ok(self.add(stream.messages(items)?))
+        for item in items {
+            let id = item.id.clone();
+            let message = stream.messages(vec![item])?.pop().expect("one item, one message");
+            match self.sent.get(&id) {
+                Some(&at) => {
+                    self.bytes = self.bytes - self.messages[at].bytes + message.bytes;
+                    self.messages[at] = message;
+                }
+                None => {
+                    self.sent.insert(id, self.messages.len());
+                    self.bytes += message.bytes;
+                    self.messages.push(message);
+                }
+            }
+        }
+        Ok(self.bytes <= self.budget)
     }
 
     /// Add `messages`; whether the burst is still within its budget.
@@ -2249,16 +2285,20 @@ mod tests {
             "user_turn",
             serde_json::json!({"turn_id": "t1", "content": []}),
         );
-        for (n, turn) in ["t1", "t2", "t3"].iter().enumerate() {
-            if n > 0 {
-                write(
-                    &conn,
-                    &store,
-                    "user_turn",
-                    serde_json::json!({"turn_id": turn, "content": []}),
-                );
-            }
-            write(&conn, &store, "acp_update", tool(&format!("c{n}")));
+        write(&conn, &store, "acp_update", tool("c0"));
+        // A batch of events that make no item: the later groups lie in
+        // the next batch read.
+        for _ in 0..BATCH {
+            write(&conn, &store, "git_state", serde_json::json!({}));
+        }
+        for (n, turn) in ["t2", "t3"].iter().enumerate() {
+            write(
+                &conn,
+                &store,
+                "user_turn",
+                serde_json::json!({"turn_id": turn, "content": []}),
+            );
+            write(&conn, &store, "acp_update", tool(&format!("c{}", n + 1)));
         }
         let anchor = anchor_now(start.event_id);
         let resume = |budget| {
@@ -2279,20 +2319,51 @@ mod tests {
         assert_eq!(texts(&resume(bytes).unwrap()), ids);
         assert!(resume(bytes - 1).is_none());
 
-        // Past it at a group's end, it reads no further: what it holds is
+        // Past it after a batch, it reads no further: what it holds is
         // bounded as it goes, not only judged at the end.
         let first: usize = whole[0].bytes;
-        for _ in 0..BATCH {
-            write(&conn, &store, "git_state", serde_json::json!({}));
-        }
         let reads = |budget| {
             let before = store.view_reads();
             assert!(resume(budget).is_none());
             store.view_reads() - before
         };
-        // Past it in the first group, against past it only in the last.
+        // Past it in the first batch, against past it only in the last.
         let (early, late) = (reads(first - 1), reads(bytes - 1));
         assert!(early < late, "{early} reads, then {late}");
+    }
+
+    /// A resume over a long turn holds no more than the fold's window and
+    /// one batch: what the window lets go is taken after every batch, and
+    /// what stood changed at or before the anchor is dropped at once, so
+    /// the turn is never held whole however long it is. The items changed
+    /// past the anchor are sent, each once.
+    #[test]
+    fn a_resume_over_a_long_turn_holds_a_window_and_a_batch_at_most() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        let made = hennery_view::cap::WINDOW_MAX_ITEMS * 10;
+        let mut last = 0;
+        for n in 0..made {
+            last = write(&conn, &store, "acp_update", tool(&format!("c{n}"))).event_id;
+        }
+        let anchor = anchor_now(last - 10);
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        let burst = stream.resume(Some(&anchor), usize::MAX).unwrap().unwrap();
+        let ids = texts(&burst);
+        assert_eq!(ids.len(), 10, "{ids:?}");
+        for (text, n) in ids.iter().zip(made - 10..made) {
+            assert!(text.contains(&format!("t1:tool:c{n}")), "{text}");
+        }
+        assert!(
+            stream.peak_held <= hennery_view::cap::WINDOW_MAX_ITEMS + BATCH as usize,
+            "{} items held at once",
+            stream.peak_held
+        );
     }
 
     /// The security review's B-7: a stream's queue holds `cap` bytes; a

@@ -442,6 +442,12 @@ impl<H: Hydrate> Fold<H> {
         &self.items
     }
 
+    /// How many items the fold holds: its window's, and those that left
+    /// it changed and wait for the next `take`.
+    pub fn held(&self) -> usize {
+        self.items.len() + self.flushed.len()
+    }
+
     /// Apply one stored event, in `event_id` order. Whether it made or
     /// changed any item.
     pub fn apply(&mut self, event: &EventDto, answerable: &dyn Answerable) -> bool {
