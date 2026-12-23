@@ -161,3 +161,23 @@ it('drops the previous project’s preparation when the project changes, applies
   expect(screen.getByLabelText('Preparation')).toHaveTextContent('{"files":[]}')
   expect(screen.queryByText('npm ci')).toBeNull()
 })
+
+it('holds the preparation’s editing until the saved one is read, so a late answer overwrites nothing typed', async () => {
+  let release!: () => void
+  const server = routed(async call => {
+    if (call.method === 'GET') { await new Promise<void>(resolve => { release = resolve }); return json({ files: ['.env'], command: 'make ready' }) }
+    return json({ base_commit: commit('e'), branch: 'main' })
+  })
+  function Form() {
+    const [value, setValue] = useState<WorkspaceOptions | null>({ base: 'HEAD', files: [] })
+    return <><output aria-label="Preparation">{JSON.stringify({ files: value?.files, command: value?.command })}</output><WhereItWorks source={{ host_id: 'host', cwd: '/repo' }} value={value} onChange={setValue} /></>
+  }
+  render(<Form />, { wrapper: server.wrapper })
+  await waitFor(() => expect(release).toBeDefined())
+  expect(screen.getByText('Reading the saved preparation…', { exact: true })).toBeVisible()
+  expect(screen.getByRole('button', { name: 'Get the copy ready' })).toBeDisabled()
+  release()
+  await waitFor(() => expect(screen.getByLabelText('Preparation')).toHaveTextContent('"command":"make ready"'))
+  expect(screen.queryByText('Reading the saved preparation…')).toBeNull()
+  expect(screen.getByRole('button', { name: 'Change' })).toBeEnabled()
+})

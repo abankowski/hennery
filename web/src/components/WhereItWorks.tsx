@@ -89,6 +89,10 @@ export default function WhereItWorks({ value, onChange, source, like, others = 0
   // the moment the source changes, and the answer is applied even when it
   // is empty. Until it arrives, `profileRead` holds a start back.
   const profileRead = !worktree || !key || profileFor === key
+  // While it is on its way nothing of it can be edited, so the answer
+  // overwrites nothing typed meanwhile.
+  const reading = worktree && key !== '' && profileFor !== key
+  const locked = disabled || reading
   useEffect(() => {
     if (!worktree || !key) return
     setProfile(null)
@@ -225,15 +229,20 @@ export default function WhereItWorks({ value, onChange, source, like, others = 0
             {previewError && <div className="ns-note ns-note-fail" role="alert"><Icon name="exclamation-circle" size={16} /><span>Could not resolve the base: <bdi>{previewError}</bdi> <button type="button" className="btn btn-ghost btn-sm" onClick={() => setRetry(count => count + 1)}>Retry</button></span></div>}
             {like ? <p className="ns-note"><Icon name="information-circle" size={16} /><span>You get its last commit. Changes it has not committed stay in its folder.</span></p>
               : folder?.dirty && <p className="ns-note"><Icon name="information-circle" size={16} /><span>Uncommitted changes stay in the folder. The agent will not see them.</span></p>}
-            {!editing && prepared ? (
+            {reading ? (
+              <div className="prep">
+                <span><Icon name="clock" size={16} />Reading the saved preparation…</span>
+                <button type="button" className="btn btn-ghost btn-sm" disabled>Get the copy ready</button>
+              </div>
+            ) : !editing && prepared ? (
               <div className="prep">
                 <span><Icon name="check-circle" size={16} />{summaryParts.map((part, i) => <span key={i}>{i > 0 && ' and '}{part}</span>)} first</span>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => setEditing(true)}>Change</button>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={locked} onClick={() => setEditing(true)}>Change</button>
               </div>
             ) : !editing ? (
               <div className="prep">
                 <span><Icon name="information-circle" size={16} />Nothing is copied or run first.</span>
-                <button type="button" className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => setEditing(true)}>Get the copy ready</button>
+                <button type="button" className="btn btn-ghost btn-sm" disabled={locked} onClick={() => setEditing(true)}>Get the copy ready</button>
               </div>
             ) : (
               <div className="prep prep-o" role="group" aria-label="Get the copy ready">
@@ -241,20 +250,20 @@ export default function WhereItWorks({ value, onChange, source, like, others = 0
                 <div className="field">
                   <span className="field-label" id={ids.file}>Files to copy</span>
                   <div className="files">
-                    {files.map(file => <span key={file} className="file"><code>{file}</code><button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove ${file}`} disabled={disabled} onClick={() => onChange({ ...value, files: files.filter(f => f !== file) })}><Icon name="x-mark" size={14} /></button></span>)}
-                    <input className="text-input t-mono ns-file-input" aria-labelledby={ids.file} placeholder="path/in/the/project" value={newFile} disabled={disabled} spellCheck={false} autoComplete="off" onChange={event => setNewFile(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addFile() } }} />
-                    <button type="button" className="btn btn-ghost btn-sm" disabled={disabled || newFile.trim() === ''} onClick={addFile}><Icon name="plus" size={14} />Add file</button>
+                    {files.map(file => <span key={file} className="file"><code>{file}</code><button type="button" className="btn btn-ghost btn-icon" aria-label={`Remove ${file}`} disabled={locked} onClick={() => onChange({ ...value, files: files.filter(f => f !== file) })}><Icon name="x-mark" size={14} /></button></span>)}
+                    <input className="text-input t-mono ns-file-input" aria-labelledby={ids.file} placeholder="path/in/the/project" value={newFile} disabled={locked} spellCheck={false} autoComplete="off" onChange={event => setNewFile(event.target.value)} onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); addFile() } }} />
+                    <button type="button" className="btn btn-ghost btn-sm" disabled={locked || newFile.trim() === ''} onClick={addFile}><Icon name="plus" size={14} />Add file</button>
                   </div>
                   <span className="ui-hint">For files that are not in Git.</span>
                 </div>
                 <div className="field">
                   <label className="field-label" htmlFor={ids.command}>Command to run</label>
-                  <input id={ids.command} className="text-input t-mono" value={command} disabled={disabled} spellCheck={false} autoComplete="off" placeholder="npm ci" onChange={event => onChange({ ...value, command: event.target.value || undefined })} />
+                  <input id={ids.command} className="text-input t-mono" value={command} disabled={locked} spellCheck={false} autoComplete="off" placeholder="npm ci" onChange={event => onChange({ ...value, command: event.target.value || undefined })} />
                   <span className="ui-hint">Up to 90 seconds. If it fails, the agent does not start. You confirm it is you before it runs.</span>
                 </div>
                 <div className="prep-actions">
-                  {key && <button type="button" className="btn btn-secondary btn-sm" disabled={disabled || saving} onClick={() => void saveProfile()}>{saving ? 'Saving…' : `Save for ${project ?? 'this project'}`}</button>}
-                  <button type="button" className="btn btn-ghost btn-sm" disabled={disabled} onClick={() => setEditing(false)}>Done</button>
+                  {key && <button type="button" className="btn btn-secondary btn-sm" disabled={locked || saving} onClick={() => void saveProfile()}>{saving ? 'Saving…' : `Save for ${project ?? 'this project'}`}</button>}
+                  <button type="button" className="btn btn-ghost btn-sm" disabled={locked} onClick={() => setEditing(false)}>Done</button>
                 </div>
               </div>
             )}
