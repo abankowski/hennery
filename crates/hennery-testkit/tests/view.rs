@@ -1432,6 +1432,85 @@ async fn a_resume_past_its_event_cap_resyncs() {
     collector.stream(ITEMS, Some(&anchor)).await.resyncs().await;
 }
 
+/// A live turn far past the group's budget streams whole: every item
+/// arrives, and nothing is elided (the stream's fold holds a window of
+/// the group, not the group).
+#[tokio::test]
+async fn a_live_turn_past_the_group_budget_streams_whole() {
+    let collector = Collector::start().await;
+    let anchor = opened(&collector, "s").await;
+    let mut stream = collector.stream(&format!("{ITEMS}?after={anchor}"), None).await;
+    live(&collector, &mut stream).await;
+    let made = hennery_view::cap::GROUP_MAX_ITEMS + 500;
+    for n in 0..made - 1 {
+        collector.write(
+            &collector.owner(),
+            "s",
+            "acp_update",
+            &tool(&format!("c{n}"), "completed"),
+        );
+    }
+    collector.event("s", "acp_update", &tool(&format!("c{}", made - 1), "completed"));
+    let mut seen = std::collections::BTreeSet::new();
+    while seen.len() < made {
+        let item = stream.message().await.item();
+        assert!(
+            !matches!(&item.body, Body::Marker(marker) if marker.marker == hennery_view::MarkerKind::Elided),
+            "elided"
+        );
+        if let Some(call) = item.id.strip_prefix("t1:tool:c") {
+            assert!(seen.insert(call.parse::<usize>().unwrap()), "{} twice", item.id);
+        }
+    }
+    assert_eq!(seen.len(), made);
+    assert_eq!(seen.iter().next_back(), Some(&(made - 1)));
+}
+
+/// An item the stream's window let go, changed by a later event of the
+/// same turn, streams as it stands: read back from the index with what
+/// it had, the change applied, rather than made again from the change
+/// alone.
+#[tokio::test]
+async fn an_item_the_window_let_go_streams_its_change_as_it_stands() {
+    let collector = Collector::start().await;
+    let anchor = opened(&collector, "s").await;
+    let mut stream = collector.stream(&format!("{ITEMS}?after={anchor}"), None).await;
+    live(&collector, &mut stream).await;
+    collector.event("s", "acp_update", &tool("old", "pending"));
+    assert_eq!(stream.message().await.item().id, "t1:tool:old");
+    let made = hennery_view::cap::WINDOW_MAX_ITEMS + 50;
+    for n in 0..made - 1 {
+        collector.write(
+            &collector.owner(),
+            "s",
+            "acp_update",
+            &tool(&format!("c{n}"), "completed"),
+        );
+    }
+    collector.event("s", "acp_update", &tool(&format!("c{}", made - 1), "completed"));
+    let mut seen = 0;
+    while seen < made {
+        let item = stream.message().await.item();
+        assert!(item.id.starts_with("t1:tool:c"), "{}", item.id);
+        seen += 1;
+    }
+    // The change alone: no title. The item keeps the title it had.
+    let done = collector.event(
+        "s",
+        "acp_update",
+        &acp(json!({"sessionUpdate": "tool_call_update", "toolCallId": "old", "status": "completed"})),
+    );
+    let item = stream.message().await.item();
+    assert_eq!((item.id.as_str(), item.version), ("t1:tool:old", done.event_id));
+    let Body::ToolCall(call) = &item.body else {
+        panic!("{item:?}")
+    };
+    assert_eq!(
+        (call.title.as_deref(), call.status.as_deref()),
+        (Some("Run"), Some("completed"))
+    );
+}
+
 /// A5: chunks read within `COALESCE` of the first are merged into one
 /// upsert, sent no sooner than `COALESCE` after it.
 #[tokio::test]
@@ -1978,11 +2057,13 @@ async fn a_question_asked_live_is_answerable() {
     assert!(q.answerable && !q.answered);
 }
 
-/// The security review's B-2: past `GROUP_MAX_QUESTIONS` questions of
-/// earlier turns changed at once, a stream resyncs rather than leave one
-/// out, on a resume and live.
+/// The security review's B-2, with the transcript index: every question
+/// of an earlier turn an event changes is read back from the index and
+/// sent as it stands, however many change at once (more than
+/// `GROUP_MAX_QUESTIONS` here), live and on a resume: never one left out,
+/// and no resync for it.
 #[tokio::test]
-async fn too_many_questions_of_earlier_turns_resync() {
+async fn many_questions_of_earlier_turns_all_arrive() {
     let collector = Collector::start().await;
     let owner = collector.owner();
     collector.session(&owner, "s");
@@ -2017,12 +2098,30 @@ async fn too_many_questions_of_earlier_turns_resync() {
             .unwrap();
     }
     collector.state.hub.publish(last.unwrap());
-    live_stream.resyncs().await;
-    collector
-        .stream("/api/stream/view/sessions/s", Some(&anchor))
-        .await
-        .resyncs()
-        .await;
+    // The burst, up to the message with the id that ends it: every
+    // question, cancelled, once; on the resume also the tool call made
+    // after the anchor.
+    async fn burst(stream: &mut Sse) -> std::collections::BTreeSet<String> {
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let message = stream.message().await;
+            let item = message.item();
+            if let Body::Question(q) = &item.body {
+                assert_eq!(item.turn_id.as_deref(), Some("t1"));
+                assert_eq!(q.state, hennery_proto::rest::PendingState::Cancelled);
+                assert!(seen.insert(item.id), "an item sent twice");
+            } else {
+                assert_eq!(item.id, "t2:tool:live", "{item:?}");
+            }
+            if message.id.is_some() {
+                return seen;
+            }
+        }
+    }
+    let live_ids = burst(&mut live_stream).await;
+    assert_eq!(live_ids.len(), hennery_view::cap::GROUP_MAX_QUESTIONS + 1);
+    let mut resumed = collector.stream("/api/stream/view/sessions/s", Some(&anchor)).await;
+    assert_eq!(burst(&mut resumed).await, live_ids);
 }
 
 /// A7: the summaries refuse what `GET /api/sessions` refuses, with its
@@ -2189,7 +2288,9 @@ async fn every_item_and_marker_kind_is_served() {
     // Seven item kinds besides `marker`, and its eighteen kinds.
     assert_eq!(served.len(), 7 + 18, "{served:?}");
 
-    // A resume from the session's start serves the same.
+    // A resume from the session's start serves the same, but for the
+    // turn past the page's budget: a stream has no budget, and serves
+    // that turn whole where the page elided it.
     let mut stream = collector.stream(ITEMS, Some(&format!("{}:0", page.epoch))).await;
     let mut resumed = Vec::new();
     loop {
@@ -2208,7 +2309,20 @@ async fn every_item_and_marker_kind_is_served() {
         ids.sort();
         ids
     };
-    assert_eq!(ids(&resumed), ids(&page.items));
+    let (whole, elided): (Vec<Item>, Vec<Item>) = page
+        .items
+        .into_iter()
+        .partition(|i| i.turn_id.as_deref() != Some("t2") || kind_of(i) != "marker/elided");
+    assert_eq!(elided.len(), 1);
+    let (past, served): (Vec<Item>, Vec<Item>) = resumed
+        .into_iter()
+        .partition(|i| i.turn_id.as_deref() == Some("t2") && !whole.iter().any(|w| w.id == i.id));
+    assert_eq!(ids(&served), ids(&whole));
+    assert_eq!(
+        past.iter().map(kind_of).collect::<Vec<_>>(),
+        vec!["marker/resumed"; 2],
+        "the items the page elided"
+    );
 }
 
 /// The plan review's 1a: a verdict on a question of the turn that just

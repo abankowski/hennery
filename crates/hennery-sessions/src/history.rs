@@ -189,6 +189,17 @@ pub struct Entry {
     pub item: Item,
 }
 
+/// An item as the index last wrote it (`Store::indexed_item`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct IndexedItem {
+    pub entry: i64,
+    pub group: String,
+    /// The event that made it.
+    pub first_event_id: i64,
+    pub item: Item,
+    pub terminal_bytes: Vec<u8>,
+}
+
 /// An index row that cannot be read back (a fold state or an item that
 /// does not parse): the session's index is rebuilt from its events
 /// (`Store::reset_index`), where any other error is tried again later.
@@ -718,50 +729,8 @@ impl Store {
             })?
             .collect::<rusqlite::Result<_>>()?;
         for (entry, item_id, group) in changed {
-            // The entry as it stood before the group: from its own
-            // group's events (from the group's first to the next turn's
-            // start), the events of later groups that changed it before
-            // `start`, and every turn's start before `start`.
-            let own_start: i64 = tx.query_row(
-                "SELECT COALESCE(MIN(first_event_id), 0) FROM view_entries
-                 WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3",
-                params![owner, session, group],
-                |r| r.get(0),
-            )?;
-            let own_end: i64 = tx
-                .query_row(
-                    "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
-                     AND applied = 1 AND event_id > ?3 AND event_id <= ?4 ORDER BY event_id LIMIT 1",
-                    params![owner, session, own_start, start],
-                    |r| r.get(0),
-                )
-                .optional()?
-                .unwrap_or(start);
-            let ids: Vec<i64> = tx
-                .prepare(
-                    "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
-                     AND event_id >= ?5 AND event_id < ?6
-                     UNION SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3
-                     AND event_id < ?4
-                     UNION SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
-                     AND applied = 1 AND event_id < ?4 ORDER BY 1",
-                )?
-                .query_map(params![owner, session, entry, start, own_start, own_end], |r| r.get(0))?
-                .collect::<rusqlite::Result<_>>()?;
-            let memory = Memory::default();
-            let mut fold = Fold::windowed(Window::UNBOUNDED, memory.clone());
-            let mut found = None;
-            for chunk in ids.chunks(BATCH as usize) {
-                for event in self.events_by_id_in(tx, session, chunk)? {
-                    fold.apply(&event, &unanswerable);
-                }
-                for (item, bytes) in fold.drain() {
-                    if item.id == item_id {
-                        found = Some((item.clone(), bytes.clone()));
-                    }
-                    memory.0.borrow_mut().insert(item.id.clone(), (item, bytes));
-                }
-            }
+            // The entry as it stood before the group.
+            let found = self.item_before_in(tx, session, entry, &item_id, &group, start)?;
             match found {
                 Some((item, bytes)) => {
                     let bytes = (!bytes.is_empty()).then_some(bytes);
@@ -849,6 +818,122 @@ impl Store {
             });
         }
         Ok((out, false))
+    }
+
+    /// The session's item `item_id` as the index last wrote it, with a
+    /// terminal's bytes and the event that made it: what a stream's fold
+    /// reads back.
+    pub fn indexed_item(&self, session_id: &str, item_id: &str) -> Result<Option<IndexedItem>> {
+        let conn = self.conn();
+        let owner = self.owner_id();
+        let row = conn
+            .query_row(
+                "SELECT entry, group_id, first_event_id, item, terminal_bytes FROM view_entries
+                 WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
+                params![owner, session_id, item_id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)?,
+                        r.get::<_, rusqlite::types::Value>(3)?,
+                        r.get::<_, Option<Vec<u8>>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let Some((entry, group, first_event_id, item, bytes)) = row else {
+            return Ok(None);
+        };
+        Ok(Some(IndexedItem {
+            entry,
+            group,
+            first_event_id,
+            item: parse_item(&unpack(item, item_id)?, item_id)?,
+            terminal_bytes: bytes.unwrap_or_default(),
+        }))
+    }
+
+    /// The session's item `item_id` as it stood before the event `at`,
+    /// folded from its events (its own turn's up to `at`, the later
+    /// turns' that changed it before `at`, and the turns' starts): what a
+    /// stream whose fold is behind the index reads back. `None` for an
+    /// item the index does not have, or that `at` or a later event made.
+    pub fn item_before(&self, session_id: &str, item_id: &str, at: i64) -> Result<Option<(Item, Vec<u8>)>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        let owner = self.owner_id();
+        let row: Option<(i64, String, i64)> = tx
+            .query_row(
+                "SELECT entry, group_id, first_event_id FROM view_entries
+                 WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
+                params![owner, session_id, item_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()?;
+        let Some((entry, group, first)) = row else {
+            return Ok(None);
+        };
+        if first >= at {
+            return Ok(None);
+        }
+        let item = self.item_before_in(&tx, session_id, entry, item_id, &group, at)?;
+        tx.commit()?;
+        Ok(item)
+    }
+
+    /// `item_before`, on `tx`.
+    fn item_before_in(
+        &self,
+        tx: &Connection,
+        session: &str,
+        entry: i64,
+        item_id: &str,
+        group: &str,
+        at: i64,
+    ) -> Result<Option<(Item, Vec<u8>)>> {
+        let owner = self.owner_id();
+        let own_start: i64 = tx.query_row(
+            "SELECT COALESCE(MIN(first_event_id), 0) FROM view_entries
+             WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3",
+            params![owner, session, group],
+            |r| r.get(0),
+        )?;
+        let own_end: i64 = tx
+            .query_row(
+                "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
+                 AND applied = 1 AND event_id > ?3 AND event_id <= ?4 ORDER BY event_id LIMIT 1",
+                params![owner, session, own_start, at],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(at);
+        let ids: Vec<i64> = tx
+            .prepare(
+                "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
+                 AND event_id >= ?5 AND event_id < ?6
+                 UNION SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3
+                 AND event_id < ?4
+                 UNION SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
+                 AND applied = 1 AND event_id < ?4 ORDER BY 1",
+            )?
+            .query_map(params![owner, session, entry, at, own_start, own_end], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        let memory = Memory::default();
+        let mut fold = Fold::windowed(Window::UNBOUNDED, memory.clone());
+        let mut found = None;
+        for chunk in ids.chunks(BATCH as usize) {
+            for event in self.events_by_id_in(tx, session, chunk)? {
+                fold.apply(&event, &unanswerable);
+            }
+            for (item, bytes) in fold.drain() {
+                if item.id == item_id {
+                    found = Some((item.clone(), bytes.clone()));
+                }
+                memory.0.borrow_mut().insert(item.id.clone(), (item, bytes));
+            }
+        }
+        Ok(found)
     }
 
     /// The entry of the session's item `item_id`, if indexed.
@@ -1085,7 +1170,7 @@ pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
 
 /// The events named, in id order, enriched as a page's are.
 impl Store {
-    fn events_by_id_in(&self, tx: &Transaction<'_>, session: &str, ids: &[i64]) -> Result<Vec<EventDto>> {
+    fn events_by_id_in(&self, tx: &Connection, session: &str, ids: &[i64]) -> Result<Vec<EventDto>> {
         let list = serde_json::to_string(ids)?;
         let mut stmt = tx.prepare(
             "SELECT event_id, host_seq, kind, body, ts FROM events

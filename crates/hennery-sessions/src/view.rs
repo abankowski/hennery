@@ -10,14 +10,16 @@
 //! that lags loses nothing, it reads now (the review's A-2).
 //!
 //! What one connection holds at most (the security review's B-1, B-7):
-//! - an item stream: the fold of the session's current group (by its
-//!   budget, `GROUP_MAX_BYTES` of items plus `GROUP_MAX_QUESTIONS`
-//!   questions of `QUESTION_MAX_BYTES`), the items it changed since the
-//!   last send, up to `GROUP_MAX_QUESTIONS` questions of earlier groups,
-//!   and the queue (`QUEUE_BYTES`, or one message past it), plus the
-//!   message being written. A resume adds what it sends, as JSON text, up
-//!   to `RESUME_MAX_BYTES` (past it, `resync_required`), plus one group's
-//!   items. A `catalog_changed` holds the session's catalogue as
+//! - an item stream: a window of the fold of the session's current group
+//!   (`Window::DEFAULT`: `WINDOW_MAX_ITEMS` items, `WINDOW_MAX_BYTES`; an
+//!   item the window let go is read back from the transcript index when
+//!   an event changes it, so a group of any length streams whole), the
+//!   items it changed since the last send, up to `GROUP_MAX_QUESTIONS`
+//!   questions of earlier groups the index does not have, and the queue
+//!   (`QUEUE_BYTES`, or one message past it), plus the message being
+//!   written. A resume adds what it sends, as JSON text, up to
+//!   `RESUME_MAX_BYTES` (past it, `resync_required`), plus one window. A
+//!   `catalog_changed` holds the session's catalogue as
 //!   `GET /api/sessions/{id}/catalog` serves it, read as it is sent.
 //! - the list stream: the summaries it last sent, one bounded list item
 //!   per session of the owner's, and the queue.
@@ -52,9 +54,9 @@ use hennery_view::api::{
     SessionRemoved, SessionSummary, SummaryPage, TurnContent, WaitingChanged, anchor, parse_anchor,
 };
 use hennery_view::cap::{GROUP_MAX_QUESTIONS, ID_MAX_BYTES};
-use hennery_view::{Body, Fold, Item, group_key, question_id};
+use hennery_view::{Body, Fold, Hydrate, Item, Window, group_key, question_id};
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::convert::Infallible;
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
@@ -1042,12 +1044,63 @@ async fn item_stream(
     sse(&state, operator_session, rx)
 }
 
-/// One item stream's state (A6): the fold of the session's current group,
-/// and what it has read but not yet sent.
+/// A stream's fold reads an item its window let go from the transcript
+/// index, as it stood before the event at hand (`before`): the index is
+/// caught up to there first. An item the index has changed past there
+/// (the index ahead of the stream: both are rung by the hub) is folded
+/// from its events up to there instead; one the index says this or a
+/// later event made is not there yet. One the index cannot read or fold
+/// sets `resync`, and the stream resyncs rather than send a wrong item.
+struct StreamHydrate {
+    store: Arc<Store>,
+    id: String,
+    /// The event being applied: the item is wanted as of before it.
+    before: Arc<std::sync::atomic::AtomicI64>,
+    resync: Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Hydrate for StreamHydrate {
+    fn hydrate(&self, item_id: &str) -> Option<(Item, Vec<u8>)> {
+        use std::sync::atomic::Ordering;
+        let before = self.before.load(Ordering::Relaxed);
+        let read = || -> Result<Option<(Item, Vec<u8>)>> {
+            let indexed_to = self.store.index_state(&self.id)?.map_or(0, |state| state.indexed_to);
+            if indexed_to < before - 1 {
+                self.store.catch_up(&self.id)?;
+            }
+            let Some(indexed) = self.store.indexed_item(&self.id, item_id)? else {
+                return Ok(None);
+            };
+            if indexed.first_event_id >= before {
+                return Ok(None);
+            }
+            if indexed.item.version < before {
+                return Ok(Some((indexed.item, indexed.terminal_bytes)));
+            }
+            self.store.item_before(&self.id, item_id, before)
+        };
+        match read() {
+            Ok(kept) => kept,
+            Err(err) => {
+                tracing::warn!(session = %self.id, "an item stream cannot read {item_id} back: {err:#}");
+                self.resync.store(true, Ordering::Relaxed);
+                None
+            }
+        }
+    }
+}
+
+/// One item stream's state (A6): the fold of the session's current group
+/// within a window (`Window::DEFAULT`, items it let go read back from
+/// the index), and what it has read but not yet sent.
 struct ItemStream {
     store: Arc<Store>,
     id: String,
-    fold: Fold,
+    fold: Fold<StreamHydrate>,
+    /// The event the fold is applying (`StreamHydrate::before`).
+    applying: Arc<std::sync::atomic::AtomicI64>,
+    /// The fold could not read an item back as it stood: resync.
+    unreadable: Arc<std::sync::atomic::AtomicBool>,
     /// The last event read: every upsert of the events up to it is sent
     /// or held.
     cursor: i64,
@@ -1078,10 +1131,20 @@ struct ItemStream {
 
 impl ItemStream {
     fn new(store: Arc<Store>, id: String) -> Self {
+        let applying = Arc::new(std::sync::atomic::AtomicI64::new(0));
+        let unreadable = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hydrate = StreamHydrate {
+            store: store.clone(),
+            id: id.clone(),
+            before: applying.clone(),
+            resync: unreadable.clone(),
+        };
         Self {
             store,
             id,
-            fold: Fold::new(),
+            fold: Fold::windowed(Window::DEFAULT, hydrate),
+            applying,
+            unreadable,
             cursor: 0,
             group_start: 0,
             outside: Vec::new(),
@@ -1195,6 +1258,7 @@ impl ItemStream {
         // them), written out and counted against `budget`.
         let mut burst = Burst {
             messages: Vec::new(),
+            sent: HashSet::new(),
             bytes: 0,
             budget,
         };
@@ -1214,23 +1278,31 @@ impl ItemStream {
                 self.queue |= event.event_id > after && event.kind == "queue_changed";
                 if event.kind == "user_turn" {
                     let ended = self.fold.take().into_iter().filter(|item| item.version > after);
-                    if !burst.add(self.messages(ended.collect())?) {
+                    if !burst.add_items(self, ended.collect())? {
                         return Ok(None);
                     }
                     self.group_start = event.event_id;
                 }
-                self.fold.apply(event, &unanswerable);
+                self.fold_event(event);
+                if self.unreadable.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Ok(None);
+                }
             }
         }
         let last = self.fold.take().into_iter().filter(|item| item.version > after);
-        if !burst.add(self.messages(last.collect())?) {
+        if !burst.add_items(self, last.collect())? {
             return Ok(None);
         }
         self.cursor = self.cursor.max(revision);
         let mut stored = 0;
         for pending_id in self.store.pending_touched_after(&self.id, after)? {
+            // One asked in the window is the fold's (or was elided there),
+            // as is one of an earlier group the fold read back from the
+            // index and sent.
+            if burst.sent.contains(&question_id(&pending_id)) {
+                continue;
+            }
             let opened = self.store.pending_opened_at(&self.id, &pending_id)?;
-            // One asked in the window is the fold's (or was elided there).
             if opened.is_none_or(|(opened, _)| opened >= window) {
                 continue;
             }
@@ -1320,7 +1392,11 @@ impl ItemStream {
             self.overflow = true;
             return Ok(());
         }
-        let changed = self.fold.apply(event, &unanswerable);
+        let changed = self.fold_event(event);
+        if self.unreadable.load(std::sync::atomic::Ordering::Relaxed) {
+            self.overflow = true;
+            return Ok(());
+        }
         self.cursor = event.event_id;
         if event.kind == "queue_changed" {
             self.queue = true;
@@ -1340,10 +1416,12 @@ impl ItemStream {
                 self.urgent = true;
             }
         }
-        // A question of an earlier group: not the fold's; its item is the
-        // store's. One of this group that is not in the fold was elided.
+        // A question of an earlier group the fold could not read back
+        // from the index: its item is the store's. One of this group that
+        // is not in the fold was elided.
         if let Some(pending_id) = question_event(event)
             && shown(pending_id)
+            && !self.fold.touched().contains(&question_id(pending_id))
             && self.fold.current().get(&question_id(pending_id)).is_none()
             && !self.outside.iter().any(|p| p == pending_id)
             && self
@@ -1360,6 +1438,15 @@ impl ItemStream {
             self.urgent = true;
         }
         Ok(())
+    }
+
+    /// Apply one event to the fold, the fold's reads back as of before
+    /// it. Whether it made or changed an item; the caller checks
+    /// `unreadable` after it.
+    fn fold_event(&mut self, event: &EventDto) -> bool {
+        self.applying
+            .store(event.event_id, std::sync::atomic::Ordering::Relaxed);
+        self.fold.apply(event, &unanswerable)
     }
 
     /// Send what changed since the last send: the fold's items, the held
@@ -1408,11 +1495,20 @@ impl ItemStream {
 /// What a resume sends, as it is written, and its budget.
 struct Burst {
     messages: Vec<Out>,
+    /// The ids of the items the fold gave.
+    sent: HashSet<String>,
     bytes: usize,
     budget: usize,
 }
 
 impl Burst {
+    /// Add the fold's `items` as `stream` writes them out; whether the
+    /// burst is still within its budget.
+    fn add_items(&mut self, stream: &ItemStream, items: Vec<Item>) -> Result<bool> {
+        self.sent.extend(items.iter().map(|item| item.id.clone()));
+        Ok(self.add(stream.messages(items)?))
+    }
+
     /// Add `messages`; whether the burst is still within its budget.
     fn add(&mut self, messages: Vec<Out>) -> bool {
         for message in messages {
@@ -1656,6 +1752,50 @@ async fn hold(doorbell: &mut broadcast::Receiver<EventDto>, tx: &Outbox) -> bool
 mod tests {
     use super::*;
     use hennery_view::api::ItemPage;
+
+    /// An item stream's fold holds a window of its group, not the group:
+    /// past `WINDOW_MAX_ITEMS` items the oldest leave it, every one of
+    /// them having been handed out to send.
+    #[test]
+    fn an_item_stream_holds_a_window_of_its_group() {
+        let (_dir, state, _) = stream_state();
+        let mut stream = ItemStream::new(state.store.clone(), "s".into());
+        let event = |id: i64, kind: &str, body: serde_json::Value| EventDto {
+            event_id: id,
+            session_id: "s".into(),
+            host_seq: None,
+            kind: kind.into(),
+            body,
+            ts: "2026-10-01T00:00:00.000Z".into(),
+        };
+        stream
+            .apply(&event(
+                1,
+                "user_turn",
+                serde_json::json!({"turn_id": "t1", "content": [{"type": "text", "text": "go"}]}),
+            ))
+            .unwrap();
+        let made = hennery_view::cap::WINDOW_MAX_ITEMS as i64 * 3;
+        let mut sent = 0;
+        for n in 0..made {
+            stream
+                .apply(&event(
+                    n + 2,
+                    "acp_update",
+                    serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a", "update": {
+                        "sessionUpdate": "tool_call", "toolCallId": format!("c{n}"), "title": "Run", "status": "completed"}}}),
+                ))
+                .unwrap();
+            assert!(stream.fold.current().len() <= hennery_view::cap::WINDOW_MAX_ITEMS);
+            if n % 100 == 99 {
+                sent += stream.fold.take().len();
+            }
+        }
+        sent += stream.fold.take().len();
+        // The prompt and every call, each handed out once.
+        assert_eq!(sent as i64, made + 1);
+        assert!(!stream.overflow);
+    }
 
     fn stream_state() -> (tempfile::TempDir, AppState, Authenticated) {
         let dir = tempfile::tempdir().unwrap();
