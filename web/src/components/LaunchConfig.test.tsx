@@ -12,6 +12,10 @@ it.each(['loading', 'ready', 'unavailable'] as const)('uses agent defaults immed
 it('uses saved catalogs for operator choices without changing their freshness', () => {
   const saved = { ...catalog, freshness: 'cached' as const, saved_at: 1 }
   expect(requestFor({ key: 'context', state: 'ready', catalog: saved, defaults: null, shared: null }, { model: 'sonnet' })?.model).toBe('sonnet')
+  // Without a catalogue, "agent default" over a hat's or all hats' value leaves the field out, and a hat's v1 beats the protocol for all hats.
+  const blind = { key: 'context', state: 'ready' as const, catalog: null, defaults: { hat_id: 'hat', agent: 'claude', revision: 1, config: { protocol: 'v1' as const, mode: 'bypassPermissions' } }, shared: { agent: 'claude', revision: 1, config: { protocol: 'v2' as const, model: 'shared' } } }
+  expect(requestFor(blind, { mode: null })).toEqual({ protocol: 'v1', model: 'shared' })
+  expect(requestFor(blind, { model: null, protocol: null })).toEqual({ mode: 'bypassPermissions' })
   expect(saved.freshness).toBe('cached')
 })
 

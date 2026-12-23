@@ -588,13 +588,13 @@ pub(crate) async fn start_in_hat(
         );
     }
     // What a new session gets (redesign 2026-12 §9): Host > All hats > hat >
-    // session. The saved values, the hat's over the owner's, fill in only
-    // what the request leaves unset, for the launcher's start and an
-    // external `session_create` alike; what either names wins. Clones (a
-    // "new like this", an external `session_clone`) carry their source's
-    // configuration and are left alone.
-    let clone = expected_hat.is_some() || external.as_ref().is_some_and(|c| c.tool != "session_create");
-    if !clone {
+    // session. The launcher composes that itself from the saved values and
+    // says "agent default" by leaving a field out, so a start from the web
+    // is sent as it came (as in 0.18.0). An external `session_create` names
+    // only what it chose: the saved values, the hat's over the owner's, fill
+    // in underneath. An agent's own create and Work fill in before they get
+    // here; clones carry their source's configuration and are left alone.
+    if external.as_ref().is_some_and(|c| c.tool == "session_create") {
         match state.hosts.effective_session_defaults(&hat.hat_id, &req.agent) {
             Ok(Some(defaults)) => {
                 // What the host's saved catalogue for the folder does not

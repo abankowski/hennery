@@ -143,6 +143,7 @@ function base(): Record<string, Answer | Answer[]> {
   const settings: Record<string, Answer> = {}
   for (const hostId of ['h1', 'h4']) for (const agent of ['claude', 'codex', 'my-agent']) settings[`GET /api/hosts/${hostId}/runtime-catalog?agent=${agent}&cwd=%2Fsrv%2Fwork%2Fcat`] = json(200, { ...catalog, agent })
   for (const agent of ['claude', 'codex', 'my-agent']) for (const hatId of ['hat-a','hat-b']) settings[`GET /api/hats/${hatId}/session-defaults?agent=${agent}`] = json(200, { hat_id: hatId, agent, revision: 0, config: {} })
+  for (const agent of ['claude', 'codex', 'my-agent']) settings[`GET /api/session-defaults?agent=${agent}`] = json(200, { agent, revision: 0, config: {} })
   return {
     ...settings,
     'GET /api/view/sessions/s-1?limit=1': json(200, { items: [] }),
@@ -584,6 +585,16 @@ describe('start', () => {
     expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
   })
 
+  it('does not start when the values for all hats cannot be read, and says so', async () => {
+    const server = mount({ 'GET /api/session-defaults?agent=claude': json(503, { code: 'unavailable', message: 'the launcher store is locked' }) })
+    const user = await fill('/srv/work/cat', 'Fix the tests')
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    await user.click(startButton())
+    expect(await screen.findByText(/^The values for all hats could not be read: /)).toBeVisible()
+    expect(posts(server.sent)).not.toContain('/api/sessions')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
+  })
+
   it('a start whose delivery is unknown opens its session with a notice and keeps the prompt', async () => {
     const server = mount({
       'POST /api/sessions': json(503, {
@@ -803,6 +814,8 @@ describe('in the app', () => {
           return base()['GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat'] as Response
         case 'GET /api/hats/hat-b/session-defaults':
           return json(200, { hat_id: 'hat-b', agent: 'claude', revision: 0, config: {} })
+        case 'GET /api/session-defaults':
+          return json(200, { agent: 'claude', revision: 0, config: {} })
         case 'POST /api/hats/resolve':
           return json(200, { ...RESOLVED, hat_id: 'hat-b' })
         case 'POST /api/sessions':

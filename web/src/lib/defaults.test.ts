@@ -58,6 +58,15 @@ describe('catalog-aware defaults', () => {
     // The model for all hats differs from the agent's, so the agent's own axes are pruned, as for a hat's model.
     expect(result.config).toEqual({ model: 'sonnet', mode: 'bypass', axes: { effort: 'high' } })
     expect(result.sources).toEqual({ model: 'All hats', mode: 'Hat override', effort: 'All hats' })
+    // "Agent default" chosen over a value for all hats: with a catalogue the
+    // agent's own value is named (the form without one leaves the field out, `requestFor`).
+    const chosen = resolveDefaults(catalog, {}, { mode: null }, { mode: 'bypass' })
+    expect([chosen.config.mode, chosen.sources.mode]).toEqual(['default', 'Agent default'])
+    // A hat's explicit v1 is its own and beats the protocol for all hats.
+    const v1 = resolveDefaults(catalog, { protocol: 'v1' }, {}, { protocol: 'v2' })
+    expect(v1.sources.protocol).toBe('Hat override')
+    expect(v1.config.protocol).toBe('v1')
+    expect(resolveDefaults(catalog, {}, {}, { protocol: 'v2' }).config.protocol).toBe('v2')
     const same = resolveDefaults(catalog, {}, {}, { mode: 'bypass' })
     expect(same.config).toEqual({ model: 'opus', mode: 'bypass', axes: { fast: false, effort: 'low', sandbox: true } })
     expect(same.sources).toMatchObject({ model: 'Agent default', mode: 'All hats', sandbox: 'Agent default' })

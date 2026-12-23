@@ -80,6 +80,20 @@ describe('the agent page', () => {
     const laptop = within(result).getByRole('rowheader', { name: 'laptop' }).closest('tr') as HTMLElement
     expect(within(laptop).getAllByRole('cell').map(c => c.textContent)).toEqual(['sonnet', 'bypass', 'high', 'Off', '—', 'v1', 'Agent default'])
   })
+  it('shows a hat’s explicit v1 protocol as set here, over the protocol for all hats', async () => {
+    open('/settings/agents/claude?hat=hat-a', {
+      'GET /api/hats/hat-a/session-defaults?agent=claude': json(200, record({ config: { protocol: 'v1' } })),
+      [`GET ${ALL}`]: json(200, allRecord({ revision: 2, config: { protocol: 'v2-v1' } })),
+    })
+    await waitFor(() => expect(row('Protocol (ACP)')).toHaveValue('v1'))
+    expect(within(row('Protocol (ACP)')).getAllByRole('option')[0]).toHaveTextContent('v2, fall back to v1 (for all hats)')
+    const form = screen.getByRole('region', { name: 'Claude in Personal' })
+    expect(within(within(form).getByText('Protocol (ACP)').closest('.ag-row') as HTMLElement).getByText('Set here')).toBeVisible()
+    const tabs = screen.getByRole('navigation', { name: 'Where these settings apply' })
+    expect(within(tabs).getByRole('link', { name: 'Personal 1 own value' })).toBeVisible()
+    const result = screen.getByRole('table', { name: 'Result per host' })
+    expect(within(within(result).getByRole('rowheader', { name: 'laptop' }).closest('tr') as HTMLElement).getAllByRole('cell').map(c => c.textContent)).toContain('v1')
+  })
   it('shows an offline host without values, with when it was last seen', async () => {
     open('/settings/agents/claude', {}, [host({ connected: false, last_seen_at: new Date(Date.now() - 3 * 86400_000).toISOString() })])
     const table = await screen.findByRole('table', { name: 'What each host uses' })

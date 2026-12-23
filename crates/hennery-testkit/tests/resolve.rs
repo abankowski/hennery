@@ -1113,11 +1113,14 @@ async fn a_start_stores_the_canonical_cwd_and_the_hat_its_rules_give() {
 }
 
 /// Redesign 2026-12 §9: what a new session gets is Host > All hats > hat >
-/// session. The request's own value always wins, the hat's saved value
-/// beats the owner's "All hats" value, and the owner's fills whatever
-/// neither of them names.
+/// session, and the launcher composes that itself: it says "agent default"
+/// by leaving a field out (a choice of the agent's mode over the hat's
+/// `bypassPermissions`, "Start with agent default for Model" after a
+/// refused model, a value for all hats put aside). So a start from the web
+/// reaches the host as it came, with nothing filled in by the collector,
+/// and a hat's explicit `v1` reaches it as `v1` whatever all hats say.
 #[tokio::test]
-async fn a_start_fills_its_configuration_from_the_hat_and_then_from_all_hats() {
+async fn a_start_from_the_web_reaches_the_host_as_it_came() {
     let collector = Collector::start().await;
     let acme = collector.hat("Acme");
     rule(&collector, "/home/me/acme", &acme, true);
@@ -1125,7 +1128,7 @@ async fn a_start_fills_its_configuration_from_the_hat_and_then_from_all_hats() {
         &collector,
         "PUT",
         "/api/session-defaults?agent=fake",
-        json!({"revision":0,"config":{"model":"shared-model","mode":"shared-mode","axes":{"fast":true,"effort":"low"}}}),
+        json!({"revision":0,"config":{"protocol":"v2-v1","model":"shared-model","mode":"shared-mode","axes":{"fast":true}}}),
     )
     .await
     .unwrap();
@@ -1134,116 +1137,54 @@ async fn a_start_fills_its_configuration_from_the_hat_and_then_from_all_hats() {
         &collector,
         "PUT",
         &format!("/api/hats/{acme}/session-defaults?agent=fake"),
-        json!({"revision":0,"config":{"mode":"hat-mode","axes":{"fast":false}}}),
+        json!({"revision":0,"config":{"protocol":"v1","mode":"bypassPermissions","axes":{"fast":false}}}),
     )
     .await
     .unwrap();
     assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        body["config"],
+        json!({"protocol":"v1","mode":"bypassPermissions","axes":{"fast":false}})
+    );
     let mut host = ScriptedHost::connect(&collector).await;
 
-    // In the Acme hat: the request's mode, the hat's axis, the owner's model and other axis.
+    // "Agent default" for the mode and the model, no axis: none reaches the host.
     let call = send(
         &collector,
         "POST",
         "/api/sessions",
-        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/acme", "mode": "asked-mode" }),
+        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/acme", "protocol": "v1" }),
+    );
+    host.answer("/home/me/acme", true).await;
+    let CollectorFrame::StartSession { config, .. } = host.next().await else {
+        panic!("expected a start");
+    };
+    assert_eq!(config, hennery_proto::frames::SessionConfig::default());
+    drop(call);
+
+    // What the launcher composed (the hat's v1 over the owner's v2-v1, a
+    // model of its own) arrives as such.
+    let call = send(
+        &collector,
+        "POST",
+        "/api/sessions",
+        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/acme", "protocol": "v1", "model": "asked-model", "axes": {"fast": false} }),
     );
     host.answer("/home/me/acme", true).await;
     let CollectorFrame::StartSession { config, .. } = host.next().await else {
         panic!("expected a start");
     };
     assert_eq!(
-        (config.model.as_deref(), config.mode.as_deref()),
-        (Some("shared-model"), Some("asked-mode"))
-    );
-    assert_eq!(
-        config.axes,
-        [
-            (
-                "effort".to_string(),
-                hennery_proto::frames::ConfigValue::Id("low".into())
-            ),
-            ("fast".to_string(), hennery_proto::frames::ConfigValue::Bool(false)),
-        ]
-        .into_iter()
-        .collect()
-    );
-    drop(call);
-
-    // Outside any rule, in the host's default hat without saved values: the owner's alone.
-    let call = send(
-        &collector,
-        "POST",
-        "/api/sessions",
-        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/other" }),
-    );
-    host.answer("/home/me/other", true).await;
-    let CollectorFrame::StartSession { config, .. } = host.next().await else {
-        panic!("expected a start");
-    };
-    assert_eq!(
-        (config.model.as_deref(), config.mode.as_deref()),
-        (Some("shared-model"), Some("shared-mode"))
+        (config.protocol, config.model.as_deref(), config.mode),
+        (
+            hennery_proto::frames::AcpProtocolPreference::V1,
+            Some("asked-model"),
+            None
+        )
     );
     assert_eq!(
         config.axes.get("fast"),
-        Some(&hennery_proto::frames::ConfigValue::Bool(true))
-    );
-    drop(call);
-
-    // The host's saved catalogue for the folder no longer offers fast or the
-    // shared model: those are left to the agent, as the launcher leaves them;
-    // the mode, of the security profile, is still requested.
-    use hennery_proto::delegation_host::{CatalogFreshness, HostCatalog, SecurityClassification};
-    collector
-        .state
-        .store
-        .save_runtime_catalog(
-            HOST,
-            &acme,
-            "/home/me/acme",
-            &HostCatalog {
-                agent: "fake".into(),
-                adapter_revision: "r1".into(),
-                config_options: vec![
-                    json!({"id":"model","type":"select","options":[{"value":"small"}]}),
-                    json!({"id":"mode","type":"select","options":[{"value":"default"}]}),
-                    json!({"id":"effort","type":"select","options":[{"value":"low"},{"value":"high"}]}),
-                ],
-                defaults: Default::default(),
-                security: SecurityClassification {
-                    known: true,
-                    axes: [(
-                        "mode".to_string(),
-                        vec![hennery_proto::frames::ConfigValue::Id("default".into())],
-                    )]
-                    .into_iter()
-                    .collect(),
-                },
-                freshness: CatalogFreshness::Fresh,
-                saved_at: None,
-            },
-        )
-        .unwrap();
-    let call = send(
-        &collector,
-        "POST",
-        "/api/sessions",
-        json!({ "host_id": HOST, "agent": "fake", "cwd": "/home/me/acme" }),
-    );
-    host.answer("/home/me/acme", true).await;
-    let CollectorFrame::StartSession { config, .. } = host.next().await else {
-        panic!("expected a start");
-    };
-    assert_eq!((config.model, config.mode.as_deref()), (None, Some("hat-mode")));
-    assert_eq!(
-        config.axes,
-        [(
-            "effort".to_string(),
-            hennery_proto::frames::ConfigValue::Id("low".into())
-        )]
-        .into_iter()
-        .collect()
+        Some(&hennery_proto::frames::ConfigValue::Bool(false))
     );
     drop(call);
 }

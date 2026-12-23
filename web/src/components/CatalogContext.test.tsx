@@ -16,7 +16,7 @@ it.each([{ agent: '' }, { hat: '' }])('has no Refresh action for incomplete cont
   expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
 })
 
-it('lays the values for all hats under the hat’s own, and does without them when the collector has none', async () => {
+it('lays the values for all hats under the hat’s own, and says when they could not be read', async () => {
   const server = stubServer({
     'GET /api/hosts/workstation/runtime-catalog?agent=claude&cwd=%2Fproject': json(200, catalog),
     'GET /api/hats/hat-a/session-defaults?agent=claude': json(200, { hat_id: 'hat-a', agent: 'claude', revision: 0, config: { mode: 'default' } }),
@@ -25,12 +25,12 @@ it('lays the values for all hats under the hat’s own, and does without them wh
   const client = new Client({ fetch: server.fetch, navigate: vi.fn(), here: () => ({ pathname: '/new', search: '' }), stepUp: vi.fn() })
   function Shared({ hat }: { hat: string }) {
     const context = useLaunchContext('workstation', 'claude', '/project', hat)
-    return <output>{context.state}:{context.shared?.config.model ?? '-'}:{context.defaults?.config.mode ?? '-'}</output>
+    return <output>{context.state}:{context.shared?.config.model ?? '-'}:{context.defaults?.config.mode ?? '-'}:{context.sharedError ?? ''}</output>
   }
   const { rerender } = render(<ClientContext.Provider value={client}><Shared hat="hat-a" /></ClientContext.Provider>)
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:sonnet:default'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:sonnet:default:'))
   rerender(<ClientContext.Provider value={client}><Shared hat="hat-b" /></ClientContext.Provider>)
-  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:-:-'))
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:-:-:The values for all hats could not be read: none'))
 })
 
 it('loads hat overrides while the catalog is still pending', async () => {

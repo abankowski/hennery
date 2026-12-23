@@ -384,7 +384,9 @@ export default function NewSession() {
       // Read hat defaults independently of preview availability before resolving
       // supported nonsecurity fallbacks and strict security requirements.
       const defaults = context.defaults ?? await sessionDefaults(client, current!.hat_id, agentName)
-      const shared = context.shared ?? await allHatsDefaults(client, agentName).catch(() => null)
+      // The values for all hats are part of what the start composes: without
+      // them nothing starts, as without the hat's.
+      const shared = context.shared ?? await allHatsDefaults(client, agentName).catch(err => { throw new Error(`The values for all hats could not be read: ${messageOf(err)}`) })
       const requested = requestFor({ ...context, defaults, shared }, launchPicks)
       if (requested === null) throw new Error('Choose an available session setting before starting.')
       launchConfig = requested
