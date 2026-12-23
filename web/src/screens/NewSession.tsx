@@ -9,7 +9,7 @@ import { runtimeCatalog } from '../api/delegation'
 import { useAccentStyle } from '../lib/theme'
 import { useRegisterContext } from '../app-actions'
 import { confirmStart, rememberConfigurationReview } from '../lib/start'
-import { fieldsOf, flatConfig, resolveDefaults, securityKeys, supports, type Picks } from '../lib/defaults'
+import { fieldsOf, flatConfig, resolveDefaults, securityKeys, securityWarnings, supports, type Picks } from '../lib/defaults'
 // New session (frontend spec §7, redesign §6): a first message, a project
 // and its host, the hat the project resolves to, where the session works
 // (the folder, or a new worktree), the agent and its settings, then Start.
@@ -576,9 +576,13 @@ export default function NewSession() {
       const { shown } = pendingStart
       const now = securityValues(context, picks, shown.full)
       const keys = new Set([...Object.keys(shown.security), ...Object.keys(now)])
+      // Pressed before the catalogue was known, the agent's own defaults were
+      // not shown either: the start stops when they take the agent outside
+      // its permission baseline, or when that baseline is not known.
+      const unseen = !shown.full && context.catalog && config ? (!context.catalog.security.known ? 'The agent’s permission baseline for this folder is not known: check the settings and start again.' : securityWarnings(context.catalog, config).length ? 'The settings for this folder give the agent more permission than was shown: check them and start again.' : null) : null
       const held = current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
         : [...keys].some(key => now[key] !== shown.security[key]) ? 'The session settings for this folder differ from those shown: check them and start again.'
-        : null
+        : unseen
       if (held !== null) { setError(held); setExpanded(true); return }
       void launch(form.current)
     }

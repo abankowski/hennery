@@ -188,6 +188,35 @@ it('a browse pending start pressed while the catalogue still loads goes once the
   expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
 })
 
+it.each([['bypass', 0], ['default', 1]] as const)('a browse pending start pressed before the catalogue was known stops when the agent’s own default mode is %s, outside its baseline', async (mode, posts) => {
+  const path = '/srv/work/cat/child'
+  const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: { mode }, security: { known: true, axes: { mode: ['default'] } }, config_options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: mode, options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }] }
+  const server = mount({
+    'POST /api/hats/resolve': [json(200, RESOLVED), json(200, { ...RESOLVED, canonical: path })],
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat': json(200, { path: RESOLVED.canonical, entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, { path, parent: RESOLVED.canonical, entries: [], truncated: false }),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': () => new Promise<Response>(() => {}),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, catalog),
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  if (posts === 0) {
+    const alert = await screen.findByText(/^The settings for this folder give the agent more permission than was shown/)
+    expect(alert.closest('[role="alert"]')).not.toBeNull()
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Bypass')
+    await new Promise(resolve => setTimeout(resolve, 50))
+  } else {
+    await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path, mode: 'default' }))
+  }
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(posts)
+})
+
 function base(): Record<string, Answer | Answer[]> {
   const config_options = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }] }]
   const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', config_options, defaults: {}, security: { known: true, axes: {} } }
