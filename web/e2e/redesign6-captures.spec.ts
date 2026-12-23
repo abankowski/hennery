@@ -10,8 +10,8 @@ const captures = process.env.HENNERY_REDESIGN6_CAPTURES
 const NOW = Date.parse('2026-10-20T14:32:00Z')
 const iso = (minutesAgo: number) => new Date(NOW - minutesAgo * 60000).toISOString()
 const ts = '2026-10-03T10:00:00Z'
-type Screen = 'account' | 'browser' | 'hat' | 'hat-edit' | 'hat-delete' | 'hat-new' | 'limits' | 'worktrees' | 'collector' | 'step-up' | 'phone-list' | 'palette'
-const SCREENS: Screen[] = ['account', 'browser', 'hat', 'hat-edit', 'hat-delete', 'hat-new', 'limits', 'worktrees', 'collector', 'step-up', 'phone-list', 'palette']
+type Screen = 'account' | 'browser' | 'hat' | 'hat-edit' | 'hat-folders-changed' | 'hat-delete' | 'hat-new' | 'limits' | 'worktrees' | 'collector' | 'step-up' | 'phone-list' | 'palette'
+const SCREENS: Screen[] = ['account', 'browser', 'hat', 'hat-edit', 'hat-folders-changed', 'hat-delete', 'hat-new', 'limits', 'worktrees', 'collector', 'step-up', 'phone-list', 'palette']
 const session = (id: string, title: string, over: Record<string, unknown>) => ({ session_id: id, title, host_id: 'dev', hat_id: 'acme', cwd: '/home/dev/acme/platform', agent: 'claude', lifecycle: 'active', activity: 'idle', presumed_parked: false, question_waits: false, operator_attention: 0, parent_handled_questions: 0, created_at: ts, last_event_at: iso(0), ...over })
 const PALETTE_SESSIONS = [
   session('s1', 'Settlements domain placement', { activity: 'running', git_branch: 'settlements-domain' }),
@@ -71,6 +71,7 @@ async function fixtures(context: BrowserContext) {
       ? json({ hat_id: 'acme', agent: 'claude', revision: 1, config: { model: 'claude-opus-5-5', mode: 'acceptEdits' } })
       : json({ code: 'not_found', message: 'none' }, 404)
     if (path === '/api/hats/acme/purge' && method === 'GET') return json({ hat_id: 'acme', purging: false, sessions: 14, running: [], rules: 3, recents: 2, unassigned: [], unassigned_count: 0, plugin_registrations: [], plugin_receipts: [] })
+    if (path === '/api/hosts/dev/path-rules' && method === 'PUT') return json({ code: 'rules_changed', message: 'The folders changed since they were read.' }, 409)
     if (path === '/api/hosts/dev/path-rules') return json({ rules: [
       { id: 'r1', prefix: '/home/dev/acme', hat_id: 'acme', verified: true },
       { id: 'r2', prefix: '/home/dev/acme-infra', hat_id: 'acme', verified: true },
@@ -108,7 +109,7 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
     await page.clock.setFixedTime(new Date(NOW))
     const path = screen === 'account' ? '/settings' : screen === 'browser' ? '/settings/browser'
       : screen === 'hat' || screen === 'hat-new' ? '/settings/hats/acme'
-      : screen === 'hat-edit' || screen === 'hat-delete' ? '/settings/hats/acme/edit'
+      : screen === 'hat-edit' || screen === 'hat-folders-changed' || screen === 'hat-delete' ? '/settings/hats/acme/edit'
       : screen === 'limits' ? '/settings/limits' : screen === 'worktrees' ? '/settings/worktrees'
       : screen === 'collector' ? '/settings/collector' : screen === 'step-up' ? '/settings/hosts' : screen === 'palette' ? '/sessions' : '/more'
     if (screen === 'palette') await page.route('**/api/view/sessions*', route => route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ sessions: PALETTE_SESSIONS, epoch: 'fixture', revision: 1, waiting: 0, counts: { all: 2, waiting: 0, running: 1, hats: { acme: 2 } } }) }))
@@ -123,6 +124,11 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
       await expect(page.getByText('/home/dev/acme-infra', { exact: true })).toBeVisible()
       await page.getByLabel('Test a path', { exact: true }).fill('~/acme/platform')
       await expect(page.getByRole('region', { name: 'Try a folder', exact: true }).getByRole('status')).toContainText('because of a folder rule')
+    } else if (screen === 'hat-folders-changed') {
+      await expect(page.getByText('/home/dev/acme-infra', { exact: true })).toBeVisible()
+      await page.getByLabel('Folder', { exact: true }).fill('/home/dev/acme-billing')
+      await page.getByRole('button', { name: 'Add folder', exact: true }).click()
+      await expect(page.getByRole('dialog', { name: 'These folders changed meanwhile', exact: true })).toBeVisible()
     } else if (screen === 'hat-delete') {
       // The default hat cannot go: the fixture's Acme is it, so the dialog
       // is opened on the preview the API gives, with the row's reason shown.
