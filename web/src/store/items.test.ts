@@ -272,6 +272,17 @@ describe('itemsReducer by entries', () => {
     expect(ids(whole)).toEqual(['c', 'x'])
   })
 
+  it('a change from the stream, or a question’s record, keeps the entry held', () => {
+    const question = { ...message('question:p', 't2', 3), kind: 'question', pending_id: 'p', entry: 7 } as Item
+    let state = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: entryPage([at('c', 52), at('d', 53)], { older: true, before: 'c-52', turn: turn('t9', 51), pinned: [question] }) })
+    state = itemsReducer(state, { type: 'upsert', item: { ...message('c', 't9', 60, '2026-10-02T10:00:52.000Z', 52), text: 'done' } as Item })
+    expect(state.items[0]).toMatchObject({ version: 60, text: 'done', entry: 52 })
+    state = itemsReducer(state, { type: 'pin', item: { ...question, entry: undefined, version: 9 } })
+    expect(state.pinned[0]).toMatchObject({ version: 9, entry: 7 })
+    state = itemsReducer(state, { type: 'upsert', item: { ...question, entry: undefined, version: 10 } })
+    expect(state.pinned[0]).toMatchObject({ version: 10, entry: 7 })
+  })
+
   it('a change that came between a page’s read and its arrival wins over the page', () => {
     let state = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: entryPage([at('c', 52), at('d', 53)], { older: true, before: 'c-52', turn: turn('t9', 51) }) })
     // The tool call completed (version 200) after its page was read (version 150).

@@ -124,6 +124,10 @@ function limitOf(page: Page): number | undefined {
 
 const groupOf = (item: Item): string => item.turn_id ?? 'start'
 
+/** `next` with the entry `held` has when `next` names none: the stream
+ *  does not number items, a question's record may not either. */
+const keepEntry = (next: Item, held: Item): Item => next.entry === undefined && held.entry !== undefined ? { ...next, entry: held.entry } : next
+
 /** The item's place in the session's order: the event that made it. A
  *  server from before it is told of lacks it: its last event, then. */
 export function orderOf(item: Item): number {
@@ -279,14 +283,14 @@ export function itemsReducer(state: ItemsState, action: ItemsAction): ItemsState
       if (at >= 0) {
         if (item.version < state.items[at].version) return state
         const items = state.items.slice()
-        items[at] = foldVerdict(state.items[at], item)
+        items[at] = keepEntry(foldVerdict(state.items[at], item), state.items[at])
         return { ...state, items }
       }
       const pinned = state.pinned.findIndex(p => p.id === item.id)
       if (pinned >= 0) {
         if (item.version < state.pinned[pinned].version) return state
         const pins = state.pinned.slice()
-        pins[pinned] = foldVerdict(pins[pinned], item)
+        pins[pinned] = keepEntry(foldVerdict(pins[pinned], item), pins[pinned])
         return { ...state, pinned: pins }
       }
       const group = groupOf(item)
