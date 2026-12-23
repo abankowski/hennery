@@ -303,15 +303,16 @@ export class SessionItemsController {
       let page = await read()
       if (run !== this.run || generation !== this.generation) return false
       if (!isItemPage(page) || (store.mode === 'entries' && !isEntryPage(page))) throw new Error('The older entries could not be read.')
-      this.stale = 0
-      this.apply({ type: 'prepended', page })
       if (this.snapshot.store.asideDropped !== dropped) {
         // Items aside were let go while the page was read: it may lack a
-        // change of theirs. The same page again, over what it brought.
+        // change of theirs. The same page again, in its place; a read
+        // that fails applies nothing, so "Try again" asks for this page.
         page = await read()
         if (run !== this.run || generation !== this.generation) return false
-        if (isItemPage(page)) this.apply({ type: 'prepended', page })
+        if (!isItemPage(page) || (store.mode === 'entries' && !isEntryPage(page))) throw new Error('The older entries could not be read.')
       }
+      this.stale = 0
+      this.apply({ type: 'prepended', page })
       this.update({ olderError: false })
       return true
     } catch (err) {
