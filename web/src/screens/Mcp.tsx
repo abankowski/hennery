@@ -78,6 +78,8 @@ export default function Mcp({ stdio = false, oauth = false, id }: { stdio?: bool
     try {
       const item = await createConnection(client, createRequest(form, slug, hatId))
       list.set((prev) => [...(prev ?? []), item])
+      // Closed meanwhile (a long wait): the list has it, and nobody is moved.
+      if (!creating.current) return
       setAdding(false)
       navigate(`/settings/mcp/${encodeURIComponent(item.id)}`)
       setFocusAt(item.id)
@@ -128,7 +130,7 @@ export default function Mcp({ stdio = false, oauth = false, id }: { stdio?: bool
     >
       {errors}
       {adding && hats.data && (
-        <Dialog title="Add a server" busy={addBusy} onClose={() => { if (!creating.current) setAdding(false) }} returnTo={addButton.current}>
+        <Dialog title="Add a server" busy={addBusy} onClose={() => { creating.current = false; setAdding(false) }} returnTo={addButton.current}>
           <ConnectionForm
             oauth={oauth} redirectUri={redirect.data?.redirect_uri}
             initial={NEW_FORM}

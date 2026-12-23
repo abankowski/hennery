@@ -9,6 +9,7 @@ import { useModalLayer } from './ui/useModalLayer'
 import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { messageOf } from '../api/errors'
 import { Text } from '../lib/text'
+import { OVERDUE, useOverdue } from './ui/useOverdue'
 
 interface Props {
   title: string
@@ -37,6 +38,16 @@ export default function ConfirmDialog({ title, children, confirm, danger, warnin
   const titleId = useId()
   const fallback = useRef(returnFocus)
   fallback.current = returnFocus
+  // An action that runs on with no answer: after a while the outcome is
+  // unknown, the dialog says so and can be closed; the late answer is ignored.
+  const overdue = useOverdue(busy)
+  const closable = !busy || overdue
+  /** Which run is current; a run abandoned by a close answers to nobody. */
+  const attempt = useRef(0)
+  const close = () => {
+    if (busy) { attempt.current++; setBusy(false) }
+    onClose()
+  }
 
   useEffect(() => {
     live.current = true
@@ -55,20 +66,22 @@ export default function ConfirmDialog({ title, children, confirm, danger, warnin
     // Its buttons are disabled while the action runs: focus is held by the
     // dialog itself, so a step-up opened over it returns focus here.
     dialog.current?.focus()
+    const mine = ++attempt.current
+    const current = () => live.current && mine === attempt.current
     setBusy(true)
     setError(null)
     try {
       await action()
-      if (live.current) onClose()
+      if (current()) onClose()
     } catch (err) {
-      if (live.current) setError(messageOf(err))
+      if (current()) setError(messageOf(err))
     } finally {
-      if (live.current) setBusy(false)
+      if (current()) setBusy(false)
     }
   }
 
   return (
-    <div className="overlay" onKeyDown={(e) => trap(e, onClose, !busy)} onMouseDown={holdFocus}>
+    <div className="overlay" onKeyDown={(e) => trap(e, close, closable)} onMouseDown={holdFocus}>
       <div className="modal dialog" role="dialog" aria-modal="true" aria-labelledby={titleId} ref={dialog} tabIndex={-1}>
         <div className="modal-head">
           <h2 className="modal-title" id={titleId}>
@@ -82,9 +95,14 @@ export default function ConfirmDialog({ title, children, confirm, danger, warnin
               <Text>{error}</Text>
             </p>
           )}
+          {overdue && (
+            <p className="ns-note" role="status">
+              {OVERDUE}
+            </p>
+          )}
         </div>
         <div className="modal-foot">
-          <button type="button" className="btn btn-ghost" onClick={onClose} disabled={busy} data-autofocus>
+          <button type="button" className="btn btn-ghost" onClick={close} disabled={!closable} data-autofocus>
             Cancel
           </button>
           <span className="spacer" />

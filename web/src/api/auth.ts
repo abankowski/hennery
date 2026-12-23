@@ -37,8 +37,12 @@ export function capabilities(client: Client): Promise<CapabilitiesResponse> {
   return client.request('GET', '/api/capabilities')
 }
 
+/** A confirmation waits this long for the server; then its outcome is unknown
+ *  and the owner is told so. */
+export const STEP_UP_TIMEOUT_MS = 20_000
+
 export function stepUpWithPassword(client: Client, password: string): Promise<void> {
-  return client.request('POST', '/api/auth/step-up/password', { password }, { stepUp: false })
+  return client.request('POST', '/api/auth/step-up/password', { password }, { stepUp: false, timeoutMs: STEP_UP_TIMEOUT_MS })
 }
 
 export function signedInSessions(client: Client): Promise<AuthSessionItem[]> {
@@ -75,7 +79,7 @@ export function finishPasskeyStepUp(client: Client, ceremony: PasskeyCeremony, c
     'POST',
     '/api/auth/step-up/passkey/finish',
     { ceremony_id: ceremony.ceremony_id, credential: credentialJson(credential) },
-    { stepUp: false },
+    { stepUp: false, timeoutMs: STEP_UP_TIMEOUT_MS },
   )
 }
 

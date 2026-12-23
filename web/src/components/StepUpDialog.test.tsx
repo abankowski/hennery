@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { useState } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import App from '../App'
 import { useClient } from '../app-client'
 import { json, stubServer, FULL } from '../test-server'
+import { BUSY_LIMIT_MS, OVERDUE } from './ui/useOverdue'
 
 const STEP_UP = { code: 'step_up_required', message: 'm' }
 
@@ -184,5 +185,35 @@ describe('step-up focus containment', () => {
     expect(close).toHaveFocus()
     await userEvent.tab()
     expect(password).toHaveFocus()
+  })
+})
+
+describe('a confirmation that never answers', () => {
+  afterEach(() => vi.useRealTimers())
+
+  it('says after a while that the outcome is unknown and lets itself close; the late answer changes nothing', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let release!: () => void
+    const server = stubServer({
+      'GET /api/capabilities': json(200, FULL),
+      'POST /api/hosts/pairing-codes': [json(403, STEP_UP), json(201, { code: 'x' })],
+      'POST /api/auth/step-up/password': () => new Promise<Response>(resolve => { release = () => resolve(new Response(null, { status: 204 })) }),
+    })
+    await open(server)
+    await userEvent.type(screen.getByLabelText('Password'), 'correct horse battery')
+    await userEvent.click(screen.getByRole('button', { name: 'Confirm' }))
+    await waitFor(() => expect(release).toBeDefined())
+    expect(screen.getByRole('button', { name: 'Close' })).toBeDisabled()
+    await act(() => vi.advanceTimersByTimeAsync(BUSY_LIMIT_MS))
+    expect(within(screen.getByRole('dialog')).getByText(OVERDUE, { exact: true })).toBeVisible()
+    expect(screen.getByRole('button', { name: 'Close' })).toBeEnabled()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('StepUpCancelled'))
+    // The answer comes late: nothing is confirmed, and the request is not sent again.
+    release()
+    await act(() => vi.advanceTimersByTimeAsync(50))
+    expect(within(screen.getByRole('main')).getByRole('status')).toHaveTextContent('StepUpCancelled')
+    expect(server.sent.filter(s => s.path === '/api/hosts/pairing-codes')).toHaveLength(1)
   })
 })
