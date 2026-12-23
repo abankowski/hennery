@@ -1,0 +1,1108 @@
+//! The transcript index (the redesign's dynamic history): every item a
+//! session's events ever made, numbered as it first appeared (its
+//! `entry`), kept as it last stood. A page of the transcript is a range of
+//! entries read back, not a fold of events, so it costs what it holds
+//! whatever the turn's length; and a turn is never elided for its size.
+//!
+//! The index is derived, and built behind the events, never in their
+//! transaction: `after_startup`'s task folds what each session's events
+//! added, rung by the hub, newest session first at startup and every
+//! `SCAN_EVERY`; a reader that needs a session whole first catches it up
+//! (`Store::catch_up`). An error here is logged and tried again later, and
+//! no event waits on it or is undone by it.
+//!
+//! The fold is `hennery_view`'s, windowed (`Fold::windowed_from`,
+//! `Window::DEFAULT`): it holds a session's newest items only, reads an
+//! older one back from `view_entries` when an event changes it, and goes
+//! on from where it stood (`view_index_state`'s `fold_state`) after each
+//! batch and each restart. Events are folded in `event_id` order, as a
+//! page folds them: an event is stored applied or not and only ever
+//! becomes unapplied in the transaction that stored it (`mark_unapplied`),
+//! and the store's one writer gives ids in commit order, so every applied
+//! event up to `indexed_to` is in. A late steering admission is the one
+//! event that changes what came before it (a page shows the admitted
+//! message at its attempt's place, `EVENTS_BETWEEN`): its group is folded
+//! again and the session's `generation` moves on, so a cursor into it is
+//! refused and the client reads afresh.
+//!
+//! Its tables are a schema component of their own (`COMPONENT`,
+//! `hennery_kernel::db::migrate_component`): a binary from before it opens
+//! the database as ever and leaves them be, and one from after rebuilds a
+//! session whose `fold_version` is not its own.
+
+use crate::AppState;
+use crate::store::Store;
+use anyhow::{Context, Result};
+use hennery_proto::rest::EventDto;
+use hennery_view::{FOLD_VERSION, Fold, FoldState, Hydrate, Item, Window};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::time::{Duration, Instant};
+use tokio::sync::broadcast::error::RecvError;
+
+/// The schema component (`schema_versions.component`).
+pub const COMPONENT: &str = "history";
+
+/// Its migrations: `view_index_state`, where each session's fold stands;
+/// `view_entries`, its items; `view_entry_events`, which events made or
+/// changed each (what a group's re-fold undoes, and what hydrates an item
+/// from its events alone).
+pub const MIGRATIONS: &[&str] = &["
+    CREATE TABLE view_index_state (
+        owner_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        fold_version INTEGER NOT NULL,
+        generation INTEGER NOT NULL,
+        indexed_to INTEGER NOT NULL,
+        next_entry INTEGER NOT NULL,
+        fold_state TEXT NOT NULL,
+        PRIMARY KEY (owner_id, session_id));
+    CREATE TABLE view_entries (
+        owner_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        entry INTEGER NOT NULL,
+        item_id TEXT NOT NULL,
+        group_id TEXT NOT NULL,
+        first_event_id INTEGER NOT NULL,
+        version INTEGER NOT NULL,
+        item TEXT NOT NULL,
+        terminal_bytes BLOB,
+        PRIMARY KEY (owner_id, session_id, entry),
+        UNIQUE (owner_id, session_id, item_id));
+    CREATE INDEX view_entries_by_group ON view_entries(owner_id, session_id, group_id, entry);
+    CREATE TABLE view_entry_events (
+        event_id INTEGER NOT NULL REFERENCES events(event_id) ON DELETE CASCADE,
+        entry INTEGER NOT NULL,
+        owner_id TEXT NOT NULL,
+        session_id TEXT NOT NULL,
+        PRIMARY KEY (event_id, entry)) WITHOUT ROWID;
+    CREATE INDEX view_entry_events_by_entry ON view_entry_events(owner_id, session_id, entry, event_id);
+"];
+
+/// Events folded under one hold of the store's lock: the writers get it
+/// back between batches, and a batch's fold holds this many events at
+/// most.
+pub const BATCH: u32 = 500;
+/// How often the task looks for a session the hub did not ring for (one
+/// it rang for while the receiver lagged, or whose index predates this
+/// version), besides at startup.
+pub const SCAN_EVERY: Duration = Duration::from_secs(30);
+/// How long a session whose indexing failed is left alone before the task
+/// tries it again.
+pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// The event that ends a session (plan 9a): it makes no item.
+const SESSION_DELETED: &str = "session_deleted";
+
+/// The fold's `answerable` input: none. A question's `answerable` is the
+/// reader's overlay, as for a page (`view::overlay`).
+fn unanswerable(_: &str) -> bool {
+    false
+}
+
+/// Where a session's index stands.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexState {
+    pub fold_version: i64,
+    /// Moves on whenever entries are renumbered or rebuilt: a cursor
+    /// carries it, and one from another generation is refused.
+    pub generation: i64,
+    /// Every applied event up to it is folded in.
+    pub indexed_to: i64,
+    /// The number the next new item gets: entries so far are 1 to one
+    /// less.
+    pub next_entry: i64,
+    pub fold_state: FoldState,
+}
+
+/// What one `index_session` did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Progress {
+    /// Events folded.
+    pub folded: u32,
+    /// Every applied event of the session is in.
+    pub done: bool,
+    pub generation: i64,
+}
+
+/// An entry as read back: its item and its number.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Entry {
+    pub entry: i64,
+    pub group_id: String,
+    pub item: Item,
+}
+
+/// The fold's `Hydrate` over the index: an item the window let go, as the
+/// index last wrote it, with a terminal's bytes.
+struct Indexed<'a> {
+    tx: &'a Transaction<'a>,
+    owner: &'a str,
+    session: &'a str,
+}
+
+impl Hydrate for Indexed<'_> {
+    fn hydrate(&self, id: &str) -> Option<(Item, Vec<u8>)> {
+        entry_item(self.tx, self.owner, self.session, id).ok().flatten()
+    }
+}
+
+/// A `Hydrate` over items held in memory: a group's re-fold keeps what it
+/// hands out here, so an entity seen again in a later group goes on from
+/// its state instead of starting over from its seed.
+#[derive(Default, Clone)]
+struct Memory(std::rc::Rc<std::cell::RefCell<Kept>>);
+
+/// Items by id, each with its terminal bytes.
+type Kept = HashMap<String, (Item, Vec<u8>)>;
+
+impl Hydrate for Memory {
+    fn hydrate(&self, id: &str) -> Option<(Item, Vec<u8>)> {
+        self.0.borrow().get(id).cloned()
+    }
+}
+
+fn entry_item(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Option<(Item, Vec<u8>)>> {
+    let row: Option<(String, Option<Vec<u8>>)> = tx
+        .query_row(
+            "SELECT item, terminal_bytes FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
+            params![owner, session, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    match row {
+        Some((item, bytes)) => Ok(Some((serde_json::from_str(&item)?, bytes.unwrap_or_default()))),
+        None => Ok(None),
+    }
+}
+
+fn entry_number(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Option<i64>> {
+    Ok(tx
+        .query_row(
+            "SELECT entry FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
+            params![owner, session, id],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn state_in(tx: &Connection, owner: &str, session: &str) -> Result<Option<IndexState>> {
+    let row: Option<(i64, i64, i64, i64, String)> = tx
+        .query_row(
+            "SELECT fold_version, generation, indexed_to, next_entry, fold_state FROM view_index_state
+             WHERE owner_id = ?1 AND session_id = ?2",
+            params![owner, session],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+        )
+        .optional()?;
+    Ok(match row {
+        Some((fold_version, generation, indexed_to, next_entry, fold_state)) => Some(IndexState {
+            fold_version,
+            generation,
+            indexed_to,
+            next_entry,
+            fold_state: serde_json::from_str(&fold_state).context("the index's fold state")?,
+        }),
+        None => None,
+    })
+}
+
+fn write_state(tx: &Connection, owner: &str, session: &str, state: &IndexState) -> Result<()> {
+    tx.execute(
+        "INSERT INTO view_index_state(owner_id, session_id, fold_version, generation, indexed_to, next_entry, fold_state)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+         ON CONFLICT(owner_id, session_id) DO UPDATE SET fold_version = excluded.fold_version,
+             generation = excluded.generation, indexed_to = excluded.indexed_to,
+             next_entry = excluded.next_entry, fold_state = excluded.fold_state",
+        params![
+            owner,
+            session,
+            state.fold_version,
+            state.generation,
+            state.indexed_to,
+            state.next_entry,
+            serde_json::to_string(&state.fold_state)?
+        ],
+    )?;
+    Ok(())
+}
+
+/// Forget a session's entries, keeping its generation count: what a
+/// delete and a rebuild both do.
+fn clear_entries(tx: &Connection, owner: &str, session: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2",
+        params![owner, session],
+    )?;
+    tx.execute(
+        "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2",
+        params![owner, session],
+    )?;
+    Ok(())
+}
+
+/// The session's greatest applied event id, 0 for none.
+fn revision_in(tx: &Connection, owner: &str, session: &str) -> Result<i64> {
+    Ok(tx
+        .query_row(
+            "SELECT event_id FROM events WHERE session_id = ?1 AND applied = 1 AND owner_id = ?2
+             ORDER BY event_id DESC LIMIT 1",
+            params![session, owner],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+impl Store {
+    /// The component's migrations, at `open`: after the store's own, which
+    /// make `events`.
+    pub(crate) fn migrate_history(conn: &mut Connection) -> Result<()> {
+        hennery_kernel::db::migrate_component(conn, COMPONENT, MIGRATIONS)
+    }
+
+    /// The session's part of a delete, on its transaction, before its
+    /// events go.
+    pub(crate) fn delete_history_in(tx: &Transaction<'_>, owner: &str, session: &str) -> Result<()> {
+        clear_entries(tx, owner, session)?;
+        tx.execute(
+            "DELETE FROM view_index_state WHERE owner_id = ?1 AND session_id = ?2",
+            params![owner, session],
+        )?;
+        Ok(())
+    }
+
+    /// Where the session's index stands; `None` before its first batch.
+    pub fn index_state(&self, session_id: &str) -> Result<Option<IndexState>> {
+        state_in(&self.conn(), self.owner_id(), session_id)
+    }
+
+    /// Fold up to `budget` of the session's events the index lacks, in one
+    /// transaction. A session that is not the owner's, or a tombstone, is
+    /// done at once with nothing folded.
+    pub fn index_session(&self, session_id: &str, budget: u32) -> Result<Progress> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let progress = self.index_in(&tx, session_id, budget)?;
+        tx.commit()?;
+        Ok(progress)
+    }
+
+    /// Fold every event of the session the index lacks, a batch at a time,
+    /// the writers getting the store back between batches: what a reader
+    /// does before a page.
+    pub fn catch_up(&self, session_id: &str) -> Result<Progress> {
+        loop {
+            let progress = self.index_session(session_id, BATCH)?;
+            if progress.done {
+                return Ok(progress);
+            }
+        }
+    }
+
+    /// One batch for the session most recently active whose index is
+    /// behind or from another fold version, none of `skip`; `None` when
+    /// every session is in.
+    pub fn index_next(&self, skip: &[String], budget: u32) -> Result<Option<(String, Progress)>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let skipped = serde_json::to_string(skip)?;
+        let next: Option<String> = tx
+            .query_row(
+                "SELECT s.id FROM sessions s
+                 LEFT JOIN view_index_state v ON v.owner_id = s.owner_id AND v.session_id = s.id
+                 WHERE s.owner_id = ?1 AND s.lifecycle <> 'deleted'
+                   AND s.id NOT IN (SELECT value FROM json_each(?3))
+                   AND (v.session_id IS NULL OR v.fold_version <> ?2
+                        OR v.indexed_to < (SELECT COALESCE(MAX(e.event_id), 0) FROM events e
+                                           WHERE e.session_id = s.id AND e.owner_id = s.owner_id AND e.applied = 1))
+                 ORDER BY s.last_event_at DESC, s.id DESC LIMIT 1",
+                params![self.owner_id(), i64::from(FOLD_VERSION), skipped],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(session) = next else {
+            return Ok(None);
+        };
+        let progress = self.index_in(&tx, &session, budget)?;
+        tx.commit()?;
+        Ok(Some((session, progress)))
+    }
+
+    fn index_in(&self, tx: &Transaction<'_>, session: &str, budget: u32) -> Result<Progress> {
+        let owner = self.owner_id();
+        let owned: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner_id = ?2 AND lifecycle <> 'deleted')",
+            params![session, owner],
+            |r| r.get(0),
+        )?;
+        if !owned {
+            return Ok(Progress {
+                folded: 0,
+                done: true,
+                generation: 0,
+            });
+        }
+        let revision = revision_in(tx, owner, session)?;
+        let mut state = match state_in(tx, owner, session)? {
+            Some(state) if state.fold_version == i64::from(FOLD_VERSION) => state,
+            Some(stale) => {
+                // Another fold version's entries: all of them again, under
+                // a new generation.
+                clear_entries(tx, owner, session)?;
+                IndexState {
+                    fold_version: i64::from(FOLD_VERSION),
+                    generation: stale.generation + 1,
+                    indexed_to: 0,
+                    next_entry: 1,
+                    fold_state: FoldState::default(),
+                }
+            }
+            None => IndexState {
+                fold_version: i64::from(FOLD_VERSION),
+                generation: 1,
+                indexed_to: 0,
+                next_entry: 1,
+                fold_state: FoldState::default(),
+            },
+        };
+        if state.indexed_to >= revision {
+            write_state(tx, owner, session, &state)?;
+            return Ok(Progress {
+                folded: 0,
+                done: true,
+                generation: state.generation,
+            });
+        }
+        let events = self.view_events_between_in(tx, session, state.indexed_to, revision, budget, revision)?;
+        let folded = events.len() as u32;
+        let hydrate = Indexed { tx, owner, session };
+        let mut fold = Fold::windowed_from(Window::DEFAULT, hydrate, state.fold_state.clone());
+        // Each item's number, and for one made in this batch, the event
+        // that made it.
+        let mut numbers: HashMap<String, i64> = HashMap::new();
+        let mut made: HashMap<i64, i64> = HashMap::new();
+        let mut touched: Vec<(i64, i64)> = Vec::new();
+        let mut last = state.indexed_to;
+        let mut refold_from = None;
+        for event in &events {
+            if event.kind == "steering_history_changed" {
+                // A late admission: a page shows its message at the
+                // attempt's place. If that place is already folded, the
+                // group is folded again from its start; if not, this
+                // batch's read showed it admitted already.
+                if let Some(at) = event.body.get("display_at").and_then(serde_json::Value::as_i64)
+                    && at <= state.indexed_to
+                {
+                    refold_from = Some(at);
+                    break;
+                }
+                last = event.event_id;
+                continue;
+            }
+            if event.kind == SESSION_DELETED {
+                last = event.event_id;
+                continue;
+            }
+            fold.apply(event, &unanswerable);
+            for id in fold.touched() {
+                let entry = match numbers.get(id) {
+                    Some(entry) => *entry,
+                    None => match entry_number(tx, owner, session, id)? {
+                        Some(entry) => entry,
+                        None => {
+                            let entry = state.next_entry;
+                            state.next_entry += 1;
+                            made.insert(entry, event.event_id);
+                            entry
+                        }
+                    },
+                };
+                numbers.insert(id.clone(), entry);
+                touched.push((event.event_id, entry));
+            }
+            last = event.event_id;
+        }
+        for (item, bytes) in fold.drain() {
+            let entry = match numbers.get(&item.id) {
+                Some(entry) => *entry,
+                None => entry_number(tx, owner, session, &item.id)?
+                    .with_context(|| format!("entry {} handed out but never touched", item.id))?,
+            };
+            let group = item
+                .turn_id
+                .clone()
+                .unwrap_or_else(|| hennery_view::fold::PREAMBLE.to_string());
+            let first = made.get(&entry).copied().unwrap_or(item.version);
+            let bytes = (!bytes.is_empty()).then_some(bytes);
+            tx.execute(
+                "INSERT INTO view_entries(owner_id, session_id, entry, item_id, group_id, first_event_id, version, item, terminal_bytes)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+                 ON CONFLICT(owner_id, session_id, item_id) DO UPDATE SET
+                     version = excluded.version, item = excluded.item, terminal_bytes = excluded.terminal_bytes",
+                params![
+                    owner,
+                    session,
+                    entry,
+                    item.id,
+                    group,
+                    first,
+                    item.version,
+                    serde_json::to_string(&item)?,
+                    bytes
+                ],
+            )?;
+        }
+        touched.sort_unstable();
+        touched.dedup();
+        {
+            let mut insert = tx.prepare_cached(
+                "INSERT OR IGNORE INTO view_entry_events(event_id, entry, owner_id, session_id) VALUES (?1, ?2, ?3, ?4)",
+            )?;
+            for (event_id, entry) in &touched {
+                insert.execute(params![event_id, entry, owner, session])?;
+            }
+        }
+        state.indexed_to = last;
+        state.fold_state = fold.state();
+        write_state(tx, owner, session, &state)?;
+        if let Some(at) = refold_from {
+            self.refold_group_in(tx, session, at, &mut state)?;
+            return Ok(Progress {
+                folded,
+                done: false,
+                generation: state.generation,
+            });
+        }
+        Ok(Progress {
+            folded,
+            done: last >= revision,
+            generation: state.generation,
+        })
+    }
+
+    /// Fold again the group that holds the event at `at`, where a late
+    /// admission now shows: its entries go (they are the newest, so the
+    /// numbering stays dense), an older entry it changed goes back to how
+    /// it stood before the group (folded from its own events), and the
+    /// index resumes at the group's start under a new generation.
+    fn refold_group_in(&self, tx: &Transaction<'_>, session: &str, at: i64, state: &mut IndexState) -> Result<()> {
+        let owner = self.owner_id();
+        let start: i64 = tx
+            .query_row(
+                "SELECT event_id FROM events WHERE session_id = ?1 AND owner_id = ?2 AND kind = 'user_turn'
+                 AND applied = 1 AND event_id < ?3 ORDER BY event_id DESC LIMIT 1",
+                params![session, owner, at],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(0);
+        tx.execute(
+            "DELETE FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry IN
+                 (SELECT entry FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND first_event_id >= ?3)",
+            params![owner, session, start],
+        )?;
+        tx.execute(
+            "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND first_event_id >= ?3",
+            params![owner, session, start],
+        )?;
+        let changed: Vec<(i64, String)> = tx
+            .prepare(
+                "SELECT entry, item_id FROM view_entries WHERE owner_id = ?1 AND session_id = ?2
+                 AND first_event_id < ?3 AND version >= ?3",
+            )?
+            .query_map(params![owner, session, start], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (entry, item_id) in changed {
+            let ids: Vec<i64> = tx
+                .prepare(
+                    "SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3
+                     AND event_id < ?4
+                     UNION SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
+                     AND applied = 1 AND event_id < ?4 ORDER BY 1",
+                )?
+                .query_map(params![owner, session, entry, start], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?;
+            let memory = Memory::default();
+            let mut fold = Fold::windowed(Window::UNBOUNDED, memory.clone());
+            let mut found = None;
+            for chunk in ids.chunks(BATCH as usize) {
+                for event in self.events_by_id_in(tx, session, chunk)? {
+                    fold.apply(&event, &unanswerable);
+                }
+                for (item, bytes) in fold.drain() {
+                    if item.id == item_id {
+                        found = Some((item.clone(), bytes.clone()));
+                    }
+                    memory.0.borrow_mut().insert(item.id.clone(), (item, bytes));
+                }
+            }
+            match found {
+                Some((item, bytes)) => {
+                    let bytes = (!bytes.is_empty()).then_some(bytes);
+                    tx.execute(
+                        "UPDATE view_entries SET version = ?4, item = ?5, terminal_bytes = ?6
+                         WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3",
+                        params![
+                            owner,
+                            session,
+                            entry,
+                            item.version,
+                            serde_json::to_string(&item)?,
+                            bytes
+                        ],
+                    )?;
+                }
+                None => {
+                    tx.execute(
+                        "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3",
+                        params![owner, session, entry],
+                    )?;
+                }
+            }
+            tx.execute(
+                "DELETE FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3 AND event_id >= ?4",
+                params![owner, session, entry, start],
+            )?;
+        }
+        let next: i64 = tx.query_row(
+            "SELECT COALESCE(MAX(entry), 0) + 1 FROM view_entries WHERE owner_id = ?1 AND session_id = ?2",
+            params![owner, session],
+            |r| r.get(0),
+        )?;
+        state.generation += 1;
+        state.indexed_to = (start - 1).max(0);
+        state.next_entry = next;
+        state.fold_state = FoldState::default();
+        write_state(tx, owner, session, state)
+    }
+
+    /// The session's entries before `before` (every one with no bound),
+    /// newest first, at most `limit`.
+    pub fn entries_before(&self, session_id: &str, before: Option<i64>, limit: u32) -> Result<Vec<Entry>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT entry, group_id, item FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry < ?3
+             ORDER BY entry DESC LIMIT ?4",
+        )?;
+        let rows = stmt.query_map(
+            params![self.owner_id(), session_id, before.unwrap_or(i64::MAX), limit],
+            |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+        )?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (entry, group_id, item) = row?;
+            out.push(Entry {
+                entry,
+                group_id,
+                item: serde_json::from_str(&item)?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// How many entries the session has.
+    pub fn entry_count(&self, session_id: &str) -> Result<i64> {
+        Ok(self.conn().query_row(
+            "SELECT COUNT(*) FROM view_entries WHERE owner_id = ?1 AND session_id = ?2",
+            params![self.owner_id(), session_id],
+            |r| r.get(0),
+        )?)
+    }
+}
+
+/// The sessions the hub rang for, each once, and those left alone for a
+/// while after a failure.
+#[derive(Default)]
+struct Queue {
+    rung: VecDeque<String>,
+    rung_set: HashSet<String>,
+    failed: HashMap<String, Instant>,
+}
+
+impl Queue {
+    fn ring(&mut self, session: String) {
+        if self.rung_set.insert(session.clone()) {
+            self.rung.push_back(session);
+        }
+    }
+
+    fn next(&mut self) -> Option<String> {
+        let session = self.rung.pop_front()?;
+        self.rung_set.remove(&session);
+        Some(session)
+    }
+
+    fn skipped(&mut self, now: Instant) -> Vec<String> {
+        self.failed.retain(|_, since| now.duration_since(*since) < RETRY_AFTER);
+        self.failed.keys().cloned().collect()
+    }
+}
+
+/// Called once when the collector starts: catch every session up, newest
+/// first, then keep each up as the hub rings for it, until
+/// `state.shutdown`. A session whose indexing fails is logged and left
+/// alone for `RETRY_AFTER`; the others go on.
+pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
+    let state = state.clone();
+    tokio::spawn(async move {
+        let mut rx = state.hub.subscribe();
+        let mut queue = Queue::default();
+        let mut scan = true;
+        loop {
+            while let Some(session) = queue.next() {
+                if state.shutdown.is_cancelled() {
+                    return;
+                }
+                if queue.failed.contains_key(&session) {
+                    continue;
+                }
+                let (store, id) = (state.store.clone(), session.clone());
+                let caught = tokio::task::spawn_blocking(move || store.catch_up(&id)).await;
+                match caught {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(err)) => {
+                        tracing::warn!(session = %session, "the transcript index failed: {err:#}");
+                        queue.failed.insert(session, Instant::now());
+                    }
+                    Err(err) => {
+                        tracing::error!(session = %session, "the transcript index panicked: {err}");
+                        queue.failed.insert(session, Instant::now());
+                    }
+                }
+            }
+            if scan {
+                scan = false;
+                loop {
+                    if state.shutdown.is_cancelled() {
+                        return;
+                    }
+                    let skip = queue.skipped(Instant::now());
+                    let store = state.store.clone();
+                    match tokio::task::spawn_blocking(move || store.index_next(&skip, BATCH)).await {
+                        Ok(Ok(Some((session, progress)))) => {
+                            if !progress.done {
+                                queue.ring(session);
+                            }
+                            // The writers get the store between batches.
+                            tokio::task::yield_now().await;
+                            if !queue.rung.is_empty() {
+                                break;
+                            }
+                        }
+                        Ok(Ok(None)) => break,
+                        Ok(Err(err)) => {
+                            tracing::warn!("the transcript index scan failed: {err:#}");
+                            break;
+                        }
+                        Err(err) => {
+                            tracing::error!("the transcript index scan panicked: {err}");
+                            break;
+                        }
+                    }
+                }
+                if !queue.rung.is_empty() {
+                    continue;
+                }
+            }
+            tokio::select! {
+                received = rx.recv() => match received {
+                    Ok(event) => {
+                        queue.ring(event.session_id);
+                        // Whatever else rang meanwhile, before the work.
+                        while let Ok(event) = rx.try_recv() {
+                            queue.ring(event.session_id);
+                        }
+                    }
+                    Err(RecvError::Lagged(_)) => scan = true,
+                    Err(RecvError::Closed) => return,
+                },
+                _ = tokio::time::sleep(SCAN_EVERY) => scan = true,
+                _ = state.shutdown.cancelled() => return,
+            }
+        }
+    })
+}
+
+/// The events named, in id order, enriched as a page's are.
+impl Store {
+    fn events_by_id_in(&self, tx: &Transaction<'_>, session: &str, ids: &[i64]) -> Result<Vec<EventDto>> {
+        let list = serde_json::to_string(ids)?;
+        let mut stmt = tx.prepare(
+            "SELECT event_id, host_seq, kind, body, ts FROM events
+             WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
+               AND event_id IN (SELECT value FROM json_each(?3)) ORDER BY event_id",
+        )?;
+        let rows = stmt.query_map(params![self.owner_id(), session, list], |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, Option<i64>>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (event_id, host_seq, kind, body, ts) = row?;
+            let mut event = EventDto {
+                event_id,
+                session_id: session.to_string(),
+                host_seq: host_seq.map(|s| s as u64),
+                kind,
+                body: serde_json::from_str(&body)?,
+                ts,
+            };
+            crate::acp_view::enrich(tx, self.owner_id(), &mut event)?;
+            out.push(event);
+        }
+        Ok(out)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hennery_view::fold;
+    use rusqlite::Connection;
+    use serde_json::{Value, json};
+    use std::path::PathBuf;
+
+    const RECORDINGS: [&str; 2] = ["claude-agent-acp-0.81.0", "codex-acp-1.13.0"];
+
+    struct Db {
+        store: Store,
+        path: PathBuf,
+        _dir: tempfile::TempDir,
+    }
+
+    impl Db {
+        fn open() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("hennery.db");
+            let store = Store::open(&path).unwrap();
+            Self { store, path, _dir: dir }
+        }
+
+        fn conn(&self) -> Connection {
+            let conn = Connection::open(&self.path).unwrap();
+            conn.busy_timeout(Duration::from_secs(10)).unwrap();
+            conn
+        }
+
+        fn session(&self, id: &str) {
+            self.conn()
+                .execute(
+                    "INSERT INTO sessions(id, host_id, agent, cwd, lifecycle, created_at, last_event_at, owner_id)
+                     VALUES (?1, 'host-1', 'fake', '/tmp', 'active', ?2, ?2, ?3)",
+                    params![id, "2026-10-01T00:00:00.000Z", self.store.owner_id()],
+                )
+                .unwrap();
+        }
+
+        fn write(&self, session: &str, kind: &str, body: &Value) -> i64 {
+            let conn = self.conn();
+            conn.execute(
+                "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                 VALUES (?1, NULL, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)",
+                params![session, kind, body.to_string(), self.store.owner_id()],
+            )
+            .unwrap();
+            let id = conn.last_insert_rowid();
+            conn.execute(
+                "UPDATE sessions SET last_event_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), last_event_id = ?1 WHERE id = ?2",
+                params![id, session],
+            )
+            .unwrap();
+            id
+        }
+
+        fn recorded(&self, fixture: &str, session: &str) {
+            self.session(session);
+            let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../hennery-view/tests/fixtures")
+                .join(format!("{fixture}.jsonl"));
+            for line in std::fs::read_to_string(path).unwrap().lines() {
+                let event: EventDto = serde_json::from_str(line).unwrap();
+                self.write(session, &event.kind, &event.body);
+            }
+        }
+
+        /// The session's entries, oldest first.
+        fn entries(&self, session: &str) -> Vec<Entry> {
+            let mut entries = self.store.entries_before(session, None, u32::MAX).unwrap();
+            entries.reverse();
+            entries
+        }
+
+        /// What a page's fold makes of the session, each id once, where
+        /// it first appeared, as it last stood.
+        fn whole(&self, session: &str) -> Vec<Item> {
+            let revision = self.store.revision(session).unwrap();
+            let events = self.store.events_between(session, 0, revision, u32::MAX).unwrap();
+            let mut order = Vec::new();
+            let mut by_id: HashMap<String, Item> = HashMap::new();
+            for item in fold(&events, &unanswerable) {
+                if !by_id.contains_key(&item.id) {
+                    order.push(item.id.clone());
+                }
+                by_id.insert(item.id.clone(), item);
+            }
+            order.into_iter().map(|id| by_id.remove(&id).unwrap()).collect()
+        }
+
+        fn state(&self, session: &str) -> IndexState {
+            self.store.index_state(session).unwrap().unwrap()
+        }
+    }
+
+    fn turn(turn_id: &str) -> Value {
+        json!({"turn_id": turn_id, "content": [{"type": "text", "text": "go"}]})
+    }
+
+    fn acp(update: Value) -> Value {
+        json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a", "update": update}})
+    }
+
+    fn chunk(text: &str) -> Value {
+        acp(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}))
+    }
+
+    fn tool(call: &str, status: &str) -> Value {
+        acp(json!({"sessionUpdate": "tool_call_update", "toolCallId": call, "title": call, "status": status}))
+    }
+
+    fn same(label: &str, got: &[Entry], want: &[Item]) {
+        assert_eq!(got.len(), want.len(), "{label}: how many");
+        for (at, (got, want)) in got.iter().zip(want).enumerate() {
+            assert_eq!(got.entry, at as i64 + 1, "{label}: dense numbering at {at}");
+            assert_eq!(got.item.id, want.id, "{label}: the id at {at}");
+            assert_eq!(got.item.version, want.version, "{label}: {}'s version", want.id);
+            assert_eq!(got.item.body, want.body, "{label}: {}'s content", want.id);
+            assert_eq!(got.item.turn_id, want.turn_id, "{label}: {}'s turn", want.id);
+            assert_eq!(got.item.ts, want.ts, "{label}: {}'s time", want.id);
+            assert_eq!(
+                got.group_id,
+                want.turn_id.clone().unwrap_or_else(|| "start".into()),
+                "{label}: {}'s group",
+                want.id
+            );
+        }
+    }
+
+    #[test]
+    fn each_recording_indexes_to_its_whole_fold() {
+        let db = Db::open();
+        for (n, recording) in RECORDINGS.iter().enumerate() {
+            let session = format!("s{n}");
+            db.recorded(recording, &session);
+            let progress = db.store.catch_up(&session).unwrap();
+            assert!(progress.done);
+            assert_eq!(progress.generation, 1);
+            let entries = db.entries(&session);
+            same(recording, &entries, &db.whole(&session));
+            let state = db.state(&session);
+            assert_eq!(state.indexed_to, db.store.revision(&session).unwrap());
+            assert_eq!(state.next_entry, entries.len() as i64 + 1);
+            // Caught up, there is nothing more to do.
+            assert_eq!(db.store.catch_up(&session).unwrap().folded, 0);
+        }
+        assert!(db.store.index_next(&[], BATCH).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_turn_past_the_group_budget_is_indexed_whole_in_small_batches() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        let made = hennery_view::cap::GROUP_MAX_ITEMS as i64 + 3000;
+        db.conn()
+            .execute(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
+                 INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                 SELECT 's', NULL, 'operator_resumed', '{}', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2 FROM n",
+                params![made, db.store.owner_id()],
+            )
+            .unwrap();
+        db.write("s", "acp_update", &tool("call-1", "pending"));
+        db.write("s", "user_turn", &turn("t2"));
+        db.write("s", "acp_update", &tool("call-1", "completed"));
+        // Fifty events at a time: the fold is taken up from its state
+        // again and again, as across restarts.
+        let mut batches = 0;
+        loop {
+            let progress = db.store.index_session("s", 50).unwrap();
+            batches += 1;
+            if progress.done {
+                break;
+            }
+        }
+        assert!(batches > made / 50);
+        let entries = db.entries("s");
+        // The prompt, every marker, the call; the second prompt and its
+        // own call.
+        assert_eq!(entries.len() as i64, 1 + made + 1 + 2);
+        assert!(!entries.iter().any(
+            |e| matches!(&e.item.body, hennery_view::Body::Marker(m) if m.marker == hennery_view::MarkerKind::Elided)
+        ));
+        assert_eq!(entries[made as usize].item.id, format!("t1:{made}"));
+        let call = entries.iter().find(|e| e.item.id == "t1:tool:call-1").unwrap();
+        let hennery_view::Body::ToolCall(call) = &call.item.body else {
+            panic!()
+        };
+        assert_eq!(call.status.as_deref(), Some("pending"));
+        // The same session indexed at once gives the same entries.
+        let once = Db::open();
+        once.session("s");
+        for event in db.store.events("s", 0, u32::MAX).unwrap() {
+            once.write("s", &event.kind, &event.body);
+        }
+        once.store.catch_up("s").unwrap();
+        let at_once = once.entries("s");
+        assert_eq!(at_once.len(), entries.len());
+        for (a, b) in at_once.iter().zip(&entries) {
+            assert_eq!((a.entry, &a.item.id, &a.item.body), (b.entry, &b.item.id, &b.item.body));
+        }
+    }
+
+    #[test]
+    fn a_late_steering_admission_refolds_its_group_under_a_new_generation() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write("s", "acp_update", &chunk("one"));
+        let attempt = db.write(
+            "s",
+            "steering_attempt",
+            &json!({"request_id": "r1", "turn_id": "t1", "content": [{"type": "text", "text": "steer"}], "origin": {"kind": "operator"}}),
+        );
+        db.write("s", "acp_update", &chunk("two"));
+        db.write("s", "acp_update", &tool("call-1", "pending"));
+        db.write("s", "user_turn", &turn("t2"));
+        db.write("s", "acp_update", &chunk("three"));
+        assert!(db.store.catch_up("s").unwrap().done);
+        let before = db.entries("s");
+        same("before", &before, &db.whole("s"));
+        assert_eq!(db.state("s").generation, 1);
+        // Admitted late: the page shows the steering where its attempt
+        // was, and the items after it move down by one.
+        db.write(
+            "s",
+            "user_steering",
+            &json!({"request_id": "r1", "turn_id": "t1", "content": [{"type": "text", "text": "steer"}],
+                    "origin": {"kind": "operator"}, "display_at": attempt}),
+        );
+        let progress = db.store.catch_up("s").unwrap();
+        assert!(progress.done);
+        assert_eq!(progress.generation, 2);
+        let after = db.entries("s");
+        same("after", &after, &db.whole("s"));
+        // The attempt itself made no item, so "one" and "two" were one
+        // run; the admitted message between them splits it.
+        assert_eq!(after.len(), before.len() + 2);
+        assert_eq!(after[2].item.id, "t1:2");
+        assert!(matches!(&after[2].item.body, hennery_view::Body::UserTurn { .. }));
+        assert_eq!(db.state("s").generation, 2);
+        // Admitted in its own group: no refold.
+        db.write("s", "acp_update", &chunk("four"));
+        db.write(
+            "s",
+            "steering_attempt",
+            &json!({"request_id": "r2", "turn_id": "t2", "content": [{"type": "text", "text": "now"}], "origin": {"kind": "operator"}}),
+        );
+        db.write(
+            "s",
+            "user_steering",
+            &json!({"request_id": "r2", "turn_id": "t2", "content": [{"type": "text", "text": "now"}], "origin": {"kind": "operator"}}),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        same("in group", &db.entries("s"), &db.whole("s"));
+        assert_eq!(db.state("s").generation, 2);
+    }
+
+    #[test]
+    fn a_stale_fold_version_rebuilds_the_same_entries_under_a_new_generation() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "s");
+        db.store.catch_up("s").unwrap();
+        let before = db.entries("s");
+        db.conn()
+            .execute(
+                "UPDATE view_index_state SET fold_version = 0 WHERE session_id = 's'",
+                [],
+            )
+            .unwrap();
+        // The scan finds it stale.
+        let (session, _) = db.store.index_next(&[], BATCH).unwrap().unwrap();
+        assert_eq!(session, "s");
+        db.store.catch_up("s").unwrap();
+        let after = db.entries("s");
+        assert_eq!(after, before);
+        assert_eq!(db.state("s").generation, 2);
+        assert_eq!(db.state("s").fold_version, i64::from(FOLD_VERSION));
+    }
+
+    #[test]
+    fn deleting_a_session_removes_its_index() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[1], "s");
+        db.store.catch_up("s").unwrap();
+        assert!(db.store.entry_count("s").unwrap() > 0);
+        db.conn()
+            .execute("UPDATE sessions SET lifecycle = 'closed' WHERE id = 's'", [])
+            .unwrap();
+        assert!(matches!(
+            db.store.delete_session("s", None).unwrap(),
+            crate::store::Deletion::Done { .. }
+        ));
+        assert_eq!(db.store.entry_count("s").unwrap(), 0);
+        assert!(db.store.index_state("s").unwrap().is_none());
+        let rows: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM view_entry_events WHERE session_id = 's'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(rows, 0);
+        // A tombstone is done at once.
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert!(db.store.index_next(&[], BATCH).unwrap().is_none());
+    }
+
+    #[test]
+    fn an_index_that_cannot_be_written_leaves_the_events_and_their_pages_alone() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "s");
+        db.conn().execute_batch("DROP TABLE view_entries").unwrap();
+        assert!(db.store.catch_up("s").unwrap_err().to_string().contains("view_entries"));
+        // Events are still written and read, and a page still folds.
+        let before = db.store.revision("s").unwrap();
+        db.write("s", "user_turn", &turn("tn"));
+        assert_eq!(db.store.revision("s").unwrap(), before + 1);
+        let page = crate::view::read_page(&db.store, "s", None, 1, 1 << 20)
+            .unwrap()
+            .unwrap();
+        assert!(page.contains("\"tn:0\""));
+        assert!(db.store.index_next(&[], BATCH).is_err());
+    }
+
+    #[test]
+    fn the_component_leaves_the_stores_own_version_alone() {
+        let db = Db::open();
+        let conn = db.conn();
+        let version: i64 = conn
+            .query_row(
+                "SELECT version FROM schema_versions WHERE component = ?1",
+                [COMPONENT],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(version as usize, MIGRATIONS.len());
+        let user_version: i64 = conn.pragma_query_value(None, "user_version", |r| r.get(0)).unwrap();
+        assert_eq!(user_version as usize, crate::store::MIGRATIONS.len());
+        // A binary from before the component opens the database as ever.
+        let mut again = db.conn();
+        hennery_kernel::db::migrate(&mut again, crate::store::MIGRATIONS).unwrap();
+    }
+}

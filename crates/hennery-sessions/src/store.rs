@@ -2178,6 +2178,9 @@ impl Store {
     ) -> Result<Self> {
         let owner = hennery_kernel::db::kernel_owner(&mut conn)?;
         hennery_kernel::db::migrate(&mut conn, MIGRATIONS)?;
+        // The transcript index's tables, a component of their own
+        // (`history`): after `events`, which they reference.
+        Self::migrate_history(&mut conn)?;
         let plugins = hennery_gateway::plugin::Control::for_core(path.as_deref(), &owner, conn.coordination());
         let checkpoints = path.map(|path| {
             Arc::new(Checkpoints {
@@ -3649,6 +3652,7 @@ impl Store {
             "DELETE FROM turns WHERE session_id = ?1 AND owner_id = ?2",
             [session_id, &self.owner],
         )?;
+        Self::delete_history_in(&tx, &self.owner, session_id)?;
         tx.execute(
             "DELETE FROM events WHERE session_id = ?1 AND owner_id = ?2",
             [session_id, &self.owner],
@@ -5701,6 +5705,19 @@ impl Store {
         revision: i64,
     ) -> Result<Vec<EventDto>> {
         let conn = self.view_conn();
+        self.view_events_between_in(&conn, session_id, after, until, limit, revision)
+    }
+
+    /// `view_events_between` on a connection already held.
+    pub(crate) fn view_events_between_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        after: i64,
+        until: i64,
+        limit: u32,
+        revision: i64,
+    ) -> Result<Vec<EventDto>> {
         let mut stmt = conn.prepare(EVENTS_BETWEEN)?;
         let rows = stmt.query_map(
             params![session_id, after, until, self.owner, limit, revision],
@@ -5709,7 +5726,7 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let mut event = row?.event(session_id)?;
-            crate::acp_view::enrich(&conn, &self.owner, &mut event)?;
+            crate::acp_view::enrich(conn, &self.owner, &mut event)?;
             out.push(event);
         }
         Ok(out)
