@@ -24,4 +24,5 @@ serde.workspace = true
 # The adapter's order of an elicitation's fields is the order its form
 # shows them in: kept whatever else the build enables.
 serde_json = { workspace = true, features = ["preserve_order"] }
+time.workspace = true
 ts-rs.workspace = true

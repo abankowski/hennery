@@ -542,6 +542,12 @@ END;",
         reported_at TEXT NOT NULL,
         PRIMARY KEY(owner_id, session_id)
      );",
+    "CREATE TABLE IF NOT EXISTS hat_auto_continue(
+        owner_id TEXT NOT NULL,
+        hat_id TEXT NOT NULL,
+        PRIMARY KEY(owner_id,hat_id),
+        FOREIGN KEY(hat_id,owner_id) REFERENCES hats(id,owner_id) ON DELETE CASCADE
+     );",
 ];
 
 /// The most distinct (agent session id, roots) pairs a session records
@@ -5287,6 +5293,17 @@ impl Store {
         if !created.is_empty() {
             crate::unseen::record(&tx, &self.owner, session_id, fact_id, body)?;
             self.ingest_delegation_in(&tx, session_id, body)?;
+            if let SessionBody::TurnEnded {
+                outcome: TurnOutcome::Failed,
+                turn_id,
+                error: Some(error),
+                stop_reason,
+                ..
+            } = body
+                && !matches!(stop_reason.as_deref(), Some("refusal" | "auth_required"))
+            {
+                self.auto_continue_in(&tx, session_id, turn_id, fact_id, error, &ts)?;
+            }
             for event in &created {
                 crate::delegation_delivery::record_in(&tx, &self.owner, event)?;
                 crate::external_events::record_in(&tx, &self.owner, event)?;

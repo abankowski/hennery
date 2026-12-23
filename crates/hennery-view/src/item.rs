@@ -361,6 +361,10 @@ pub struct Marker {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub about_turn: Option<String>,
+    /// Reset time reported by a rate-limited agent, in Unix milliseconds.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional, type = "number")]
+    pub reset_at_ms: Option<i64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -455,6 +459,7 @@ mod tests {
                 from: None,
                 to: None,
                 about_turn: None,
+                reset_at_ms: None,
             }),
             ..item
         };

@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { messageOf } from '../../api/errors'
 // A divider for what happened to the session rather than in its
 // conversation (frontend spec §6.1): one plain label per marker kind, the
 // reason in words where it is known (else the code as sent), and any text
@@ -130,6 +132,9 @@ export default function Marker({ item, env }: { item: MarkerItem; env: ItemEnv }
           </button>
         )}
       </div>
+      {item.marker === 'turn_failed' && env.continuation?.eventId === item.version && (
+        <ContinueAfterFailure item={item} schedule={env.continuation.schedule} />
+      )}
       {backgroundSummary && item.text && <p className="background-summary">{item.text}</p>}
       {item.text && !backgroundSummary && (
         <details className="marker-text">
@@ -140,4 +145,31 @@ export default function Marker({ item, env }: { item: MarkerItem; env: ItemEnv }
       {item.marker === 'elided' && <CutNote sessionId={env.sessionId}>The rest is in the session’s events.</CutNote>}
     </div>
   )
+}
+
+function ContinueAfterFailure({ item, schedule }: { item: MarkerItem; schedule: (at: number) => Promise<void> }) {
+  const reset = item.reset_at_ms
+  const [manual, setManual] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const automatic = reset !== undefined && reset > Date.now()
+  const at = automatic ? reset : Date.parse(manual)
+  async function submit() {
+    setBusy(true)
+    setError('')
+    try { await schedule(at) }
+    catch (err) { setError(messageOf(err)) }
+    finally { setBusy(false) }
+  }
+  const action = <button type="button" className="btn btn-ghost btn-sm" disabled={busy || !(at > Date.now())} onClick={() => void submit()}>
+    {automatic ? `Continue after reset · ${new Date(at).toLocaleString()}` : 'Schedule continuation'}
+  </button>
+  return <div className="marker-text">
+    {automatic ? action : <details>
+      <summary>Continue later</summary>
+      <label>Local time <input type="datetime-local" value={manual} onChange={event => setManual(event.target.value)} /></label>
+      {action}
+    </details>}
+    {error && <p role="alert">{error}</p>}
+  </div>
 }

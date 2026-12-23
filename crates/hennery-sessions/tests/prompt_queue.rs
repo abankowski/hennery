@@ -2454,3 +2454,124 @@ fn v2_park_resume_preserves_preference_after_complete_config_applied() {
         assert_eq!(config.protocol, preference);
     }
 }
+
+#[test]
+fn scheduled_continuation_is_bound_to_one_failure_and_can_be_cancelled() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    assert!(w.store.open_prompt("session", "running", &checked("first")).unwrap());
+    w.start("first", "running");
+    w.end("running", TurnOutcome::Failed);
+    let events = w.store.events("session", 0, 100).unwrap();
+    let event = events.iter().find(|e| e.kind == "turn_ended").unwrap().event_id;
+    let future = (hennery_kernel::secret::unix_now() + 3600) * 1000;
+    let schedule = || w.store.schedule_continuation("session", event, future);
+    assert!(w.store.schedule_continuation("session", event, 1).is_err());
+    schedule().unwrap();
+    assert!(schedule().is_err());
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    assert!(queue[0].reason.as_ref().unwrap().starts_with("Scheduled for"));
+    assert!(!w.dispatch(&hub));
+    assert!(w.store.remove_operator_prompt("session", &queue[0].id).unwrap());
+    assert!(!w.dispatch(&hub));
+    schedule().unwrap();
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=0", [])
+        .unwrap();
+    assert!(w.dispatch(&hub));
+    let (request, turn, content) = prompt(&mut rx);
+    assert!(content[0]["text"].as_str().unwrap().starts_with("Continue"));
+    w.start(&request, &turn);
+    w.end(&turn, TurnOutcome::Completed);
+    assert!(schedule().is_err());
+    assert!(!w.dispatch(&hub));
+}
+
+#[tokio::test]
+async fn scheduled_continuation_survives_restart_without_waking_a_parked_host_early() {
+    let w = World::new();
+    assert!(w.store.open_prompt("session", "running", &checked("first")).unwrap());
+    w.start("first", "running");
+    w.end("running", TurnOutcome::Failed);
+    let events = w.store.events("session", 0, 100).unwrap();
+    let event = events.iter().find(|e| e.kind == "turn_ended").unwrap().event_id;
+    w.store
+        .schedule_continuation("session", event, (hennery_kernel::secret::unix_now() + 3600) * 1000)
+        .unwrap();
+    w.emit(SessionBody::SessionParked {
+        reason: ParkReason::Idle,
+    });
+    let db = w.dir.path().join("hennery.db");
+    let state = hennery_sessions::AppState::new(
+        Store::open(&db).unwrap(),
+        Hosts::open(&db).unwrap(),
+        hennery_kernel::operator::Operator::open(&db).unwrap(),
+    );
+    hennery_sessions::delegation_worker::drain(&state).await.unwrap();
+    let q = state.store.operator_prompt_queue("session").unwrap();
+    assert_eq!(q[0].state, "queued");
+    let (hub, mut rx) = host(vec![Capability::DelegationConfig, Capability::OperatorResume]);
+    let attach = || {
+        state
+            .store
+            .attach_delegated("session", McpContext::NONE, None, &operator_catalog(), &hub)
+            .unwrap()
+    };
+    assert!(!attach());
+    assert!(rx.try_recv().is_err());
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=0", [])
+        .unwrap();
+    assert!(attach());
+}
+
+#[test]
+fn auto_continue_is_per_hat_durable_and_only_schedules_new_limit_failures() {
+    let w = World::new();
+    let hat = w.store.find_session("session").unwrap().unwrap().hat_id;
+    w.conn().execute("INSERT INTO hats(id, owner_id, name, colour, created_at) VALUES ('other',?1,'Other','#123456',unixepoch())",[w.store.owner_id()]).unwrap();
+    assert_eq!(w.store.hat_auto_continue(&hat, None).unwrap(), Some(false));
+    assert_eq!(w.store.hat_auto_continue("missing", Some(true)).unwrap(), None);
+    assert_eq!(w.store.hat_auto_continue("other", Some(true)).unwrap(), Some(true));
+    let future = hennery_kernel::secret::unix_now() + 3600;
+    let limit = json!({"errorKind":"rate_limit","rateLimit":{"status":"rejected","resetsAt":future}}).to_string();
+    let fail = |turn: &str, error: &str| {
+        assert!(w.store.open_prompt("session", turn, &checked("task")).unwrap());
+        w.start(turn, turn);
+        let body = SessionBody::TurnEnded {
+            usage: None,
+            turn_id: turn.into(),
+            outcome: TurnOutcome::Failed,
+            stop_reason: None,
+            error: Some(error.into()),
+        };
+        w.emit(body.clone());
+        w.store.ingest("session", w.seq.get(), &body).unwrap();
+    };
+    fail("disabled", &limit);
+    assert!(w.store.operator_prompt_queue("session").unwrap().is_empty());
+    assert_eq!(w.store.hat_auto_continue(&hat, Some(true)).unwrap(), Some(true));
+    let reopened = Store::open(&w.dir.path().join("hennery.db")).unwrap();
+    assert_eq!(reopened.hat_auto_continue(&hat, None).unwrap(), Some(true));
+    fail("missing", "Usage limit reached");
+    fail("stale", r#"{"errorKind":"rate_limit","resetsAt":123}"#);
+    fail("unrelated", r#"{"type":"generic","resetsAt":4102444800}"#);
+    assert!(w.store.operator_prompt_queue("session").unwrap().is_empty());
+    fail("enabled", &limit);
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    assert_eq!(queue.len(), 1);
+    let at: i64 = w
+        .conn()
+        .query_row(
+            "SELECT retry_after FROM session_dispatch_queue WHERE operation_id=?1",
+            [&queue[0].id],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(at, future * 1000);
+    assert!(!w.store.operator_dispatch_ready("session").unwrap());
+    assert_eq!(w.store.hat_auto_continue(&hat, Some(false)).unwrap(), Some(false));
+    assert!(w.store.remove_operator_prompt("session", &queue[0].id).unwrap());
+    fail("off-again", &limit);
+    assert!(w.store.operator_prompt_queue("session").unwrap().is_empty());
+}

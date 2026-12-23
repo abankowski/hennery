@@ -185,7 +185,89 @@ impl Store {
         key: Option<&crate::prompt_receipts::PromptRequestKey>,
         steering: Option<&Hub>,
     ) -> Result<crate::prompt_receipts::PromptReceipt> {
-        self.admit_independent_followup(session, prompt, key, steering, None)
+        self.admit_independent_followup(session, prompt, key, steering, None, None)
+    }
+
+    pub fn hat_auto_continue(&self, hat: &str, change: Option<bool>) -> Result<Option<bool>> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let current: Option<bool> = tx
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM hat_auto_continue WHERE owner_id=?1 AND hat_id=?2)
+             FROM hats WHERE owner_id=?1 AND id=?2 AND NOT EXISTS(
+                 SELECT 1 FROM purged_hats WHERE owner_id=?1 AND hat_id=?2)",
+                params![self.owner_id(), hat],
+                |r| r.get(0),
+            )
+            .optional()?;
+        let Some(current) = current else { return Ok(None) };
+        if let Some(enabled) = change
+            && enabled != current
+        {
+            tx.execute(
+                if enabled {
+                    "INSERT INTO hat_auto_continue(owner_id,hat_id) VALUES (?1,?2)"
+                } else {
+                    "DELETE FROM hat_auto_continue WHERE owner_id=?1 AND hat_id=?2"
+                },
+                params![self.owner_id(), hat],
+            )?;
+        }
+        tx.commit()?;
+        Ok(Some(change.unwrap_or(current)))
+    }
+
+    // Only applied failures reach this path. Never convert peer, work or
+    // external input into operator authority, or release an explicit park.
+    pub(crate) fn auto_continue_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        turn: &str,
+        event: i64,
+        error: &str,
+        ts: &str,
+    ) -> Result<()> {
+        let enabled: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions s
+             JOIN hat_auto_continue a ON a.owner_id=s.owner_id AND a.hat_id=s.hat_id
+             JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id
+             WHERE s.owner_id=?1 AND s.id=?2 AND t.turn_id=?3 AND s.prompt_queue_held=0
+             AND json_extract(t.input_origin,'$.kind')='operator')",
+            params![self.owner_id(), session, turn],
+            |r| r.get(0),
+        )?;
+        if enabled && let Some(at) = hennery_view::limit::reset_at_ms(error, ts) {
+            match self.insert_followup_in(tx, session, &Self::continuation_prompt()?, Some((event, at))) {
+                Ok(_) => (),
+                Err(err)
+                    if matches!(
+                        err.to_string().as_str(),
+                        "continuation_unavailable" | "queue_unavailable" | "host_revoked" | "queue_full"
+                    ) => {}
+                Err(err) => return Err(err),
+            }
+        }
+        Ok(())
+    }
+
+    fn continuation_prompt() -> Result<Checked> {
+        crate::content::check(vec![serde_json::json!({
+            "type":"text", "text":"Continue the interrupted task from where you left off."
+        })])
+        .map_err(|_| anyhow::anyhow!("invalid continuation"))
+    }
+
+    pub fn schedule_continuation(&self, session: &str, event: i64, at_ms: i64) -> Result<()> {
+        self.admit_independent_followup(
+            session,
+            &Self::continuation_prompt()?,
+            None,
+            None,
+            None,
+            Some((event, at_ms)),
+        )?;
+        Ok(())
     }
 
     pub(crate) fn admit_independent_followup(
@@ -195,6 +277,7 @@ impl Store {
         key: Option<&crate::prompt_receipts::PromptRequestKey>,
         steering: Option<&Hub>,
         peer: Option<&crate::peer_messages::Admission<'_>>,
+        continuation: Option<(i64, i64)>,
     ) -> Result<crate::prompt_receipts::PromptReceipt> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -207,38 +290,7 @@ impl Store {
         if let Some(receipt) = crate::prompt_receipts::lookup_in(&tx, self.owner_id(), session, key)? {
             return Ok(receipt);
         }
-        let revoked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN hosts h ON h.owner_id=s.owner_id AND h.id=s.host_id WHERE s.owner_id = ?1 AND s.id=?2 AND h.revoked_at IS NOT NULL)",params![self.owner_id(),session],|r|r.get(0))?;
-        ensure!(!revoked, "host_revoked");
-        let eligible: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=?2
-             AND s.lifecycle IN ('active','parked') AND s.close_requested=0 AND s.configuration_error IS NULL
-             AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id = ?1 AND p.hat_id=s.hat_id))",
-            params![self.owner_id(), session],
-            |r| r.get(0),
-        )?;
-        ensure!(eligible, "queue_unavailable");
-        let payload = serde_json::to_string(&prompt.stored)?;
-        let image_bytes = prompt.images.iter().map(|i| i.bytes.len() as i64).sum::<i64>();
-        bounds(&tx, self.owner_id(), session, "", payload.len() as i64, image_bytes)?;
-        let id = uuid::Uuid::now_v7().to_string();
-        tx.execute(
-            "INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state)
-             VALUES (?1,?2,?3,?3,'','operator_prompt',?2,'queued')",
-            params![self.owner_id(), session, id],
-        )?;
-        // Operator input has no delegation grant. The current configuration is
-        // retained only for the existing automatic-resume confirmation gate.
-        let mut config = crate::store::stored_config(tx.query_row(
-            "SELECT model,mode,config_axes FROM sessions WHERE owner_id = ?1 AND id=?2",
-            params![self.owner_id(), session],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-        )?)?;
-        config.protocol = crate::background::requested_protocol(&tx, self.owner_id(), session)?;
-        let config = serde_json::to_string(&config)?;
-        tx.execute(
-            "INSERT INTO session_dispatch_queue(owner_id,operation_id,source_id,target_id,accepted_revision,payload,required_config,origin,image_bytes)
-             VALUES (?1,?2,?3,?3,0,?4,?5,'operator',?6)", params![self.owner_id(),id,session,payload,config,image_bytes],
-        )?;
+        let id = self.insert_followup_in(&tx, session, prompt, continuation)?;
         if let Some(peer) = peer {
             self.bind_peer_message_in(&tx, peer, &id)?;
         }
@@ -277,12 +329,73 @@ impl Store {
         Ok(receipt)
     }
 
+    fn insert_followup_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        prompt: &Checked,
+        continuation: Option<(i64, i64)>,
+    ) -> Result<String> {
+        let revoked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN hosts h ON h.owner_id=s.owner_id AND h.id=s.host_id WHERE s.owner_id = ?1 AND s.id=?2 AND h.revoked_at IS NOT NULL)",params![self.owner_id(),session],|r|r.get(0))?;
+        ensure!(!revoked, "host_revoked");
+        let eligible: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=?2
+             AND s.lifecycle IN ('active','parked') AND s.close_requested=0 AND s.configuration_error IS NULL
+             AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id = ?1 AND p.hat_id=s.hat_id))",
+            params![self.owner_id(), session],
+            |r| r.get(0),
+        )?;
+        ensure!(eligible, "queue_unavailable");
+        // Bind the schedule to the latest failed turn under the queue writer lock.
+        // Another window may already have continued or scheduled this session.
+        if let Some((event, at_ms)) = continuation {
+            let current: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sessions s JOIN events e ON e.owner_id=s.owner_id AND e.session_id=s.id
+                 WHERE s.owner_id=?1 AND s.id=?2 AND s.open_turn_id IS NULL
+                 AND e.event_id=?3 AND e.applied=1 AND e.kind='turn_ended' AND json_extract(e.body,'$.outcome')='failed'
+                 AND ?4 > unixepoch('subsec')*1000 AND ?4 <= 253402300799999
+                 AND NOT EXISTS(SELECT 1 FROM events n WHERE n.owner_id=?1 AND n.session_id=?2 AND n.event_id>?3
+                     AND n.applied=1 AND n.kind IN ('user_turn','turn_started','turn_ended','hat_reassigned'))
+                 AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id=?1 AND q.target_id=?2
+                     AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering','uncertain')))",
+                params![self.owner_id(), session, event, at_ms],
+                |r| r.get(0),
+            )?;
+            ensure!(current, "continuation_unavailable");
+        }
+        let payload = serde_json::to_string(&prompt.stored)?;
+        let image_bytes = prompt.images.iter().map(|i| i.bytes.len() as i64).sum::<i64>();
+        bounds(tx, self.owner_id(), session, "", payload.len() as i64, image_bytes)?;
+        let id = uuid::Uuid::now_v7().to_string();
+        tx.execute(
+            "INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state)
+             VALUES (?1,?2,?3,?3,'','operator_prompt',?2,'queued')",
+            params![self.owner_id(), session, id],
+        )?;
+        // Operator input has no delegation grant. The current configuration is
+        // retained only for the existing automatic-resume confirmation gate.
+        let mut config = crate::store::stored_config(tx.query_row(
+            "SELECT model,mode,config_axes FROM sessions WHERE owner_id = ?1 AND id=?2",
+            params![self.owner_id(), session],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )?)?;
+        config.protocol = crate::background::requested_protocol(tx, self.owner_id(), session)?;
+        let config = serde_json::to_string(&config)?;
+        tx.execute(
+            "INSERT INTO session_dispatch_queue(owner_id,operation_id,source_id,target_id,accepted_revision,payload,required_config,origin,image_bytes,retry_after)
+             VALUES (?1,?2,?3,?3,0,?4,?5,'operator',?6,?7)", params![self.owner_id(),id,session,payload,config,image_bytes,continuation.map_or(0, |(_, at)| at)],
+        )?;
+        Ok(id)
+    }
+
     pub fn operator_prompt_queue(&self, session: &str) -> Result<Vec<QueuedPrompt>> {
         let conn = self.conn();
         let mut stmt = conn.prepare(
             "SELECT q.operation_id,q.payload,q.state,o.code,
              q.source_id=q.target_id AND json_extract(q.input_origin,'$.kind')='operator'
-             AND o.tool='operator_prompt' AND o.state='failed' AND o.turn_id IS NULL AND o.request_id IS NULL
+             AND o.tool='operator_prompt' AND o.state='failed' AND o.turn_id IS NULL AND o.request_id IS NULL,
+             CASE WHEN q.busy_refusals=0 AND q.retry_after>unixepoch('subsec')*1000
+               THEN strftime('%Y-%m-%d %H:%M:%S UTC', q.retry_after/1000.0, 'unixepoch') END
              FROM session_dispatch_queue q
              JOIN session_operations o ON o.owner_id = ?1 AND o.operation_id=q.operation_id
              WHERE q.owner_id = ?1 AND q.target_id=?2 AND q.origin='operator'
@@ -296,11 +409,12 @@ impl Store {
                     r.get::<_, String>(2)?,
                     r.get::<_, Option<String>>(3)?,
                     r.get::<_, bool>(4)?,
+                    r.get::<_, Option<String>>(5)?,
                 ))
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         raw.into_iter()
-            .map(|(id, payload, state, code, unsent_operator)| {
+            .map(|(id, payload, state, code, unsent_operator, scheduled)| {
                 Ok(QueuedPrompt {
                     id,
                     content: serde_json::from_str(&payload)?,
@@ -310,7 +424,7 @@ impl Store {
                                 .into(),
                         ),
                         "failed" => Some(failure_reason(code.as_deref().unwrap_or("failed"))),
-                        _ => None,
+                        _ => scheduled.map(|at| format!("Scheduled for {at}.")),
                     },
                     state: match state.as_str() {
                         "awaiting_reconciliation" | "steering" => "delivering",

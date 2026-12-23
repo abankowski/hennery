@@ -1089,6 +1089,14 @@
             "null"
           ]
         },
+        "reset_at_ms": {
+          "description": "Reset time reported by a rate-limited agent, in Unix milliseconds.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
         "text": {
           "description": "Text to show behind a disclosure: an error, a stderr tail, a note.",
           "type": [

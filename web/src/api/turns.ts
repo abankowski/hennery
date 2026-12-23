@@ -77,3 +77,7 @@ export function retryQueuedPrompt(client: Client, id: string, queueId: string): 
 export function steerQueuedPrompt(client: Client, id: string, queueId: string): Promise<QueuedPrompt[]> {
   return client.request('POST', `/api/sessions/${enc(id)}/queue/${enc(queueId)}/steer`)
 }
+
+export function continueAt(client: Client, id: string, eventId: number, at: number): Promise<void> {
+  return client.request('POST', `/api/sessions/${enc(id)}/continue-at`, { event_id: eventId, at_ms: at })
+}

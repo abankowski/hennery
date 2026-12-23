@@ -47,12 +47,13 @@ interface Props {
   /** Whether the host is away: the view's answer book says it, as it says
    *  it to the question cards. */
   hostAway?: boolean
+  scheduled?: boolean
   queuedCount?: number
   /** `POST …/resume`; rejects with the refusal. */
   onResume: (protocol?: ProtocolPreference) => Promise<unknown>
 }
 
-export default function SessionFooter({ info, hostName, hostAway = false, queuedCount = 0, onResume }: Props) {
+export default function SessionFooter({ info, hostName, hostAway = false, scheduled, queuedCount = 0, onResume }: Props) {
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<unknown>(null)
   const lifecycle = info.lifecycle
@@ -106,7 +107,8 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
               : <FailureText reason={reason} />}
         </strong>
         {lifecycle === 'parked' && !hostAway && queuedCount === 0 && <span className="sbar-sub">Write a message and it goes on where it stopped.</span>}
-        {lifecycle === 'parked' && queuedCount > 0 && <span className="txt">{queuedCount} queued {queuedCount === 1 ? 'message' : 'messages'} will be sent when you resume.</span>}
+        {lifecycle === 'parked' && scheduled && <span className="txt">The queue will wait until the scheduled time, even if you resume now.</span>}
+        {lifecycle === 'parked' && !scheduled && queuedCount > 0 && <span className="txt">{queuedCount} queued {queuedCount === 1 ? 'message' : 'messages'} will be sent when you resume.</span>}
         {hostAway && (
           <span className="txt session-footer-offline">
             {info.presumed_parked

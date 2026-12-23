@@ -547,3 +547,23 @@ it('shows a closed background group summary directly in history', () => {
   expect(screen.getByText('Background tasks finished')).toBeVisible()
   expect(screen.getByText('4 succeeded · 1 failed · 0 cancelled · 0 unknown')).toBeVisible()
 })
+
+it('offers one-click continuation for a future reset on the selected failure', async () => {
+  const schedule = vi.fn().mockResolvedValue(undefined)
+  const at = Date.now() + 3600000
+  show(item('marker', { marker: 'turn_failed', reset_at_ms: at }),
+    { ...env, continuation: { eventId: 1, schedule } })
+  expect(schedule).not.toHaveBeenCalled()
+  await userEvent.click(screen.getByRole('button', { name: /Continue after reset/ }))
+  expect(schedule).toHaveBeenCalledWith(at)
+})
+
+it('allows a local time when the agent omits a reset', async () => {
+  const schedule = vi.fn().mockResolvedValue(undefined)
+  show(item('marker', { marker: 'turn_failed', text: 'Usage limit reached' }),
+    { ...env, continuation: { eventId: 1, schedule } })
+  await userEvent.click(screen.getByText('Continue later'))
+  fireEvent.change(screen.getByLabelText('Local time'), { target: { value: '2099-01-01T10:00' } })
+  await userEvent.click(screen.getByRole('button', { name: 'Schedule continuation' }))
+  expect(schedule).toHaveBeenCalledWith(Date.parse('2099-01-01T10:00'))
+})

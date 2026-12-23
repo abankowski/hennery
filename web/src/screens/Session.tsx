@@ -49,7 +49,7 @@ import '../styles/session.css'
 //   from an address no session has (GoneLink).
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { hatList, hostList, namesOf } from '../api/names'
-import { resume, prompt } from '../api/turns'
+import { resume, prompt, continueAt } from '../api/turns'
 import type { ProtocolPreference } from '../lib/protocol'
 import { messageOf } from '../api/errors'
 import { commands } from '../lib/catalog'
@@ -467,6 +467,19 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   }, [selectedQuestion])
   const presentation = useMemo(() => narrow ? { selected: selectedQuestion, select: setSelectedQuestion, acknowledge: setAnswerNotice, next: nextQuestion, writePrompt: focusComposer } : null, [narrow, selectedQuestion, nextQuestion, focusComposer])
 
+  const lastTurnItem = useMemo(() => [...s.items].reverse().find(item => item.kind === 'user_turn'
+    || (item.kind === 'marker' && item.marker.startsWith('turn_'))), [s.items])
+  const failedEvent = lastTurnItem?.kind === 'marker' && lastTurnItem.marker === 'turn_failed'
+    && !lastTurnItem.reason && (info?.lifecycle === 'parked' || (info?.lifecycle === 'active' && info.activity === 'idle'))
+    && !s.queue.some(item => item.state !== 'failed') ? lastTurnItem.version : undefined
+  const continuation = useMemo(() => failedEvent === undefined ? undefined : {
+    eventId: failedEvent,
+    async schedule(at: number) {
+      try { await continueAt(client, id, failedEvent, at) }
+      finally { await s.refreshQueue() }
+    },
+  }, [failedEvent, client, id, s.refreshQueue])
+
   const env: ItemEnv = useMemo(
     () => ({
       sessionId: id,
@@ -474,11 +487,12 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
       hatName: (hat: string) => hats.get(hat),
       answers,
       familyQuestions: family?.questions,
+      continuation,
       onSendAgain,
       onAnswerAsMessage,
       composerEmpty,
     }),
-    [id, info?.agent, hats, answers, family?.questions, onSendAgain, onAnswerAsMessage, composerEmpty],
+    [id, info?.agent, hats, answers, family?.questions, continuation, onSendAgain, onAnswerAsMessage, composerEmpty],
   )
 
   // A gone session's images can never be sent: drop them, and the session
@@ -541,7 +555,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     )
   }
 
-  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} queuedCount={s.queue.filter(item => item.state === 'queued').length} onResume={onResume} />
+  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} scheduled={s.queue.some(item => item.state === 'queued' && !!item.reason)} queuedCount={s.queue.filter(item => item.state === 'queued').length} onResume={onResume} />
 
   return (
     <QuestionPresentationContext.Provider value={presentation}>

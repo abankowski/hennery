@@ -504,8 +504,18 @@ fn every_collector_and_host_divider_is_a_marker() {
         from: None,
         to: None,
         about_turn: None,
+        reset_at_ms: None,
     };
+    let limit = r#"Usage limit reached: {"errorKind":"rate_limit","resetsAt":"2026-12-23T20:00:00Z"}"#;
     let cases = [
+        (
+            "turn_ended",
+            json!({"outcome":"failed", "error":limit}),
+            Marker {
+                reset_at_ms: Some(1798056000000),
+                ..marker(MarkerKind::TurnFailed, None, Some(limit))
+            },
+        ),
         (
             "session_parked",
             json!({"kind": "session_parked", "reason": "idle"}),
