@@ -64,7 +64,7 @@ export class ApiFailure extends Error {
   readonly code: string
   /** The server's own message, shown as text when the code is unknown. */
   readonly serverMessage: string
-  /** `Retry-After`, in seconds, on a 429. */
+  /** `Retry-After`, in seconds, on a 429, and on a 503 that sent it. */
   readonly retryAfter?: number
   /** The session the refused request still left reachable (ACP core §9: a
    *  start's 503 `delivery_unknown` carries it). */

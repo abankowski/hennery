@@ -5,6 +5,12 @@
 // A row renders again only when its item (a new object for each version the
 // store takes) or the session's environment changes: an upsert at the tail
 // does not parse every message's Markdown again.
+//
+// Each row (an item, or a run of tool calls) is wrapped in `.entry` with
+// `data-item-id` (its first item's) and `data-items` (every id of a run),
+// so the view can find the row of an item: to keep the reader's place when
+// rows above change, to tell which turn is at the top of the view, and to
+// scroll to an item after a jump (redesign 2026-12 §5.1).
 import { Fragment, memo } from 'react'
 import { useToolDisclosure } from '../lib/toolDisplay'
 import { clockTime } from '../lib/time'
@@ -131,7 +137,9 @@ export default function Transcript({ items, env, turnEnds, waiting = false, revi
         const end = last.turn_id && last.turn_id !== next?.turn_id ? turnEnds?.get(last.turn_id) : undefined
         const reviewEnd = review && last.turn_id === review.turn_id && last.turn_id !== next?.turn_id
         return <Fragment key={first.id}>
-          {group.length > 1 ? <ToolCallGroup items={group as Array<ItemOf<'tool_call'> | ItemOf<'terminal'>>} env={env} /> : <Row item={first} env={env} />}
+          <div className="entry" data-item-id={first.id} data-items={group.length > 1 ? group.map(item => item.id).join(' ') : undefined}>
+            {group.length > 1 ? <ToolCallGroup items={group as Array<ItemOf<'tool_call'> | ItemOf<'terminal'>>} env={env} /> : <Row item={first} env={env} />}
+          </div>
           {end && <div className="divider turn-complete"><span>Turn complete{waiting && index === groups.length - 1 ? ' — waiting for input' : ''} · <time dateTime={end}>{clockTime(end)}</time></span></div>}
           {reviewEnd && <div className="result-review-footer">
             <ResultReview key={review.event_id} id={env.sessionId} review={review} />

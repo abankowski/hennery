@@ -480,10 +480,11 @@ describe('marker', () => {
     expect(onSendAgain).toHaveBeenCalledWith(m)
   })
 
-  it('points an elided turn to the raw events', () => {
+  it('an elided turn says to scroll up for the rest, with no link to raw events (redesign §5.1)', () => {
     show(item('marker', { marker: 'elided', reason: 'items' }))
     expect(screen.getByText(/^This turn holds more than is shown here/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Raw events' })).toBeInTheDocument()
+    expect(screen.getByText('Scroll up to load the rest of this turn.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Raw events' })).toBeNull()
   })
 
   it('shows a reason as sent for a kind named like a prototype key', () => {

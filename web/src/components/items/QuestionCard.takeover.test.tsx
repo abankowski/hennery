@@ -25,7 +25,8 @@ function setup(initial = question(1), post: () => Response | Promise<Response> =
   let book!: AnswerBook
   let cardReads = 0
   const t = routed(call => {
-    if (call.path === PAGE) return json({ items: pinned ? [{ id: 'tail', kind: 'message', version: 1, ts: '2026-10-03T10:00:00Z', turn_id: 't2', text: 'Newer turn' }] : [initial], older: pinned, epoch: 'e1', revision: initial.version })
+    // The page, asked by entries (the first try) or by turns: here one by turns.
+    if (new URL(call.path, 'http://h').pathname === PAGE) return json({ items: pinned ? [{ id: 'tail', kind: 'message', version: 1, ts: '2026-10-03T10:00:00Z', turn_id: 't2', text: 'Newer turn' }] : [initial], older: pinned, epoch: 'e1', revision: initial.version })
     if (call.path === STREAM) return streams.shift()!.response
     if (call.path.endsWith('/catalog')) return json({ session_id: ID, config_options: [], commands: [] })
     if (call.path === ANSWER && call.method === 'POST') return post()
@@ -63,7 +64,7 @@ describe('a question reopened by takeover on the item stream', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Decline' }))
     await screen.findByText('Sent', { exact: true })
     expect(t.posts()).toHaveLength(1)
-    expect(t.calls.filter(c => c.path === PAGE)).toHaveLength(1)
+    expect(t.calls.filter(c => new URL(c.path, 'http://h').pathname === PAGE)).toHaveLength(1)
   })
 
   it.each([false, true])('retires a local Sent outcome only when the store admits a newer reopened version (pinned=%s)', async pinned => {

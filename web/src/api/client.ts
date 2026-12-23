@@ -126,7 +126,9 @@ export class Client {
       return (type.includes('application/json') ? await response.json() : await response.text()) as T
     }
     if (response.status === 401) await this.unauthenticated(response)
-    const retryAfter = response.status === 429 ? retryAfterSeconds(response.headers.get('retry-after')) : undefined
+    // A 429 always says when; a 503 may (the index being built says 2 s).
+    const after = response.headers.get('retry-after')
+    const retryAfter = response.status === 429 || (response.status === 503 && after !== null) ? retryAfterSeconds(after) : undefined
     throw new ApiFailure(response.status, await errorBody(response), retryAfter)
   }
 

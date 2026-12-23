@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import type { Item, ItemPage } from '../generated/view'
-import { EMPTY_ITEMS, beforeTurnOf, isItem, itemsReducer, type ItemsState } from './items'
+import type { EntryPage, Item, ItemPage, PageTurn } from '../generated/view'
+import { EMPTY_ITEMS, beforeTurnOf, isEntryPage, isItem, itemsReducer, type ItemsState } from './items'
 
 function message(id: string, turn: string | undefined, version = 1, ts = '2026-10-02T10:00:00.000Z'): Item {
   return { id, version, ts, ...(turn === undefined ? {} : { turn_id: turn }), kind: 'message', text: id } as Item
@@ -180,3 +180,105 @@ describe('itemsReducer', () => {
     }
   })
 })
+
+// Pages by entries (redesign 2026-12 §5.1): the newest entries, each
+// numbered, a cursor to the ones before, and the turn the first is in.
+describe('itemsReducer by entries', () => {
+  const entry = (item: Item, entry: number): Item => ({ ...item, entry })
+  const turn = (group_id: string, entries_before: number, over: Partial<PageTurn> = {}): PageTurn => ({ group_id, entry: 1, text: 'Do the thing', started_at: '2026-10-02T09:00:00.000Z', entries_before, entries: entries_before + 2, ...over })
+  function entryPage(items: Item[], over: Partial<EntryPage> = {}): EntryPage {
+    const older = over.older ?? false
+    return { items, pinned: [], revision: 10, epoch: 'e1', older, before: older ? 'cursor-1' : undefined, entries: 100, generation: 1, ...over }
+  }
+  const at = (id: string, n: number, ts = `2026-10-02T10:00:${String(n).padStart(2, '0')}.000Z`) => entry(message(id, 't9', 1, ts), n)
+
+  it('takes a page by entries whole: the cursor, the turn, the limit and the pinned questions', () => {
+    const question = { ...message('question:p', 't2'), kind: 'question', pending_id: 'p' } as Item
+    const page = entryPage([at('a', 50), at('b', 51)], { older: true, before: 'c-50', turn: turn('t9', 49), limit: 2000, pinned: [question, entry(message('b', 't9'), 51)] })
+    expect(isEntryPage(page)).toBe(true)
+    const state = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page })
+    expect(state.mode).toBe('entries')
+    expect(ids(state)).toEqual(['a', 'b'])
+    expect(state.before).toBe('c-50')
+    expect(state.turn?.entries_before).toBe(49)
+    expect(state.limit).toBe(2000)
+    // A pinned question among the items is not pinned too.
+    expect(state.pinned.map(i => i.id)).toEqual(['question:p'])
+  })
+
+  it('a page by turns is one by turns, whatever it was asked as', () => {
+    expect(isEntryPage(page([message('a', 't1')]))).toBe(false)
+    expect(loaded([message('a', 't1')]).mode).toBe('turns')
+  })
+
+  it('prepends an older page by entries, moving the cursor and the turn up, skipping ids held', () => {
+    let state = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: entryPage([at('c', 52), at('d', 53)], { older: true, before: 'c-52', turn: turn('t9', 51) }) })
+    state = itemsReducer(state, { type: 'prepended', page: entryPage([at('a', 50), at('b', 51), at('c', 52)], { older: true, before: 'c-50', turn: turn('t9', 49) }) })
+    expect(ids(state)).toEqual(['a', 'b', 'c', 'd'])
+    expect(state.before).toBe('c-50')
+    expect(state.turn?.entries_before).toBe(49)
+    state = itemsReducer(state, { type: 'prepended', page: entryPage([entry(message('p', 't8', 1, '2026-10-02T09:59:00.000Z'), 49)], { older: false, turn: turn('t8', 0) }) })
+    expect(ids(state)).toEqual(['p', 'a', 'b', 'c', 'd'])
+    expect(state.older).toBe(false)
+    expect(state.before).toBeUndefined()
+    expect(state.revision).toBe(10)
+  })
+
+  it('an item of the first turn from behind the cut is left to its page; a question of it is pinned', () => {
+    let state = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: entryPage([at('c', 52), at('d', 53)], { older: true, before: 'c-52', turn: turn('t9', 51) }) })
+    // A tool call that started before the page's first entry, done now.
+    state = itemsReducer(state, { type: 'upsert', item: message('old', 't9', 7, '2026-10-02T10:00:10.000Z') })
+    expect(ids(state)).toEqual(['c', 'd'])
+    state = itemsReducer(state, { type: 'upsert', item: { ...message('question:q', 't9', 7, '2026-10-02T10:00:10.000Z'), kind: 'question', pending_id: 'q' } as Item })
+    expect(ids(state)).toEqual(['c', 'd'])
+    expect(state.pinned.map(i => i.id)).toEqual(['question:q'])
+    // A new entry of the turn goes at its end.
+    state = itemsReducer(state, { type: 'upsert', item: message('new', 't9', 8, '2026-10-02T10:01:00.000Z') })
+    expect(ids(state)).toEqual(['c', 'd', 'new'])
+    // A turn loaded whole takes every item of it at its end, as before.
+    let whole = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: entryPage([at('c', 52)], { older: true, before: 'c-52', turn: turn('t9', 0) }) })
+    whole = itemsReducer(whole, { type: 'upsert', item: message('x', 't9', 7, '2026-10-02T09:00:10.000Z') })
+    expect(ids(whole)).toEqual(['c', 'x'])
+  })
+
+  it('switches a store read by turns to entries, keeping what the stream brought and the newer versions held', () => {
+    let state = loaded([message('a', 't8'), message('b', 't9'), message('c', 't9')], true)
+    // The stream: a newer version of `c`, and two new items after the page by entries was read.
+    state = itemsReducer(state, { type: 'upsert', item: { ...message('c', 't9', 5), text: 'c-newer' } as Item })
+    state = itemsReducer(state, { type: 'upsert', item: message('d', 't9', 6) })
+    state = itemsReducer(state, { type: 'upsert', item: message('e', 't9', 7) })
+    const question = { ...message('question:p', 't2'), kind: 'question', pending_id: 'p' } as Item
+    const page = entryPage([at('b', 51), entry(message('c', 't9', 4), 52), at('d', 53)], { older: true, before: 'c-51', turn: turn('t9', 50), limit: 1000, pinned: [question], revision: 12 })
+    const next = itemsReducer(state, { type: 'switched', page })
+    expect(next.mode).toBe('entries')
+    expect(ids(next)).toEqual(['b', 'c', 'd', 'e'])
+    // The held version of `c` is newer: kept, with the page's entry.
+    const c = next.items[1] as Item & { text: string }
+    expect(c.version).toBe(5)
+    expect(c.text).toBe('c-newer')
+    expect(c.entry).toBe(52)
+    expect(next.items[3].entry).toBeUndefined()
+    expect(next.before).toBe('c-51')
+    expect(next.turn?.entries_before).toBe(50)
+    expect(next.limit).toBe(1000)
+    expect(next.pinned.map(i => i.id)).toEqual(['question:p'])
+    // The stream's anchor stays the first page's.
+    expect(next.epoch).toBe('e1')
+    expect(next.revision).toBe(12)
+    // Switching twice, or a store by entries, changes nothing.
+    expect(itemsReducer(next, { type: 'switched', page })).toBe(next)
+  })
+
+  it('never crashes on a malformed page by entries', () => {
+    const state = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: entryPage([at('a', 1)]) })
+    for (const bad of [{ ...entryPage([]), older: true, before: 7 }, { ...entryPage([]), generation: 'x' }, { ...entryPage([]), pinned: null }]) {
+      expect(isEntryPage(bad)).toBe(false)
+      expect(itemsReducer(state, { type: 'switched', page: bad as unknown as EntryPage })).toBe(state)
+    }
+    // A turn that is not one is no turn.
+    const odd = itemsReducer(EMPTY_ITEMS, { type: 'loaded', page: { ...entryPage([at('a', 1)]), turn: { group_id: 7 } as unknown as PageTurn } })
+    expect(odd.turn).toBeUndefined()
+    expect(odd.mode).toBe('entries')
+  })
+})
+
