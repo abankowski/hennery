@@ -2059,3 +2059,157 @@ async fn mcp_config_switch_preserves_protocol_for_explicit_and_prompt_resume() {
     );
     h.finish().await;
 }
+
+/// Slice 9: `session_read` walks the transcript by entries, newest first
+/// across turns, so a turn far past the legacy page's budget is read whole
+/// by the same cursor; `before_turn` starts before that turn; `item_id`
+/// finds an item wherever its turn is; a cursor from before the index, or
+/// from another generation of it, is `resync_required` once; and the
+/// capabilities say so.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_read_walks_a_turn_of_any_length_by_entries() {
+    use base64::Engine;
+    let h = Harness::new(FakeScript::default()).await;
+    let created = h.create("create").await;
+    let session = created["session_id"].as_str().unwrap().to_owned();
+    let first = h
+        .rpc(
+            "session_prompt",
+            json!({"request_key":"prompt","session_id":session,"text":"Please work"}),
+        )
+        .await;
+    h.done(first["operation_id"].as_str().unwrap()).await;
+    assert_eq!(h.rpc("hennery_capabilities", json!({})).await["history"], "entries");
+    // A second turn far past the legacy page's budget, stored as the host's
+    // facts are.
+    let count = hennery_view::cap::GROUP_MAX_ITEMS + 500;
+    {
+        let owner = h.state.store.owner_id().to_owned();
+        let mut conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
+        let tx = conn.transaction().unwrap();
+        let write = |kind: &str, body: Value| {
+            tx.execute(
+                "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                 VALUES (?1, NULL, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4)",
+                rusqlite::params![session, kind, body.to_string(), owner],
+            )
+            .unwrap();
+        };
+        write(
+            "user_turn",
+            json!({"turn_id":"t-long","content":[{"type":"text","text":"go"}]}),
+        );
+        for n in 0..count {
+            write(
+                "acp_update",
+                json!({"kind":"acp_update","indexed":{},"payload":{"sessionId":"a",
+                    "update":{"sessionUpdate":"tool_call","toolCallId":format!("c{n}"),"title":"Run","status":"completed"}}}),
+            );
+        }
+        tx.commit().unwrap();
+    }
+    // Newest first, ten at a time, across both turns, to the start.
+    let mut seen: Vec<(String, String)> = Vec::new();
+    let mut cursor: Option<String> = None;
+    let mut last_cursor = None;
+    let mut revision = None;
+    loop {
+        let mut args = json!({"session_id":session,"max_items":10});
+        if let Some(c) = &cursor {
+            args["cursor"] = json!(c);
+        }
+        let page = h.rpc("session_read", args).await;
+        let items = page["items"].as_array().unwrap();
+        assert!(!items.is_empty() && items.len() <= 10, "{page}");
+        for item in items {
+            assert!(item["entry"].is_i64(), "{item}");
+            seen.push((
+                item["id"].as_str().unwrap().to_owned(),
+                item["kind"].as_str().unwrap().to_owned(),
+            ));
+        }
+        let entries: Vec<i64> = items.iter().map(|i| i["entry"].as_i64().unwrap()).collect();
+        assert!(
+            entries.windows(2).all(|w| w[0] < w[1]),
+            "oldest first within a page: {entries:?}"
+        );
+        assert_eq!(
+            *revision.get_or_insert(page["revision"].as_i64().unwrap()),
+            page["revision"]
+        );
+        match page["next_cursor"].as_str() {
+            Some(c) => {
+                assert_eq!(page["older"], true);
+                last_cursor = Some(c.to_owned());
+                cursor = Some(c.to_owned());
+            }
+            None => {
+                assert_eq!(page["older"], false);
+                break;
+            }
+        }
+    }
+    let tools = seen.iter().filter(|(id, _)| id.starts_with("t-long:tool:")).count();
+    assert_eq!(tools, count, "every tool call of the long turn, none elided");
+    assert_eq!(seen.iter().filter(|(_, kind)| kind == "user_turn").count(), 2);
+    assert!(seen.iter().all(|(_, kind)| kind != "marker"), "nothing elided");
+    let mut ids: Vec<&str> = seen.iter().map(|(id, _)| id.as_str()).collect();
+    ids.sort_unstable();
+    ids.dedup();
+    assert_eq!(ids.len(), seen.len(), "each entry once");
+    // Before the long turn: the first turn alone.
+    let earlier = h
+        .rpc("session_read", json!({"session_id":session,"before_turn":"t-long"}))
+        .await;
+    let early_items = earlier["items"].as_array().unwrap();
+    assert!(!early_items.is_empty());
+    assert!(early_items.iter().all(|i| i["turn_id"] != "t-long"), "{earlier}");
+    assert_eq!(earlier["older"], false);
+    // An item of the first turn, found without naming its turn.
+    let early = &early_items[0];
+    let fragment = h
+        .rpc(
+            "session_read",
+            json!({"session_id":session,"item_id":early["id"],"version":early["version"]}),
+        )
+        .await;
+    assert_eq!(fragment["item_id"], early["id"]);
+    assert_eq!(fragment["entry"], early["entry"]);
+    assert_eq!(fragment["next_offset"], Value::Null);
+    let whole: Value = serde_json::from_str(fragment["item_json"].as_str().unwrap()).unwrap();
+    assert_eq!(whole["id"], early["id"]);
+    // A cursor from before the index: resync once, and the read without it works.
+    let refused = |body: Value| async move {
+        assert_eq!(body["result"]["isError"], true, "{body}");
+        body["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    };
+    let old = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
+        serde_json::to_vec(&json!({"session_id":session,"before_turn":null,"epoch":"e","revision":1,"end":1})).unwrap(),
+    );
+    let body: Value = h
+        .raw(&h.token, "session_read", json!({"session_id":session,"cursor":old}))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused(body).await, "resync_required");
+    // A cursor of another generation of the index, after it was rebuilt.
+    h.state.store.reset_index(&session).unwrap();
+    let body: Value = h
+        .raw(
+            &h.token,
+            "session_read",
+            json!({"session_id":session,"cursor":last_cursor.unwrap()}),
+        )
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refused(body).await, "resync_required");
+    let again = h.rpc("session_read", json!({"session_id":session,"max_items":3})).await;
+    assert_eq!(again["items"].as_array().unwrap().len(), 3);
+    assert_eq!(again["older"], true);
+    assert_eq!(again["history"], "entries");
+    h.action("session_close", "close", &session).await;
+    h.finish().await;
+}

@@ -849,7 +849,7 @@ fn overlay(store: &Store, id: &str, item: &mut Item) -> Result<()> {
 }
 
 /// `overlay` on the caller's connection, in the caller's transaction.
-fn overlay_in(store: &Store, conn: &rusqlite::Connection, id: &str, item: &mut Item) -> Result<()> {
+pub(crate) fn overlay_in(store: &Store, conn: &rusqlite::Connection, id: &str, item: &mut Item) -> Result<()> {
     let Body::Question(question) = &item.body else {
         return Ok(());
     };

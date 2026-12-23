@@ -1043,6 +1043,22 @@ impl Store {
         Ok(found)
     }
 
+    /// The first entry of the session's group `group_id` (a turn id, or
+    /// `start` for the preamble), on `conn`: the entries before it are the
+    /// transcript before the turn. `None` for a group with no entries.
+    pub(crate) fn group_first_entry_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        group_id: &str,
+    ) -> Result<Option<i64>> {
+        Ok(conn.query_row(
+            "SELECT MIN(entry) FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3",
+            params![self.owner_id(), session_id, group_id],
+            |r| r.get::<_, Option<i64>>(0),
+        )?)
+    }
+
     /// The entry of the session's item `item_id`, if indexed.
     pub fn entry_of(&self, session_id: &str, item_id: &str) -> Result<Option<i64>> {
         self.entry_of_in(&self.conn(), session_id, item_id)
