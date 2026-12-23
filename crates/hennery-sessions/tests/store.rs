@@ -3440,10 +3440,15 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
     }
     // `host_forgets` and `deleted_workspaces` are written by the delete
     // itself (plan 9d decision 2; redesign 2026-12 §11.5): empty before it.
+    // `view_entry_events` holds the events that changed an entry from a
+    // later turn (redesign 2026-12, slice 9), of which these sessions have
+    // none.
     assert!(
-        before
-            .iter()
-            .all(|(t, n)| *n > 0 || t == "host_forgets" || t == "file_cache_cleanup" || t == "deleted_workspaces"),
+        before.iter().all(|(t, n)| *n > 0
+            || t == "host_forgets"
+            || t == "file_cache_cleanup"
+            || t == "deleted_workspaces"
+            || t == "view_entry_events"),
         "nothing to delete somewhere: {before:?}"
     );
     let s2_before = {

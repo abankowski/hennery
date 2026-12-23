@@ -51,11 +51,13 @@ use tokio::sync::broadcast::error::RecvError;
 pub const COMPONENT: &str = "history";
 
 /// Its migrations: `view_index_state`, where each session's fold stands;
-/// `view_entries`, its items, and on a group's first entry when its turn
-/// ended (`ended_at`, from the `turn_ended` event: a page's turn strip
-/// reads the index alone); `view_entry_events`, which events made or
-/// changed each (what a group's re-fold undoes, and what hydrates an item
-/// from its events alone).
+/// `view_entries`, its items (`item`: the item's JSON, deflated from
+/// `PACK_MIN_BYTES` up, see `pack`), and on a group's first entry when its
+/// turn ended (`ended_at`, from the `turn_ended` event: a page's turn
+/// strip reads the index alone); `view_entry_events`, the events that
+/// changed an entry from a later group than its own (a question answered
+/// in a later turn), which a group's re-fold needs to put the entry back
+/// as it stood: an entry's own group's events are found by the group.
 pub const MIGRATIONS: &[&str] = &["
     CREATE TABLE view_index_state (
         owner_id TEXT NOT NULL,
@@ -74,7 +76,7 @@ pub const MIGRATIONS: &[&str] = &["
         group_id TEXT NOT NULL,
         first_event_id INTEGER NOT NULL,
         version INTEGER NOT NULL,
-        item TEXT NOT NULL,
+        item BLOB NOT NULL,
         terminal_bytes BLOB,
         ended_at TEXT,
         PRIMARY KEY (owner_id, session_id, entry),
@@ -106,6 +108,45 @@ const SESSION_DELETED: &str = "session_deleted";
 const TURN_ENDED: [&str; 2] = ["turn_ended", "turn_ended_synthesized"];
 /// The most of a turn's prompt its strip shows (`PageTurn::text`).
 pub const TURN_TEXT_MAX_BYTES: usize = 240;
+/// An item's JSON of this many bytes or more is stored deflated (`pack`);
+/// a smaller one as text, where deflate's overhead would eat the gain.
+pub const PACK_MIN_BYTES: usize = 256;
+/// The most an item's JSON may unpack to: items are capped by the fold
+/// (`cap`), so this is only against a row that is not one.
+const UNPACK_MAX_BYTES: u64 = 64 << 20;
+
+/// An item's JSON as `view_entries.item` stores it: text under
+/// `PACK_MIN_BYTES`, deflate (fast) from there, where the tool output
+/// held twice (`content` and `output`) and the keys go away.
+fn pack(text: &str) -> rusqlite::types::Value {
+    use std::io::Write;
+    if text.len() < PACK_MIN_BYTES {
+        return rusqlite::types::Value::Text(text.to_string());
+    }
+    let mut encoder =
+        flate2::write::DeflateEncoder::new(Vec::with_capacity(text.len() / 3), flate2::Compression::fast());
+    // Writing to a Vec cannot fail.
+    encoder.write_all(text.as_bytes()).expect("deflate into memory");
+    rusqlite::types::Value::Blob(encoder.finish().expect("deflate into memory"))
+}
+
+/// `pack` undone: an item's JSON from its stored value. A value that is
+/// neither text nor deflate is `Corrupt`.
+fn unpack(value: rusqlite::types::Value, id: &str) -> Result<String> {
+    use std::io::Read;
+    match value {
+        rusqlite::types::Value::Text(text) => Ok(text),
+        rusqlite::types::Value::Blob(bytes) => {
+            let mut text = String::new();
+            flate2::read::DeflateDecoder::new(bytes.as_slice())
+                .take(UNPACK_MAX_BYTES)
+                .read_to_string(&mut text)
+                .map_err(|err| Corrupt(format!("the entry of {id} does not inflate: {err}")))?;
+            Ok(text)
+        }
+        other => Err(Corrupt(format!("the entry of {id} is {other:?}, not text or bytes")).into()),
+    }
+}
 
 /// The fold's `answerable` input: none. A question's `answerable` is the
 /// reader's overlay, as for a page (`view::overlay`).
@@ -211,7 +252,7 @@ impl Hydrate for Memory {
 }
 
 fn entry_item(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Option<(Item, Vec<u8>)>> {
-    let row: Option<(String, Option<Vec<u8>>)> = tx
+    let row: Option<(rusqlite::types::Value, Option<Vec<u8>>)> = tx
         .query_row(
             "SELECT item, terminal_bytes FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
             params![owner, session, id],
@@ -219,7 +260,7 @@ fn entry_item(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<O
         )
         .optional()?;
     match row {
-        Some((item, bytes)) => Ok(Some((parse_item(&item, id)?, bytes.unwrap_or_default()))),
+        Some((item, bytes)) => Ok(Some((parse_item(&unpack(item, id)?, id)?, bytes.unwrap_or_default()))),
         None => Ok(None),
     }
 }
@@ -231,11 +272,16 @@ fn parse_item(text: &str, id: &str) -> Result<Item> {
 }
 
 fn entry_number(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Option<i64>> {
+    Ok(entry_row(tx, owner, session, id)?.map(|(entry, _)| entry))
+}
+
+/// The entry and the group of the session's item `id`, if indexed.
+fn entry_row(tx: &Connection, owner: &str, session: &str, id: &str) -> Result<Option<(i64, String)>> {
     Ok(tx
         .query_row(
-            "SELECT entry FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
+            "SELECT entry, group_id FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND item_id = ?3",
             params![owner, session, id],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?)
 }
@@ -510,10 +556,12 @@ impl Store {
             failed: failed.clone(),
         };
         let mut fold = Fold::windowed_from(Window::DEFAULT, hydrate, state.fold_state.clone());
-        // Each item's number, and for one made in this batch, the event
-        // that made it.
-        let mut numbers: HashMap<String, i64> = HashMap::new();
+        // Each item's number and group, and for one made in this batch,
+        // the event that made it.
+        let mut numbers: HashMap<String, (i64, String)> = HashMap::new();
         let mut made: HashMap<i64, i64> = HashMap::new();
+        // The events that changed an entry of an earlier group than
+        // their own (`view_entry_events`).
         let mut touched: Vec<(i64, i64)> = Vec::new();
         // The turns that ended in this batch, with when.
         let mut ended: Vec<(String, String)> = Vec::new();
@@ -547,27 +595,30 @@ impl Store {
             if let Some(err) = failed.borrow_mut().take() {
                 return Err(err.context(format!("indexing event {} of {session}", event.event_id)));
             }
+            let current = fold.turn().unwrap_or(hennery_view::fold::PREAMBLE);
             for id in fold.touched() {
-                let entry = match numbers.get(id) {
-                    Some(entry) => *entry,
-                    None => match entry_number(tx, owner, session, id)? {
-                        Some(entry) => entry,
+                let (entry, group) = match numbers.get(id) {
+                    Some(known) => known.clone(),
+                    None => match entry_row(tx, owner, session, id)? {
+                        Some(row) => row,
                         None => {
                             let entry = state.next_entry;
                             state.next_entry += 1;
                             made.insert(entry, event.event_id);
-                            entry
+                            (entry, current.to_string())
                         }
                     },
                 };
-                numbers.insert(id.clone(), entry);
-                touched.push((event.event_id, entry));
+                if group != current {
+                    touched.push((event.event_id, entry));
+                }
+                numbers.insert(id.clone(), (entry, group));
             }
             last = event.event_id;
         }
         for (item, bytes) in fold.drain() {
             let entry = match numbers.get(&item.id) {
-                Some(entry) => *entry,
+                Some((entry, _)) => *entry,
                 None => entry_number(tx, owner, session, &item.id)?
                     .ok_or_else(|| Corrupt(format!("entry {} handed out but never touched", item.id)))?,
             };
@@ -590,7 +641,7 @@ impl Store {
                     group,
                     first,
                     item.version,
-                    serde_json::to_string(&item)?,
+                    pack(&serde_json::to_string(&item)?),
                     bytes
                 ],
             )?;
@@ -657,22 +708,45 @@ impl Store {
             "DELETE FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND first_event_id >= ?3",
             params![owner, session, start],
         )?;
-        let changed: Vec<(i64, String)> = tx
+        let changed: Vec<(i64, String, String)> = tx
             .prepare(
-                "SELECT entry, item_id FROM view_entries WHERE owner_id = ?1 AND session_id = ?2
+                "SELECT entry, item_id, group_id FROM view_entries WHERE owner_id = ?1 AND session_id = ?2
                  AND first_event_id < ?3 AND version >= ?3",
             )?
-            .query_map(params![owner, session, start], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .query_map(params![owner, session, start], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
-        for (entry, item_id) in changed {
+        for (entry, item_id, group) in changed {
+            // The entry as it stood before the group: from its own
+            // group's events (from the group's first to the next turn's
+            // start), the events of later groups that changed it before
+            // `start`, and every turn's start before `start`.
+            let own_start: i64 = tx.query_row(
+                "SELECT COALESCE(MIN(first_event_id), 0) FROM view_entries
+                 WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3",
+                params![owner, session, group],
+                |r| r.get(0),
+            )?;
+            let own_end: i64 = tx
+                .query_row(
+                    "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
+                     AND applied = 1 AND event_id > ?3 AND event_id <= ?4 ORDER BY event_id LIMIT 1",
+                    params![owner, session, own_start, start],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(start);
             let ids: Vec<i64> = tx
                 .prepare(
-                    "SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3
+                    "SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
+                     AND event_id >= ?5 AND event_id < ?6
+                     UNION SELECT event_id FROM view_entry_events WHERE owner_id = ?1 AND session_id = ?2 AND entry = ?3
                      AND event_id < ?4
                      UNION SELECT event_id FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'user_turn'
                      AND applied = 1 AND event_id < ?4 ORDER BY 1",
                 )?
-                .query_map(params![owner, session, entry, start], |r| r.get(0))?
+                .query_map(params![owner, session, entry, start, own_start, own_end], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?;
             let memory = Memory::default();
             let mut fold = Fold::windowed(Window::UNBOUNDED, memory.clone());
@@ -699,7 +773,7 @@ impl Store {
                             session,
                             entry,
                             item.version,
-                            serde_json::to_string(&item)?,
+                            pack(&serde_json::to_string(&item)?),
                             bytes
                         ],
                     )?;
@@ -761,7 +835,9 @@ impl Store {
             if out.len() >= limit as usize {
                 return Ok((out, true));
             }
-            let (entry, group_id, item): (i64, String, String) = (row.get(0)?, row.get(1)?, row.get(2)?);
+            let (entry, group_id, item): (i64, String, rusqlite::types::Value) =
+                (row.get(0)?, row.get(1)?, row.get(2)?);
+            let item = unpack(item, &format!("#{entry}"))?;
             if !out.is_empty() && bytes + item.len() > budget {
                 return Ok((out, true));
             }
@@ -812,13 +888,13 @@ impl Store {
         if entries == 0 {
             return Ok(None);
         }
-        let (entry, item, ended_at): (i64, String, Option<String>) = conn.query_row(
+        let (entry, item, ended_at): (i64, rusqlite::types::Value, Option<String>) = conn.query_row(
             "SELECT entry, item, ended_at FROM view_entries
              WHERE owner_id = ?1 AND session_id = ?2 AND group_id = ?3 ORDER BY entry LIMIT 1",
             params![owner, session_id, group_id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?;
-        let item = parse_item(&item, &format!("#{entry}"))?;
+        let item = parse_item(&unpack(item, &format!("#{entry}"))?, &format!("#{entry}"))?;
         let (entry, text) = match &item.body {
             hennery_view::Body::UserTurn { content, .. } => {
                 let text = content
@@ -1303,6 +1379,73 @@ mod tests {
         assert_eq!(db.state("s").generation, 2);
     }
 
+    /// An entry a later turn changed (a question answered in the next
+    /// turn) is put back as it stood when that turn is folded again:
+    /// from its own turn's events and the later events that changed it,
+    /// which are the only ones `view_entry_events` keeps.
+    #[test]
+    fn a_refold_puts_back_an_entry_a_later_turn_changed() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write(
+            "s",
+            "pending_opened",
+            &json!({"kind": "pending_opened", "pending_id": "p1",
+                    "indexed": {"turn_id": "t1", "pending": {"id": "p1", "kind": "permission", "option_ids": ["allow"]}},
+                    "payload": {"toolCall": {"toolCallId": "c1", "title": "Write a.txt"},
+                                "options": [{"optionId": "allow", "name": "Yes", "kind": "allow_once"}]}}),
+        );
+        db.write("s", "acp_update", &chunk("one"));
+        db.write("s", "user_turn", &turn("t2"));
+        db.write("s", "acp_update", &chunk("two"));
+        let attempt = db.write(
+            "s",
+            "steering_attempt",
+            &json!({"request_id": "r1", "turn_id": "t2", "content": [{"type": "text", "text": "steer"}], "origin": {"kind": "operator"}}),
+        );
+        db.write("s", "acp_update", &chunk("three"));
+        let resolved = db.write(
+            "s",
+            "pending_resolved",
+            &json!({"pending_id": "p1", "resolution": "delivered"}),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        same("before", &db.entries("s"), &db.whole("s"));
+        let question = db
+            .entries("s")
+            .into_iter()
+            .find(|e| e.item.id == "question:p1")
+            .unwrap();
+        assert_eq!(question.item.version, resolved);
+        // The one event of a later turn that changed an entry.
+        let kept: Vec<(i64, i64)> = db
+            .conn()
+            .prepare("SELECT event_id, entry FROM view_entry_events WHERE session_id = 's'")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(kept, vec![(resolved, question.entry)]);
+        db.write(
+            "s",
+            "user_steering",
+            &json!({"request_id": "r1", "turn_id": "t2", "content": [{"type": "text", "text": "steer"}],
+                    "origin": {"kind": "operator"}, "display_at": attempt}),
+        );
+        let progress = db.store.catch_up("s").unwrap();
+        assert!(progress.done);
+        assert_eq!(progress.generation, 2);
+        same("after", &db.entries("s"), &db.whole("s"));
+        let question = db
+            .entries("s")
+            .into_iter()
+            .find(|e| e.item.id == "question:p1")
+            .unwrap();
+        assert_eq!(question.item.version, resolved);
+    }
+
     #[test]
     fn a_stale_fold_version_rebuilds_the_same_entries_under_a_new_generation() {
         let db = Db::open();
@@ -1572,12 +1715,14 @@ mod tests {
         }
         assert!(db.store.catch_up("s").unwrap().done);
         let conn = db.conn();
-        let sizes: Vec<usize> = conn
-            .prepare("SELECT LENGTH(item) FROM view_entries WHERE session_id = 's' ORDER BY entry DESC LIMIT 3")
+        // The budget is of the items' JSON as a page gets it, whatever
+        // the row holds (`pack`).
+        let sizes: Vec<usize> = db
+            .store
+            .entries_before("s", None, 3)
             .unwrap()
-            .query_map([], |r| r.get::<_, i64>(0).map(|n| n as usize))
-            .unwrap()
-            .map(Result::unwrap)
+            .iter()
+            .map(|e| serde_json::to_string(&e.item).unwrap().len())
             .collect();
         assert!(sizes.iter().all(|size| *size > 1000));
         let read = |limit: u32, budget: usize| {
