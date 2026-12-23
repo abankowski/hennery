@@ -60,11 +60,17 @@ interface Props {
   /** The session's first message, for the draft of a start with another
    *  agent; empty when there is none. */
   firstMessage?: string
+  /** Whether the first message is known: still being read (the buttons
+   *  wait), read, or not to be had (nothing is carried over, and nothing
+   *  New Session holds is written over). */
+  firstMessageState?: FirstMessageState
   /** `POST …/resume`; rejects with the refusal. */
   onResume: (protocol?: ProtocolPreference) => Promise<unknown>
 }
 
-export default function SessionFooter({ info, hostName, hostAway = false, queuedCount = 0, otherAgents = [], firstMessage = '', onResume }: Props) {
+export type FirstMessageState = 'reading' | 'ready' | 'failed'
+
+export default function SessionFooter({ info, hostName, hostAway = false, queuedCount = 0, otherAgents = [], firstMessage = '', firstMessageState = 'ready', onResume }: Props) {
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<unknown>(null)
   /** "Use <agent> instead" held back: New Session has a message in it. */
@@ -101,6 +107,9 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
   // replaced unasked; with no message to carry, it is left as it is.
   const owner = `instead:${info.session_id}`
   const useInstead = (agent: string) => {
+    // The first message could not be read: nothing is known to carry,
+    // and nothing New Session holds is written over.
+    if (firstMessageState === 'failed') return navigate(newSessionHref(info.host_id, info.cwd, agent))
     const held = heldLauncherDraft()
     if (held && held.owner !== owner) {
       if (firstMessage !== '') return setReplacing({ agent, cwd: held.cwd })
@@ -114,7 +123,7 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
     writeLauncherDraft({ host: info.host_id, cwd: info.cwd, agent: replacing.agent, prompt: firstMessage }, owner, true)
     navigate(newSessionHref(info.host_id, info.cwd, replacing.agent))
   }
-  const instead = lifecycle === 'failed' && otherAgents.map(agent => <button key={agent} type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => useInstead(agent)}>Use {agentLabel(agent)} instead</button>)
+  const instead = lifecycle === 'failed' && otherAgents.map(agent => <button key={agent} type="button" className="btn btn-secondary btn-sm" disabled={busy || firstMessageState === 'reading'} aria-busy={firstMessageState === 'reading' || undefined} onClick={() => useInstead(agent)}>Use {agentLabel(agent)} instead</button>)
 
   const resume = async (protocol?: ProtocolPreference) => {
     setBusy(true)

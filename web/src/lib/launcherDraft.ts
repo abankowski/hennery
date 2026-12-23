@@ -24,11 +24,12 @@ export function heldLauncherDraft(): { owner: string; host: string; cwd: string;
 /** Put a draft there for New Session to open with: a first message in a
  *  project, for an agent. A draft with a message in it that someone else
  *  wrote (another screen, or New Session itself, for whatever project)
- *  stays unless `replace`: whether this one was written. Storage that
- *  cannot hold it leaves New Session empty, which the link still opens. */
+ *  stays unless `replace`, and one with no message never replaces one
+ *  with a message: whether this one was written. Storage that cannot
+ *  hold it leaves New Session empty, which the link still opens. */
 export function writeLauncherDraft(draft: Pick<LauncherDraft, 'host' | 'cwd' | 'agent' | 'prompt'>, owner: string, replace = false): boolean {
   const held = heldLauncherDraft()
-  if (held && held.owner !== owner && !replace) return false
+  if (held && !replace && (held.owner !== owner || draft.prompt.trim() === '')) return false
   try { sessionStorage.setItem(LAUNCH_DRAFT, JSON.stringify({ owner, otherName: '', picks: {}, ...draft })) } catch { /* The link opens the launcher without the message. */ }
   return true
 }

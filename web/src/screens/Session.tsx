@@ -75,7 +75,7 @@ import UsagePanel, { UsageMeter } from '../components/SessionUsage'
 import { useClient } from '../app-client'
 import { Composer, type ComposerHandle } from '../components/Composer'
 import { ANSWER_LABEL, answerAsMessage } from '../components/composerWords'
-import SessionFooter from '../components/SessionFooter'
+import SessionFooter, { type FirstMessageState } from '../components/SessionFooter'
 import WorkConfigProposals from '../components/WorkConfigProposals'
 import SessionHeader, { titleOf, type HeaderInfo } from '../components/SessionHeader'
 import UnseenObserver from '../components/UnseenObserver'
@@ -684,9 +684,11 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   const failed = info?.lifecycle === 'failed'
   const holdsStart = !s.loading && !s.older
   const unsent = failed ? loadDraft(id) : ''
-  const first = useFirstMessage(client, id, failed && unsent === '' && !s.loading && s.older)
-  const firstMessage = !failed ? '' : unsent
-    || (holdsStart ? textOf(s.items.find(item => item.kind === 'user_turn')?.content) : first)
+  const needsRead = failed && unsent === '' && !holdsStart
+  const first = useFirstMessage(client, id, needsRead && !s.loading)
+  const firstMessageState: FirstMessageState = !needsRead ? 'ready' : s.loading ? 'reading' : first.state
+  const firstMessage = !failed || firstMessageState === 'failed' ? '' : unsent
+    || (holdsStart ? textOf(s.items.find(item => item.kind === 'user_turn')?.content) : first.text)
     || textOf(s.queue[0]?.content)
 
   if (s.removed) {
@@ -701,7 +703,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   }
 
   const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} queuedCount={s.queue.filter(item => item.state === 'queued').length}
-    otherAgents={info.lifecycle === 'failed' ? otherAgentsOf(hostOf(hostItems, info.host_id), info.agent) : []} firstMessage={firstMessage} onResume={onResume} />
+    otherAgents={info.lifecycle === 'failed' ? otherAgentsOf(hostOf(hostItems, info.host_id), info.agent) : []} firstMessage={firstMessage} firstMessageState={firstMessageState} onResume={onResume} />
 
   return (
     <QuestionPresentationContext.Provider value={presentation}>
@@ -1014,18 +1016,19 @@ function textOf(content: { type: string; text?: string }[] | undefined): string 
 
 /** The session's first message, read once from the first entries of its
  *  transcript (`?from=1`) when `wanted`: the first prompt among them, or
- *  the first turn's text. Empty till it is read, and when it cannot be
- *  (no index): no message is carried over then, rather than a wrong one. */
-function useFirstMessage(client: Client, id: string, wanted: boolean): string {
-  const [text, setText] = useState('')
+ *  the first turn's text. `reading` till it is read; `failed` when it
+ *  cannot be (no index): no message is carried over then, rather than a
+ *  wrong one. */
+function useFirstMessage(client: Client, id: string, wanted: boolean): { text: string; state: FirstMessageState } {
+  const [first, setFirst] = useState<{ text: string; state: FirstMessageState }>({ text: '', state: 'reading' })
   const asked = useRef(false)
   useEffect(() => {
     if (!wanted || asked.current) return
     asked.current = true
     entryPage(client, id, { entries: ENTRY_PAGE, from: 1 }).then(page => {
       const prompt = page.items.find(item => item.kind === 'user_turn')
-      setText(prompt ? textOf(prompt.content) : (page.turn?.text ?? ''))
-    }, () => { /* No index to read the start from: nothing carried over. */ })
+      setFirst({ text: prompt ? textOf(prompt.content) : (page.turn?.text ?? ''), state: 'ready' })
+    }, () => setFirst({ text: '', state: 'failed' }))
   }, [client, id, wanted])
-  return text
+  return first
 }

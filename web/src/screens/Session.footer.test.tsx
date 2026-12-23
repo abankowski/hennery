@@ -6,6 +6,7 @@ import type { Item } from '../generated/view'
 import { forgetAllAttachments } from '../lib/attachments'
 import { forgetAllSends } from '../lib/sending'
 import { writeLauncherDraft } from '../lib/launcherDraft'
+import { deferred } from '../test-locks'
 import { json } from '../test-stream'
 import SessionView from './Session'
 import { FAST, sessionServer, type Opts } from './test-session'
@@ -236,18 +237,39 @@ describe('SessionView: the footer of a session that is not running', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Use Claude instead' }))
     expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ agent: 'claude', prompt: 'Back up the photos' })
   })
-  it('a session whose start cannot be read carries no message over, rather than a later one', async () => {
+  it('the buttons wait for the first message to be read', async () => {
+    const reading = deferred<Response>()
+    await show({ lifecycle: 'failed', failure_reason: 'agent_not_logged_in', agent: 'codex', cwd: '/srv/work/a' }, {
+      hosts: HOSTS,
+      page: (_id, url) => url.searchParams.get('from') === '1'
+        ? reading.promise
+        : json({ items: [prompt('u9', 't9', 'And the videos')], older: true, epoch: 'e1', revision: 1 }),
+    })
+    const buttons = await screen.findAllByRole('button', { name: /^Use .* instead$/ }, WAIT)
+    await screen.findByText('And the videos')
+    for (const button of buttons) expect(button).toBeDisabled()
+    await act(async () => { reading.resolve(json({ items: [prompt('u0', 't1', 'Back up the photos', 1)], pinned: [], older: false, entries: 300, generation: 1, epoch: 'e1', revision: 1 })) })
+    await waitFor(() => { for (const button of buttons) expect(button).toBeEnabled() })
+    fireEvent.click(buttons[0])
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ agent: 'claude', prompt: 'Back up the photos' })
+  })
+  it('a session whose start cannot be read carries no message over, rather than a later one, and writes over nothing', async () => {
+    const typed = { owner: 'launcher', host: 'h1', cwd: '/srv/work/other', agent: 'codex', otherName: '', prompt: 'Half-written for another project', picks: {} }
+    sessionStorage.setItem('hennery.draft.__launcher__', JSON.stringify(typed))
     const r = await show({ lifecycle: 'failed', failure_reason: 'agent_not_logged_in', agent: 'codex', cwd: '/srv/work/a' }, {
       hosts: HOSTS,
       page: (_id, url) => url.searchParams.get('from') === '1'
         ? json({ code: 'index_unavailable', message: 'no index' }, 503)
         : json({ items: [prompt('u9', 't9', 'And the videos')], older: true, epoch: 'e1', revision: 1 }),
     })
-    await screen.findAllByRole('button', { name: /^Use .* instead$/ }, WAIT)
+    const [claude] = await screen.findAllByRole('button', { name: /^Use .* instead$/ }, WAIT)
     await screen.findByText('And the videos')
+    await waitFor(() => expect(claude).toBeEnabled())
     expect(text(footer(r))).not.toContain('Your first message is saved')
-    fireEvent.click(screen.getByRole('button', { name: 'Use Claude instead' }))
-    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ agent: 'claude', prompt: '' })
+    fireEvent.click(claude)
+    expect(location.pathname).toBe('/new')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toEqual(typed)
   })
   it('a message typed in New Session is not replaced unasked', async () => {
     history.replaceState(null, '', '/')
@@ -275,6 +297,9 @@ describe('SessionView: the footer of a session that is not running', () => {
     // One with no message in it as well.
     sessionStorage.setItem('hennery.draft.__launcher__', JSON.stringify({ ...typed, prompt: '  ' }))
     expect(writeLauncherDraft({ host: 'h1', cwd: '/srv/work/a', agent: 'gemini', prompt: 'Back up the photos' }, 'instead:s1')).toBe(true)
+    // A draft with no message never replaces one with a message, whoever wrote it.
+    expect(writeLauncherDraft({ host: 'h1', cwd: '/srv/work/a', agent: 'gemini', prompt: '' }, 'instead:s1')).toBe(false)
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ prompt: 'Back up the photos' })
   })
   it('the unsent draft of a failed session comes first, and a host without a report offers the built-in agents', async () => {
     sessionStorage.setItem('hennery.draft.s1', 'Typed, never sent')

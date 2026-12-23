@@ -62,7 +62,7 @@ export interface Opts {
   config?: (id: string) => Response
   /** `GET /api/view/sessions/{id}`, before `items`; `url` has the query
    *  (`entries`, `before`, `from`). */
-  page?: (id: string, url: URL) => Response | undefined
+  page?: (id: string, url: URL) => Response | Promise<Response> | undefined
   /** What a session's detail holds besides an idle, active session. */
   detail?: Partial<SessionDetail> | (() => Response)
   /** `GET /api/sessions/{id}/leftovers`; 404 by default. */
