@@ -527,11 +527,15 @@ export class SessionItemsController {
     }
   }
 
-  /** Ask for the page by entries again after `wait` (else the timing's
-   *  wait for `attempt`); none left gives up. */
+  /** Ask for the page by entries again after the timing's wait for
+   *  `attempt`, or after `wait` (the server's Retry-After) when that is
+   *  longer. The attempts come first: none left gives up, whatever the
+   *  server says, so one that always names a Retry-After cannot keep this
+   *  client asking for ever. */
   private probeLater(run: number, attempt: number, wait?: number): void {
-    const ms = wait ?? this.timing.probeMs(attempt)
-    if (ms === undefined) return this.update({ indexing: false })
+    const own = this.timing.probeMs(attempt)
+    if (own === undefined) return this.update({ indexing: false })
+    const ms = wait === undefined ? own : Math.max(wait, own)
     clearTimeout(this.probeTimer)
     this.probeTimer = setTimeout(() => void this.probe(run, attempt), ms)
   }
@@ -546,7 +550,7 @@ export class SessionItemsController {
     } catch (err) {
       if (run !== this.run) return
       if (err instanceof ApiFailure && err.status === 404) return this.gone()
-      if (indexNotReady(err) === 'building') return this.probeLater(run, attempt + 1, err instanceof ApiFailure && err.retryAfter !== undefined ? Math.max(err.retryAfter * 1000, this.timing.probeMs(attempt + 1) ?? 0) : undefined)
+      if (indexNotReady(err) === 'building') return this.probeLater(run, attempt + 1, err instanceof ApiFailure && err.retryAfter !== undefined ? err.retryAfter * 1000 : undefined)
       // Unavailable, or anything else: the session stays by turns.
       this.update({ indexing: false })
     }

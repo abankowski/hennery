@@ -790,6 +790,26 @@ describe('useSessionItems by entries', () => {
     } finally { vi.useRealTimers() }
   })
 
+  it('gives up probing when the attempts run out, whatever Retry-After the server names', async () => {
+    vi.useFakeTimers()
+    try {
+      const s = server([page([message('a', 't8')], 10, true)], {
+        entries: () => new Response(JSON.stringify({ code: 'index_building', message: 'x' }), { status: 503, headers: { 'Content-Type': 'application/json', 'Retry-After': '2' } }),
+      })
+      const controller = new SessionItemsController(s.client, ID, () => undefined, { ...FAST, probeMs: attempt => (attempt < 2 ? 10 : undefined) })
+      controller.start()
+      await vi.advanceTimersByTimeAsync(0)
+      expect(controller.getSnapshot().indexing).toBe(true)
+      // Two probes, each after the server's two seconds (longer than the
+      // timing's wait), then no more: the attempts are spent.
+      await vi.advanceTimersByTimeAsync(600_000)
+      expect(s.entriesOf()).toHaveLength(3)
+      expect(controller.getSnapshot().indexing).toBe(false)
+      controller.stop()
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { vi.useRealTimers() }
+  })
+
   it('loadUntil loads pages of up to 1,000 until the entry is held, with progress, and stops when asked', async () => {
     const all = range(1, 2500)
     const held = deferred<Response>()
