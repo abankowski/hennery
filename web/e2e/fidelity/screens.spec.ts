@@ -50,6 +50,7 @@ async function fixtures(context: BrowserContext) {
   if (path === '/api/hats/resolve') return json({ hat_id: 'work', canonical: '/srv/project', exists: true, is_dir: true, matched_rule: null })
   if (path.endsWith('/path-rules')) return json({ rules: [{ id: 'r1', prefix: '/srv/project', hat_id: 'work', verified: true }, { id: 'r2', prefix: '/srv/personal', hat_id: 'personal', verified: true }], revision: 'rev-1' })
   if (path.endsWith('/runtime-catalog')) return json({ agent: url.searchParams.get('agent'), adapter_revision: 'fixture', freshness: 'fresh', config_options: [select('model', 'Model', ['Sonnet', 'Opus']), select('mode', 'Permission mode', ['Default', 'Accept edits', 'Bypass permissions']), select('effort', 'Reasoning effort', ['Medium', 'High'])], defaults: { model: 'Sonnet', mode: 'Default', axes: { effort: 'Medium' } }, security: { known: true, axes: { mode: ['Default'] } } })
+  if (path === '/api/session-defaults') return json({ agent: url.searchParams.get('agent'), revision: 0, config: {} })
   if (path.endsWith('/session-defaults')) return json({ hat_id: path.split('/')[3], agent: url.searchParams.get('agent'), revision: 0, config: {} })
   if (path.endsWith('/session-tools')) return json({ delegation_enabled: false, revision: 0 })
   if (path === '/api/settings') return json({ public_url: 'https://collector.example.test' })

@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useClient } from '../app-client'
 import { runtimeCatalog } from '../api/delegation'
-import { sessionDefaults } from '../api/defaults'
+import { allHatsDefaults, sessionDefaults } from '../api/defaults'
 import { catalogError } from '../api/errors'
-import type { HatSessionDefaults, HostCatalog } from '../generated/protocol'
+import type { HatSessionDefaults, HostCatalog, OwnerSessionDefaults } from '../generated/protocol'
 import { usableCatalog } from '../lib/defaults'
 
 export interface LaunchContext {
@@ -11,6 +11,10 @@ export interface LaunchContext {
   state: 'loading' | 'ready' | 'unavailable'
   catalog: HostCatalog | null
   defaults: HatSessionDefaults | null
+  /** The owner's values for all hats of the agent; `null` until read, or
+   *  when the collector has none to give (the server fills them at the
+   *  start anyway). */
+  shared: OwnerSessionDefaults | null
   error?: string
   refresh?: () => void
   refreshing?: boolean
@@ -20,8 +24,9 @@ export function useLaunchContext(host: string, agent: string, cwd: string, hat: 
   const client = useClient(), key = JSON.stringify([host, agent, cwd, hat, generation, hostName])
   // A → B → A is a new read, even when B never finished loading.
   const request = useMemo(() => ({}), [key])
-  const [result, setResult] = useState<(Omit<LaunchContext, 'defaults'> & { request: object; serial: number }) | null>(null)
+  const [result, setResult] = useState<(Omit<LaunchContext, 'defaults' | 'shared'> & { request: object; serial: number }) | null>(null)
   const [saved, setSaved] = useState<{ request: object; defaults: HatSessionDefaults } | null>(null)
+  const [shared, setShared] = useState<{ request: object; defaults: OwnerSessionDefaults } | null>(null)
   const [refreshRequest, setRefreshRequest] = useState<{ request: object; serial: number } | null>(null)
   const serial = refreshRequest?.request === request ? refreshRequest.serial : 0
   const refresh = () => setRefreshRequest(previous => ({ request, serial: previous?.request === request ? previous.serial + 1 : 1 }))
@@ -31,6 +36,7 @@ export function useLaunchContext(host: string, agent: string, cwd: string, hat: 
     const abort = new AbortController()
     let live = true
     sessionDefaults(client, hat, agent, abort.signal).then(defaults => { if (live) setSaved({ request, defaults }) }, () => { /* Start retries this required read and reports any failure. */ })
+    allHatsDefaults(client, agent, abort.signal).then(defaults => { if (live) setShared({ request, defaults }) }, () => { /* Shown as the agent's defaults; the server fills them at the start. */ })
     return () => { live = false; abort.abort() }
   }, [client, hat, agent, request, complete])
   useEffect(() => {
@@ -43,5 +49,5 @@ export function useLaunchContext(host: string, agent: string, cwd: string, hat: 
     )
     return () => { live = false; abort.abort() }
   }, [client, host, hostName, agent, cwd, hat, key, request, serial])
-  return { ...(result?.request === request ? result : { key, state: 'loading' as const, catalog: null }), defaults: saved?.request === request ? saved.defaults : null, refresh: complete ? refresh : undefined, refreshing: complete && serial > 0 && (result?.request !== request || result.serial !== serial) }
+  return { ...(result?.request === request ? result : { key, state: 'loading' as const, catalog: null }), defaults: saved?.request === request ? saved.defaults : null, shared: shared?.request === request ? shared.defaults : null, refresh: complete ? refresh : undefined, refreshing: complete && serial > 0 && (result?.request !== request || result.serial !== serial) }
 }

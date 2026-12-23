@@ -4,7 +4,7 @@ import LaunchConfig, { requestFor } from '../components/LaunchConfig'
 import { SourcePolicyPrediction } from '../components/McpSourcePolicy'
 import { sourcePolicyFor } from '../lib/mcpSourcePolicy'
 import { useLaunchContext } from '../components/CatalogContext'
-import { sessionDefaults } from '../api/defaults'
+import { allHatsDefaults, sessionDefaults } from '../api/defaults'
 import { runtimeCatalog } from '../api/delegation'
 import { useAccentStyle } from '../lib/theme'
 import { useRegisterContext } from '../app-actions'
@@ -383,7 +383,8 @@ export default function NewSession() {
       // Read hat defaults independently of preview availability before resolving
       // supported nonsecurity fallbacks and strict security requirements.
       const defaults = context.defaults ?? await sessionDefaults(client, current!.hat_id, agentName)
-      const requested = requestFor({ ...context, defaults }, launchPicks)
+      const shared = context.shared ?? await allHatsDefaults(client, agentName).catch(() => null)
+      const requested = requestFor({ ...context, defaults, shared }, launchPicks)
       if (requested === null) throw new Error('Choose an available session setting before starting.')
       launchConfig = requested
       if (!sameLogin()) return

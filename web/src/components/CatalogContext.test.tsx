@@ -16,6 +16,23 @@ it.each([{ agent: '' }, { hat: '' }])('has no Refresh action for incomplete cont
   expect(screen.queryByRole('button', { name: 'Refresh' })).toBeNull()
 })
 
+it('lays the values for all hats under the hat’s own, and does without them when the collector has none', async () => {
+  const server = stubServer({
+    'GET /api/hosts/workstation/runtime-catalog?agent=claude&cwd=%2Fproject': json(200, catalog),
+    'GET /api/hats/hat-a/session-defaults?agent=claude': json(200, { hat_id: 'hat-a', agent: 'claude', revision: 0, config: { mode: 'default' } }),
+    'GET /api/session-defaults?agent=claude': [json(200, { agent: 'claude', revision: 2, config: { model: 'sonnet', mode: 'bypass' } }), json(404, { code: 'not_found', message: 'none' })],
+  })
+  const client = new Client({ fetch: server.fetch, navigate: vi.fn(), here: () => ({ pathname: '/new', search: '' }), stepUp: vi.fn() })
+  function Shared({ hat }: { hat: string }) {
+    const context = useLaunchContext('workstation', 'claude', '/project', hat)
+    return <output>{context.state}:{context.shared?.config.model ?? '-'}:{context.defaults?.config.mode ?? '-'}</output>
+  }
+  const { rerender } = render(<ClientContext.Provider value={client}><Shared hat="hat-a" /></ClientContext.Provider>)
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:sonnet:default'))
+  rerender(<ClientContext.Provider value={client}><Shared hat="hat-b" /></ClientContext.Provider>)
+  await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:-:-'))
+})
+
 it('loads hat overrides while the catalog is still pending', async () => {
   const server = stubServer({
     'GET /api/hosts/workstation/runtime-catalog?agent=claude&cwd=%2Fproject': () => new Promise<Response>(() => {}),
@@ -36,7 +53,7 @@ it('fences late catalog responses by whole host context and retry generation', a
   const client = new Client({ fetch: server.fetch, navigate: vi.fn(), here: () => ({ pathname: '/new', search: '' }), stepUp: vi.fn() })
   const view = (host: string, generation = 0) => <ClientContext.Provider value={client}><Harness host={host} generation={generation} /></ClientContext.Provider>
   const { rerender } = render(view('old'))
-  await waitFor(() => expect(server.sent).toHaveLength(2))
+  await waitFor(() => expect(server.sent).toHaveLength(3))
   rerender(view('new'))
   await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('ready:pin-new'))
   await act(async () => { finish(json(200, { ...catalog, adapter_revision: 'pin-old' })); await late })
@@ -93,5 +110,7 @@ it.each([
   const client = new Client({ fetch: server.fetch, navigate: vi.fn(), here: () => ({ pathname: '/new', search: '' }), stepUp: vi.fn() })
   render(<ClientContext.Provider value={client}><Harness host="workstation" hostName="Test workstation" /></ClientContext.Provider>)
   expect(await screen.findByRole('alert')).toHaveTextContent(`claude on Test workstation: ${reason}`)
-  expect(server.sent).toHaveLength(2)
+  // The catalogue, the hat's values and the values for all hats: one read each.
+  expect(server.sent).toHaveLength(3)
+  expect(server.sent.map(s => s.path)).toContain('/api/session-defaults?agent=claude')
 })

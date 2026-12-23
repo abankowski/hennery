@@ -66,6 +66,7 @@ async function fixtures(context: BrowserContext) {
     if (path === '/api/external-clients') return json([{ id: 'c1', revoked: false }])
     if (path === '/api/hats/acme/session-tools') return json({ hat_id: 'acme', delegation_enabled: true, revision: 2 })
     if (path === '/api/hats/acme/peer-access') return json({ hat_id: 'acme', access: 'read', revision: 1 })
+    if (path === '/api/session-defaults') return json({ agent: url.searchParams.get('agent'), revision: 0, config: {} })
     if (path === '/api/hats/acme/session-defaults') return url.searchParams.get('agent') === 'claude'
       ? json({ hat_id: 'acme', agent: 'claude', revision: 1, config: { model: 'claude-opus-5-5', mode: 'acceptEdits' } })
       : json({ code: 'not_found', message: 'none' }, 404)

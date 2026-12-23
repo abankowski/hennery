@@ -53,6 +53,16 @@ describe('catalog-aware defaults', () => {
     expect(securityWarnings({ ...catalog, security: { known: false, axes: {} } }, {})).toHaveLength(1)
     expect(securityWarnings(catalog, { mode: 'default' })).toEqual([])
   })
+  it('lays the values for all hats over the agent’s and under the hat’s, naming each source', () => {
+    const result = resolveDefaults(catalog, { mode: 'bypass' }, {}, { model: 'sonnet', mode: 'default', axes: { effort: 'high' } })
+    // The model for all hats differs from the agent's, so the agent's own axes are pruned, as for a hat's model.
+    expect(result.config).toEqual({ model: 'sonnet', mode: 'bypass', axes: { effort: 'high' } })
+    expect(result.sources).toEqual({ model: 'All hats', mode: 'Hat override', effort: 'All hats' })
+    const same = resolveDefaults(catalog, {}, {}, { mode: 'bypass' })
+    expect(same.config).toEqual({ model: 'opus', mode: 'bypass', axes: { fast: false, effort: 'low', sandbox: true } })
+    expect(same.sources).toMatchObject({ model: 'Agent default', mode: 'All hats', sandbox: 'Agent default' })
+    expect(resolveDefaults(catalog, {}, { model: null }, { model: 'sonnet' }).sources.model).toBe('Agent default')
+  })
   it('preserves baseline security axes when choosing another model', () => {
     const result = resolveDefaults({ ...catalog, security: { known: true, axes: { mode: ['default'], sandbox: [true] } } }, {}, { model: 'sonnet' })
     expect(result.config.axes).toEqual({ sandbox: true })

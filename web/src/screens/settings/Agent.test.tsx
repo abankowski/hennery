@@ -3,7 +3,7 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '../../api/client'
 import { ClientContext } from '../../app-client'
-import type { HatSessionDefaults } from '../../generated/protocol'
+import type { HatSessionDefaults, OwnerSessionDefaults } from '../../generated/protocol'
 import { hat, host } from '../../test-fixtures'
 import { catalog, select } from '../../test-launch-catalog'
 import { json, stubServer, type Answer } from '../../test-server'
@@ -16,6 +16,8 @@ afterEach(() => { vi.unstubAllGlobals(); history.replaceState(null, '', '/') })
 
 const CATALOG = 'GET /api/hosts/host-1/runtime-catalog?agent=claude&cwd=%2Fhome%2Fu'
 const record = (over: Partial<HatSessionDefaults> = {}): HatSessionDefaults => ({ hat_id: 'hat-a', agent: 'claude', revision: 7, config: { model: 'sonnet', axes: { fast: false } }, ...over })
+const allRecord = (over: Partial<OwnerSessionDefaults> = {}): OwnerSessionDefaults => ({ agent: 'claude', revision: 0, config: {}, ...over })
+const ALL = '/api/session-defaults?agent=claude'
 function open(path: string, routes: Record<string, Answer | Answer[]> = {}, hosts = [host({ mcp_source_policies: { claude: ['managed_only', 'managed_plus_native'] } })]) {
   return openSettings(path, {
     'GET /api/hosts': json(200, hosts),
@@ -23,25 +25,60 @@ function open(path: string, routes: Record<string, Answer | Answer[]> = {}, host
     [CATALOG]: json(200, catalog),
     'GET /api/hats/hat-a/session-defaults?agent=claude': json(200, record()),
     'GET /api/hats/hat-b/session-defaults?agent=claude': json(404, { code: 'not_found', message: 'none' }),
+    [`GET ${ALL}`]: json(200, allRecord()),
     ...routes,
   }, ['session_defaults'])
 }
 const row = (name: string) => screen.getByRole('combobox', { name })
 
 describe('the agent page', () => {
-  it('says all-hats values cannot be set, lists what each host uses, and counts a hat’s own values on its tab', async () => {
-    open('/settings/agents/claude')
+  it('offers the values for all hats as "Same as the host" rows, lists what each host uses, and counts own values on the tabs', async () => {
+    open('/settings/agents/claude', { [`GET ${ALL}`]: json(200, allRecord({ revision: 2, config: { mode: 'plan' } })) })
     expect(await screen.findByRole('heading', { level: 1, name: 'Claude' })).toBeVisible()
-    expect(screen.getByText('Values for all hats cannot be set in Hennery yet. Every hat follows the host it runs on, unless you set a value for that hat.')).toBeVisible()
+    const form = await screen.findByRole('region', { name: 'Claude for all hats' })
+    expect(within(form).getByRole('heading', { name: 'For all hats' })).toBeVisible()
+    await waitFor(() => expect(row('Model')).toHaveValue(''))
+    expect(within(row('Model')).getAllByRole('option')[0]).toHaveTextContent('opus (from the host)')
+    expect(row('Permission mode')).toHaveValue('plan')
+    expect(within(within(form).getByText('Permission mode').closest('.ag-row') as HTMLElement).getByText('Set here')).toBeVisible()
     const table = screen.getByRole('table', { name: 'What each host uses' })
     const laptop = (await within(table).findByRole('rowheader', { name: 'laptop' })).closest('tr') as HTMLElement
     await waitFor(() => expect(within(laptop).getAllByRole('cell').map(c => c.textContent)).toEqual(['opus', 'default', 'low', 'Off', 'On', 'Just now']))
     const tabs = screen.getByRole('navigation', { name: 'Where these settings apply' })
-    expect(within(tabs).getByRole('link', { name: 'All hats' })).toHaveAttribute('aria-current', 'page')
+    expect(within(tabs).getByRole('link', { name: 'All hats 1 value for all hats' })).toHaveAttribute('aria-current', 'page')
     expect(await within(tabs).findByRole('link', { name: 'Personal 2 own values' })).toHaveAttribute('href', '/settings/agents/claude?hat=hat-a')
     expect(within(tabs).getByRole('link', { name: 'Work' })).toBeVisible()
     expect(screen.getByRole('list').textContent).toBe('HostAll hatsEach hatSession')
     expect(screen.getByRole('listitem', { current: 'step' })).toHaveTextContent('All hats')
+  })
+  it('saves the values for all hats with the revision it read, and keeps the edits on a conflict until a reload', async () => {
+    const server = open('/settings/agents/claude', {
+      [`GET ${ALL}`]: [json(200, allRecord({ revision: 3 })), json(200, allRecord({ revision: 4, config: { axes: { fast: true } } }))],
+      [`PUT ${ALL}`]: [json(409, { code: 'defaults_changed', message: 'Reload required' }), json(200, allRecord({ revision: 5, config: { model: 'sonnet', axes: { fast: true } } }))],
+    })
+    await screen.findByRole('region', { name: 'Claude for all hats' })
+    await waitFor(() => expect(row('Model')).toBeEnabled())
+    await userEvent.selectOptions(row('Model'), 'sonnet')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    expect(server.sent.filter(s => s.method === 'PUT').at(-1)).toMatchObject({ path: ALL, body: { revision: 3, config: { model: 'sonnet' } } })
+    expect(await screen.findByRole('alert')).toHaveTextContent('These values changed elsewhere. Your edits are kept.')
+    await userEvent.click(screen.getByRole('button', { name: 'Reload and review' }))
+    await waitFor(() => expect(row('Fast mode')).toHaveValue('true'))
+    expect(row('Model')).toHaveValue('sonnet')
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }))
+    await waitFor(() => expect(server.sent.filter(s => s.method === 'PUT').at(-1)?.body).toEqual({ revision: 4, config: { model: 'sonnet', axes: { fast: true } } }))
+    expect(await screen.findByText('Saved. New Claude sessions in every hat get it, unless the hat sets its own value.')).toBeVisible()
+    const tabs = screen.getByRole('navigation', { name: 'Where these settings apply' })
+    expect(within(tabs).getByRole('link', { name: 'All hats 2 values for all hats' })).toBeVisible()
+  })
+  it('shows a hat the values for all hats as what it gets without its own, and the result per host combines both', async () => {
+    open('/settings/agents/claude?hat=hat-a', { [`GET ${ALL}`]: json(200, allRecord({ revision: 2, config: { mode: 'bypass', axes: { effort: 'high' } } })) })
+    await waitFor(() => expect(row('Model')).toHaveValue('sonnet'))
+    expect(within(row('Permission mode')).getAllByRole('option')[0]).toHaveTextContent('bypass (for all hats)')
+    expect(within(row('effort')).getAllByRole('option')[0]).toHaveTextContent('high (for all hats)')
+    const result = screen.getByRole('table', { name: 'Result per host' })
+    const laptop = within(result).getByRole('rowheader', { name: 'laptop' }).closest('tr') as HTMLElement
+    expect(within(laptop).getAllByRole('cell').map(c => c.textContent)).toEqual(['sonnet', 'bypass', 'high', 'Off', '—', 'v1', 'Agent default'])
   })
   it('shows an offline host without values, with when it was last seen', async () => {
     open('/settings/agents/claude', {}, [host({ connected: false, last_seen_at: new Date(Date.now() - 3 * 86400_000).toISOString() })])
@@ -153,14 +190,17 @@ describe('the agent page', () => {
     await waitFor(() => expect(within(laptop).getAllByRole('cell')[0]).toHaveTextContent('opus'))
     expect(server.sent.filter(s => s.method === 'POST' && s.path.includes('runtime-catalog'))).toHaveLength(1)
   })
-  it('compares every value side by side: bold where a hat sets it, grey where it follows the host', async () => {
-    open('/settings/agents/claude?tab=compare')
+  it('compares every value side by side: bold where a column sets it, grey where it comes from further left', async () => {
+    open('/settings/agents/claude?tab=compare', { [`GET ${ALL}`]: json(200, allRecord({ revision: 2, config: { mode: 'plan' } })) })
     const table = await screen.findByRole('table', { name: 'All settings, all hats' })
     await waitFor(() => expect(within(table).getAllByRole('columnheader').map(c => c.textContent)).toEqual(['Setting', 'laptop', 'All hats', 'Personal', 'Work']))
     const model = within(table).getByRole('rowheader', { name: 'Model' }).closest('tr') as HTMLElement
     const cells = within(model).getAllByRole('cell')
-    expect(cells.map(c => c.textContent)).toEqual(['opus', '—', 'sonnet', 'opus'])
-    expect(cells[2].querySelector('strong')).not.toBeNull(); expect(cells[3].querySelector('strong')).toBeNull()
+    expect(cells.map(c => c.textContent)).toEqual(['opus', 'opus', 'sonnet', 'opus'])
+    expect(cells[1].querySelector('strong')).toBeNull(); expect(cells[2].querySelector('strong')).not.toBeNull(); expect(cells[3].querySelector('strong')).toBeNull()
+    const mode = within(within(table).getByRole('rowheader', { name: 'Permission mode' }).closest('tr') as HTMLElement).getAllByRole('cell')
+    expect(mode.map(c => c.textContent)).toEqual(['default', 'plan', 'plan', 'plan'])
+    expect(mode[1].querySelector('strong')).not.toBeNull(); expect(mode[2].querySelector('strong')).toBeNull()
     expect(within(within(table).getByRole('rowheader', { name: 'MCP servers' }).closest('tr') as HTMLElement).getAllByRole('cell').map(c => c.textContent)).toEqual(['Per hat', '—', 'Agent default', 'Agent default'])
     expect(within(table).getByRole('link', { name: 'Personal' })).toHaveAttribute('href', '/settings/agents/claude?hat=hat-a')
     expect(screen.queryByRole('list')).toBeNull()
@@ -184,7 +224,7 @@ describe('the agent page', () => {
 it('pins the record it opened with: a later one does not rebase the write', async () => {
   const server = stubServer({ 'PUT /api/hats/hat-a/session-defaults?agent=claude': json(409, { code: 'defaults_changed', message: 'Defaults changed' }) })
   const client = new Client({ fetch: server.fetch, navigate: vi.fn(), here: () => ({ pathname: '/settings/agents/claude', search: '' }), stepUp: vi.fn() })
-  const view = (revision: number) => <ClientContext.Provider value={client}><AgentHat agent="claude" hat={PERSONAL} readings={[{ host: host(), catalog }]} record={record({ revision, config: {} })} onSaved={vi.fn()} onHatSaved={vi.fn()} onReload={vi.fn()} /></ClientContext.Provider>
+  const view = (revision: number) => <ClientContext.Provider value={client}><AgentHat agent="claude" hat={PERSONAL} readings={[{ host: host(), catalog }]} record={record({ revision, config: {} })} shared={null} onSaved={vi.fn()} onHatSaved={vi.fn()} onReload={vi.fn()} /></ClientContext.Provider>
   const { rerender } = render(view(1))
   await userEvent.selectOptions(row('Permission mode'), 'bypass')
   rerender(view(2))

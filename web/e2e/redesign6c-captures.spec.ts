@@ -46,6 +46,7 @@ const CATALOGS: Record<string, unknown> = {
   'dev:codex': { agent: 'codex', adapter_revision: 'codex-1', freshness: 'cached', saved_at: secondsAgo(2), config_options: codexOptions([['gpt-5-codex', 'gpt-5-codex'], ['gpt-5', 'gpt-5']]), defaults: { model: 'gpt-5-codex', mode: 'auto', axes: { reasoning_effort: 'medium' } }, security: { known: true, axes: { mode: ['auto', 'read_only'] } } },
   'studio:codex': { agent: 'codex', adapter_revision: 'codex-1', freshness: 'cached', saved_at: secondsAgo(2), config_options: codexOptions([['gpt-5', 'gpt-5']]), defaults: { model: 'gpt-5', mode: 'auto', axes: { reasoning_effort: 'medium' } }, security: { known: true, axes: { mode: ['auto', 'read_only'] } } },
 }
+const ALL_HATS: Record<string, unknown> = { claude: { model: 'opus' }, codex: {} }
 const DEFAULTS: Record<string, unknown> = {
   'acme:claude': { mode: 'bypassPermissions' },
   'private:claude': { model: 'haiku' },
@@ -73,6 +74,7 @@ async function fixtures(context: BrowserContext) {
       const found = CATALOGS[`${catalog[1]}:${url.searchParams.get('agent')}`]
       return found ? json(method === 'POST' ? { ...(found as object), freshness: 'fresh', saved_at: undefined } : found) : json({ code: 'not_found', message: 'none' }, 404)
     }
+    if (path === '/api/session-defaults') { const agent = url.searchParams.get('agent') ?? ''; return ALL_HATS[agent] ? json({ agent, revision: 2, config: ALL_HATS[agent] }) : json({ code: 'not_found', message: 'none' }, 404) }
     const defaults = /^\/api\/hats\/([^/]+)\/session-defaults$/.exec(path)
     if (defaults) { const config = DEFAULTS[`${defaults[1]}:${url.searchParams.get('agent')}`]; return config ? json({ hat_id: defaults[1], agent: url.searchParams.get('agent'), revision: 3, config }) : json({ code: 'not_found', message: 'none' }, 404) }
     if (path === '/api/delegation/attention' || path === '/api/push/subscriptions') return json([])
@@ -105,6 +107,9 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
     const hosts = page.getByRole('table', { name: 'What each host uses', exact: true })
     if (screen === 'agent-all') {
       await expect(page.getByRole('heading', { level: 1, name: 'Claude', exact: true })).toBeVisible()
+      const form = page.getByRole('region', { name: 'Claude for all hats', exact: true })
+      await expect(form.getByLabel('Model', { exact: true })).toHaveValue('opus')
+      await expect(form.getByLabel('Permission mode', { exact: true })).toHaveValue('')
       await expect(hosts.getByRole('row', { name: /^dev-box / })).toContainText('2 min ago')
       await expect(hosts.getByRole('row', { name: /^robot-dev / })).toContainText('Offline, 3 days ago')
       if (width === 1280) await expect(page.getByRole('link', { name: 'Acme 2 own values', exact: true })).toBeVisible()
