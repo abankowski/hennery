@@ -45,7 +45,7 @@ const BUTTON_TONE: Record<OptionTone, string> = {
 
 /** Whether a card may take the focus from where it is now: an allowlist.
  *  Nothing focused, or a control inside the card's own transcript that
- *  takes no typing ("Load earlier", a closed card's button). Everything
+ *  takes no typing ("Load older entries", a closed card's button). Everything
  *  else keeps it: another live card (its next digit answers that card, not
  *  this one), the composer, any field (a form card's included), the
  *  header's menu, a dialog over the page, the session list. */

@@ -186,7 +186,7 @@ describe('SessionView: questions and the transcript’s window', () => {
     expect(screen.getByText('row 11')).toBeInTheDocument()
     expect(screen.getByText('row 249')).toBeInTheDocument()
     expect(screen.queryByText('row 9')).toBeNull()
-    expect(screen.getByRole('button', { name: /Load earlier/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /Load older entries/ })).toBeInTheDocument()
   })
 
   it('holds a question that cannot be answered above the window as before', async () => {
@@ -225,7 +225,7 @@ describe('SessionView: questions and the transcript’s window', () => {
     const name = (await screen.findByRole('textbox', { name: 'Name' }, WAIT)) as HTMLInputElement
     fireEvent.change(name, { target: { value: 'Ad' } })
     expect(screen.queryByText('row 0')).toBeNull()
-    fireEvent.click(screen.getByRole('button', { name: /Load earlier/ }))
+    fireEvent.click(screen.getByRole('button', { name: /Load older entries/ }))
     await screen.findByText('row 0')
     expect(screen.getByRole('textbox', { name: 'Name' })).toHaveValue('Ad')
     expect(within(card()).getByRole('button', { name: 'Send' })).toBeInTheDocument()
@@ -364,10 +364,10 @@ describe('SessionView: a new question never steals typing', () => {
     await waitFor(() => expect(s.posted('/answer')).toEqual([{ path: ANSWER, body: { option_id: 'a' } }]))
   })
 
-  it('moves from “Load earlier” in the transcript', async () => {
+  it('moves from “Load older entries” in the transcript', async () => {
     const s = server([said(0), said(1), message('m1', 't1')])
     await shown(s, <SessionView id={ID} timing={FAST} tail={2} />)
-    screen.getByRole('button', { name: 'Load earlier' }).focus()
+    screen.getByRole('button', { name: 'Load older entries' }).focus()
     await open(s)
     expect(card()).toHaveFocus()
     typeOne()
