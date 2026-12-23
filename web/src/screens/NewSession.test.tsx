@@ -634,6 +634,25 @@ describe('start', () => {
     expect(server.sent.find(s => s.path === '/api/sessions')?.body).toEqual({ host_id: 'h1', agent: 'claude', cwd: '/srv/work/cat', model: 'b' })
   })
 
+  it('opened for another project with no message, it leaves the message held for the first until something is typed', async () => {
+    // "Use Claude instead" after a first message that could not be read: the
+    // link names project B, the draft held is project A's.
+    const typed = { owner: 'launcher', host: 'h1', cwd: '/srv/work/other', agent: 'codex', otherName: '', prompt: 'Half-written for another project', picks: {} }
+    sessionStorage.setItem('hennery.draft.__launcher__', JSON.stringify(typed))
+    mount({}, newSessionHref('h1', '/srv/work/cat', 'claude'))
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    expect(await projectField()).toHaveValue('/srv/work/cat')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('')
+    expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toEqual(typed)
+    // Typed here: this form's draft takes the place.
+    const user = userEvent.setup()
+    await user.type(screen.getByLabelText(/^First message/), 'For the cat')
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ host: 'h1', cwd: '/srv/work/cat', agent: 'claude', prompt: 'For the cat' }))
+    // Cleared on purpose: a draft of this form's own is written over, empty.
+    await user.clear(screen.getByLabelText(/^First message/))
+    await waitFor(() => expect(JSON.parse(sessionStorage.getItem('hennery.draft.__launcher__') ?? 'null')).toMatchObject({ cwd: '/srv/work/cat', prompt: '' }))
+  })
+
   it('a start whose delivery is unknown opens its session with a notice and keeps the prompt', async () => {
     const server = mount({
       'POST /api/sessions': json(503, {

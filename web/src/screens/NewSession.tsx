@@ -60,7 +60,7 @@ import { agentLabel } from '../lib/agent'
 import { agentOptions, agentsFor, type HostAgentChoices } from '../lib/agents'
 import { saveDraft } from '../lib/drafts'
 import { isLiteralPath, projectEntries } from '../lib/projects'
-import { LAUNCH_DRAFT, type LauncherDraft } from '../lib/launcherDraft'
+import { LAUNCH_DRAFT, heldLauncherDraft, type LauncherDraft } from '../lib/launcherDraft'
 import { readNewSessionPrefill, sessionHref, startRefusal } from '../lib/start'
 import { Link, launcherReturn, navigate, useLocation } from '../router'
 
@@ -339,6 +339,10 @@ export default function NewSession() {
   useRegisterContext({ hostId, cwd: current?.canonical, hatId: current?.hat_id })
   useEffect(() => {
     if (!hostId || !sameLogin()) return
+    // A form with no message yet writes over no message of another's: the
+    // one held for another project stays until something is typed here. A
+    // message of this form's own is written over, cleared on purpose too.
+    if (prompt.trim() === '') { const held = heldLauncherDraft(); if (held && held.owner !== draftOwner) return }
     try { sessionStorage.setItem(LAUNCH_DRAFT, JSON.stringify({ owner: draftOwner, host: hostId, cwd, prompt, agent, otherName, picks })) } catch { /* Current form remains usable. */ }
   }, [hostId, cwd, prompt, agent, otherName, picks, draftOwner, sameLogin])
   function chooseAgent(next: string) { if (next !== agent) { setAgent(next); setPicks({}); setNotice('Agent changed. Session setting choices were reset.') } }
