@@ -128,6 +128,12 @@ pub const SCAN_EVERY: Duration = Duration::from_secs(30);
 /// How long a session whose indexing failed is left alone before the task
 /// tries it again.
 pub const RETRY_AFTER: Duration = Duration::from_secs(60);
+/// How long after a session's index was reset and built again (it could
+/// not be read back) a second such failure is the session's, and not
+/// another rebuild: the scan, a page and `session_read` would otherwise
+/// rebuild the same index on every try, and the sessions behind it
+/// would wait for ever.
+pub const REBUILD_AGAIN_AFTER: Duration = Duration::from_secs(3600);
 /// The event that ends a session (plan 9a): it makes no item.
 const SESSION_DELETED: &str = "session_deleted";
 /// The events that end a turn: their time is the group's `ended_at`.
@@ -143,21 +149,33 @@ const UNPACK_MAX_BYTES: u64 = 64 << 20;
 
 /// An item's JSON as `view_entries.item` stores it: text under
 /// `PACK_MIN_BYTES`, deflate (fast) from there, where the tool output
-/// held twice (`content` and `output`) and the keys go away.
-fn pack(text: &str) -> rusqlite::types::Value {
+/// held twice (`content` and `output`) and the keys go away. One of
+/// `UNPACK_MAX_BYTES` or more is refused (`Corrupt`): `unpack` could not
+/// give it back whole.
+fn pack(text: &str, id: &str) -> Result<rusqlite::types::Value> {
     use std::io::Write;
+    if text.len() as u64 >= UNPACK_MAX_BYTES {
+        return Err(Corrupt(format!(
+            "the entry of {id} is {} bytes, past what is stored",
+            text.len()
+        ))
+        .into());
+    }
     if text.len() < PACK_MIN_BYTES {
-        return rusqlite::types::Value::Text(text.to_string());
+        return Ok(rusqlite::types::Value::Text(text.to_string()));
     }
     let mut encoder =
         flate2::write::DeflateEncoder::new(Vec::with_capacity(text.len() / 3), flate2::Compression::fast());
     // Writing to a Vec cannot fail.
     encoder.write_all(text.as_bytes()).expect("deflate into memory");
-    rusqlite::types::Value::Blob(encoder.finish().expect("deflate into memory"))
+    Ok(rusqlite::types::Value::Blob(
+        encoder.finish().expect("deflate into memory"),
+    ))
 }
 
 /// `pack` undone: an item's JSON from its stored value. A value that is
-/// neither text nor deflate is `Corrupt`.
+/// neither text nor deflate is `Corrupt`, as is one that inflates to
+/// `UNPACK_MAX_BYTES` or more: never cut and given back as if whole.
 fn unpack(value: rusqlite::types::Value, id: &str) -> Result<String> {
     use std::io::Read;
     match value {
@@ -168,6 +186,9 @@ fn unpack(value: rusqlite::types::Value, id: &str) -> Result<String> {
                 .take(UNPACK_MAX_BYTES)
                 .read_to_string(&mut text)
                 .map_err(|err| Corrupt(format!("the entry of {id} does not inflate: {err}")))?;
+            if text.len() as u64 >= UNPACK_MAX_BYTES {
+                return Err(Corrupt(format!("the entry of {id} inflates past what is stored")).into());
+            }
             Ok(text)
         }
         other => Err(Corrupt(format!("the entry of {id} is {other:?}, not text or bytes")).into()),
@@ -759,7 +780,7 @@ impl Store {
                     group,
                     first,
                     item.version,
-                    pack(&serde_json::to_string(&item)?),
+                    pack(&serde_json::to_string(&item)?, &item.id)?,
                     bytes
                 ],
             )?;
@@ -849,7 +870,7 @@ impl Store {
                             session,
                             entry,
                             item.version,
-                            pack(&serde_json::to_string(&item)?),
+                            pack(&serde_json::to_string(&item)?, &item.id)?,
                             bytes
                         ],
                     )?;
@@ -1191,13 +1212,58 @@ pub fn scan_step(store: &Store, skip: &[String], budget: u32) -> Result<Scan> {
         return Ok(Scan::Done);
     };
     match store.index_session(&session, budget) {
-        Ok(progress) => Ok(Scan::Indexed(session, progress)),
-        Err(err) if is_corrupt(&err) => {
+        Ok(progress) => {
+            if progress.done {
+                store.index_fine(&session);
+            }
+            Ok(Scan::Indexed(session, progress))
+        }
+        Err(err) if is_corrupt(&err) && store.rebuild_once(&session) => {
             tracing::warn!(session = %session, "the transcript index is rebuilt: {err:#}");
             store.reset_index(&session)?;
             Ok(Scan::Reset(session))
         }
         Err(err) => Ok(Scan::Failed(session, err)),
+    }
+}
+
+/// Read from the session's index with `read`; an index that cannot be
+/// read back (`Corrupt`) is reset and built again, once in
+/// `REBUILD_AGAIN_AFTER`, and `read` tried once more. Any other error, and
+/// a second `Corrupt` within that time, is the caller's: a page falls
+/// back to the page by turns, `session_read` says `index_unavailable`.
+/// The caller says when the rebuilt index served (`Store::index_fine`).
+pub(crate) fn repairing<T>(store: &Store, session: &str, read: impl Fn() -> Result<T>) -> Result<T> {
+    match read() {
+        Err(err) if is_corrupt(&err) && store.rebuild_once(session) => {
+            tracing::warn!(session = %session, "the transcript index is rebuilt: {err:#}");
+            store.reset_index(session)?;
+            read()
+        }
+        other => other,
+    }
+}
+
+impl Store {
+    /// Whether the session's index may be reset and built again now:
+    /// not within `REBUILD_AGAIN_AFTER` of the last time, unless the
+    /// rebuilt index served since (`index_fine`). Marks it.
+    pub(crate) fn rebuild_once(&self, session_id: &str) -> bool {
+        let mut rebuilt = self.rebuilt.lock().expect("rebuilt marks");
+        let now = Instant::now();
+        match rebuilt.get(session_id) {
+            Some(at) if now.duration_since(*at) < REBUILD_AGAIN_AFTER => false,
+            _ => {
+                rebuilt.insert(session_id.to_string(), now);
+                true
+            }
+        }
+    }
+
+    /// The session's index served whole after its rebuild: a later
+    /// failure gets a rebuild of its own.
+    pub(crate) fn index_fine(&self, session_id: &str) {
+        self.rebuilt.lock().expect("rebuilt marks").remove(session_id);
     }
 }
 
@@ -1225,7 +1291,7 @@ pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
                 let (store, id) = (state.store.clone(), session.clone());
                 let caught = tokio::task::spawn_blocking(move || store.catch_up(&id)).await;
                 match caught {
-                    Ok(Ok(_)) => {}
+                    Ok(Ok(_)) => state.store.index_fine(&session),
                     Ok(Err(err)) => {
                         tracing::warn!(session = %session, "the transcript index failed: {err:#}");
                         queue.failed.insert(session, Instant::now());
@@ -1736,6 +1802,74 @@ mod tests {
             scan_step(&db.store, &["s".to_string()], BATCH).unwrap(),
             Scan::Done
         ));
+    }
+
+    /// A session whose index is corrupt again right after its rebuild is
+    /// the session's failure, not another rebuild: the scan does not
+    /// reset and build the same index for ever, the generation stays,
+    /// and the sessions behind it get their turn. Once the rebuilt index
+    /// served (`index_fine`), a failure gets a rebuild of its own again.
+    #[test]
+    fn a_session_corrupt_again_after_its_rebuild_fails_instead_of_rebuilding_for_ever() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "older");
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write("s", "acp_update", &chunk("hi"));
+        let Scan::Indexed(session, progress) = scan_step(&db.store, &[], BATCH).unwrap() else {
+            panic!()
+        };
+        assert_eq!((session.as_str(), progress.done), ("s", true));
+        // From now on every state written for it is spoiled: a rebuild
+        // cannot help.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER spoil_insert AFTER INSERT ON view_index_state BEGIN
+                     UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = NEW.session_id; END;
+                 CREATE TRIGGER spoil_update AFTER UPDATE ON view_index_state BEGIN
+                     UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = NEW.session_id; END;
+                 UPDATE view_index_state SET fold_state = 'garbage' WHERE session_id = 's';",
+            )
+            .unwrap();
+        db.write("s", "acp_update", &chunk("more"));
+        let generation = || -> i64 {
+            db.conn()
+                .query_row(
+                    "SELECT generation FROM view_index_state WHERE session_id = 's'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap()
+        };
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Reset(session) if session == "s"));
+        assert_eq!(generation(), 2);
+        assert!(
+            matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Failed(session, err) if session == "s" && is_corrupt(&err))
+        );
+        assert_eq!(generation(), 2, "no second rebuild");
+        let Scan::Indexed(session, progress) = scan_step(&db.store, &["s".to_string()], BATCH).unwrap() else {
+            panic!()
+        };
+        assert_eq!((session.as_str(), progress.done), ("older", true));
+        db.store.index_fine("s");
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Reset(session) if session == "s"));
+        assert_eq!(generation(), 3);
+    }
+
+    /// An entry of `UNPACK_MAX_BYTES` or more is refused when stored and
+    /// `Corrupt` when read back, never cut and given back as if whole;
+    /// one byte under comes back whole.
+    #[test]
+    fn an_entry_past_the_stored_size_is_corrupt_and_never_cut() {
+        use std::io::Write;
+        let big = "a".repeat(UNPACK_MAX_BYTES as usize);
+        assert!(is_corrupt(&pack(&big, "x").unwrap_err()));
+        let mut encoder = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(big.as_bytes()).unwrap();
+        let blob = rusqlite::types::Value::Blob(encoder.finish().unwrap());
+        assert!(is_corrupt(&unpack(blob, "x").unwrap_err()));
+        let fine = "a".repeat(UNPACK_MAX_BYTES as usize - 1);
+        assert_eq!(unpack(pack(&fine, "x").unwrap(), "x").unwrap(), fine);
     }
 
     /// The newest session's index cannot be read back: the scan does not

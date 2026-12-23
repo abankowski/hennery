@@ -3772,6 +3772,50 @@ async fn a_session_opens_by_entries_with_a_broken_index_and_says_so_when_it_cann
     assert_eq!(by_turns.items.last().unwrap().id, "tn:0");
 }
 
+/// An index corrupt again right after its rebuild is not rebuilt on every
+/// request: the first page resets and builds it once, and this and every
+/// later page answer 503 `index_unavailable` with no further reset, while
+/// the page by turns opens the session.
+#[tokio::test]
+async fn a_corrupt_index_is_rebuilt_once_not_on_every_page() {
+    let collector = Collector::start().await;
+    collector.recorded(RECORDINGS[0], "s");
+    assert_eq!(collector.entry_page("s", "?entries=5").await.generation, 1);
+    // Every entry written from now on is spoiled: a rebuild cannot help.
+    collector
+        .conn()
+        .execute_batch(
+            "CREATE TRIGGER spoil_insert AFTER INSERT ON view_entries BEGIN
+                 UPDATE view_entries SET item = X'00' WHERE session_id = NEW.session_id AND entry = NEW.entry; END;
+             CREATE TRIGGER spoil_update AFTER UPDATE ON view_entries BEGIN
+                 UPDATE view_entries SET item = X'00' WHERE session_id = NEW.session_id AND entry = NEW.entry; END;
+             UPDATE view_entries SET item = X'00' WHERE session_id = 's';",
+        )
+        .unwrap();
+    let generation = || -> i64 {
+        collector
+            .conn()
+            .query_row(
+                "SELECT generation FROM view_index_state WHERE session_id = 's'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap()
+    };
+    for _ in 0..2 {
+        let resp = collector
+            .client()
+            .get(collector.url("/api/view/sessions/s?entries=5"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 503);
+        assert_eq!(resp.json::<Value>().await.unwrap()["code"], "index_unavailable");
+        assert_eq!(generation(), 2, "rebuilt once");
+    }
+    assert!(!collector.page("s", "").await.items.is_empty());
+}
+
 /// The index task's scan goes on after a session it stopped for is up:
 /// at a start with many sessions behind the index, each longer than a
 /// batch, every one is indexed in one go, not one per round of

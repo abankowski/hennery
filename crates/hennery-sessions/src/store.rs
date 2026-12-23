@@ -936,6 +936,11 @@ pub struct Store {
     checkpoints: Option<Arc<Checkpoints>>,
     /// The view's reads so far (`view_reads`).
     view_reads: AtomicU64,
+    /// The sessions whose transcript index was reset and built again
+    /// after it could not be read back, and when (`history::repairing`):
+    /// a second time within `history::REBUILD_AGAIN_AFTER` is the
+    /// session's failure, not another rebuild.
+    pub(crate) rebuilt: Mutex<HashMap<String, std::time::Instant>>,
     /// The gateway, as sessions reach it (umbrella §9, ACP core §1): handed
     /// every start's, resume's and revoke's transaction (lane L1). None
     /// (`NoSessionMcp` stands in) until the collector sets it
@@ -2206,6 +2211,7 @@ impl Store {
             attachments,
             checkpoints,
             view_reads: AtomicU64::new(0),
+            rebuilt: Mutex::default(),
             prompt_admissions: Arc::default(),
             mcp: RwLock::new(None),
         })

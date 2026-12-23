@@ -576,10 +576,12 @@ fn decode_cursor(raw: &str) -> Option<EntryCursor> {
 /// bytes of items its oldest are left out (`older`), the newest kept.
 ///
 /// The session opens whatever the index's state: an index that cannot
-/// be read back is reset and built again once, and one that cannot be
-/// caught up even so is `Unavailable`, which sends the client to the page
-/// by turns; neither is an error of the request. One with more to catch
-/// up than `time` allows is `Building`, the page by turns meanwhile.
+/// be read back is reset and built again (once in
+/// `history::REBUILD_AGAIN_AFTER`, `history::repairing`), and one that
+/// cannot be caught up even so is `Unavailable`, which sends the client
+/// to the page by turns; neither is an error of the request. One with
+/// more to catch up than `time` allows is `Building`, the page by turns
+/// meanwhile.
 pub(crate) fn read_entry_page(
     store: &Store,
     id: &str,
@@ -588,17 +590,14 @@ pub(crate) fn read_entry_page(
     budget: usize,
     time: Duration,
 ) -> EntryRead {
-    match read_entry_page_once(store, id, before, entries, budget, time) {
-        Ok(page) => page,
-        Err(err) if crate::history::is_corrupt(&err) => {
-            tracing::warn!(session = %id, "the transcript index is rebuilt: {err:#}");
-            match store
-                .reset_index(id)
-                .and_then(|()| read_entry_page_once(store, id, before, entries, budget, time))
-            {
-                Ok(page) => page,
-                Err(err) => EntryRead::Unavailable(err),
+    match crate::history::repairing(store, id, || {
+        read_entry_page_once(store, id, before, entries, budget, time)
+    }) {
+        Ok(page) => {
+            if matches!(page, EntryRead::Page(_)) {
+                store.index_fine(id);
             }
+            page
         }
         Err(err) => EntryRead::Unavailable(err),
     }
