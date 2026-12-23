@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { SessionCatalog } from '../generated/protocol'
 import type { EntryPage, Item, ItemPage } from '../generated/view'
 import { json, liveStream, routed, type Call, type LiveStream } from '../test-stream'
+import { ASIDE_MAX } from './items'
 import { SessionItemsController, useSessionItems } from './useSessionItems'
 import { deferred } from '../test-locks'
 
@@ -12,8 +13,8 @@ const PAGE_PATH = '/api/view/sessions/s%2F1%20x'
 const STREAM_PATH = '/api/stream/view/sessions/s%2F1%20x'
 const CATALOG_PATH = '/api/sessions/s%2F1%20x/catalog'
 
-function message(id: string, turn: string | undefined, version = 1, ts = '2026-10-02T10:00:00.000Z'): Item {
-  return { id, version, ts, ...(turn === undefined ? {} : { turn_id: turn }), kind: 'message', text: id } as Item
+function message(id: string, turn: string | undefined, version = 1, ts = '2026-10-02T10:00:00.000Z', first_event_id = version): Item {
+  return { id, version, first_event_id, ts, ...(turn === undefined ? {} : { turn_id: turn }), kind: 'message', text: id } as Item
 }
 
 function page(items: Item[], revision: number, older = false): ItemPage {
@@ -105,12 +106,12 @@ describe('useSessionItems', () => {
   it.each(['http-first', 'sse-first', 'removed'])('fences a bounded old-card read against the stream: %s', async order => {
     const response = deferred<Response>()
     const stream = liveStream()
-    const q = (version: number) => ({ id: 'question:p', kind: 'question', pending_id: 'p', version, turn_id: 'old', ts: '2020-01-01T00:00:00Z' } as Item)
+    const q = (version: number) => ({ id: 'question:p', kind: 'question', pending_id: 'p', version, first_event_id: 5, turn_id: 'old', ts: '2020-01-01T00:00:00Z' } as Item)
     const t = routed(call => {
       if (call.path.includes('/questions/')) return response.promise
       if (call.path === STREAM_PATH) return stream.response
       if (call.path === CATALOG_PATH) return json(catalog('m'))
-      return json(page([message('tail', 'new')], 10, true))
+      return json(page([message('tail', 'new', 1, '2026-10-02T10:00:00.000Z', 100)], 10, true))
     })
     const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: t.wrapper })
     await waitFor(() => expect(result.current.stream).toBe('open'))
@@ -576,7 +577,8 @@ it.each(['queued', 'uncertain'])('a %s queue stream snapshot wins over a delayed
 
 // Pages by entries (redesign 2026-12 §5.1).
 describe('useSessionItems by entries', () => {
-  const at = (id: string, entry: number, turn = 't9'): Item => ({ ...message(id, turn, 1, `2026-10-02T10:${String(Math.floor(entry / 60)).padStart(2, '0')}:${String(entry % 60).padStart(2, '0')}.000Z`), entry })
+  // An entry's item was made by event 1000 + its number.
+  const at = (id: string, entry: number, turn = 't9'): Item => ({ ...message(id, turn, 1, `2026-10-02T10:${String(Math.floor(entry / 60)).padStart(2, '0')}:${String(entry % 60).padStart(2, '0')}.000Z`, 1000 + entry), entry })
   /** Entries `from..=to` of turn `turn`, as `e<entry>`. */
   const range = (from: number, to: number, turn = 't9') => Array.from({ length: to - from + 1 }, (_, i) => at(`e${from + i}`, from + i, turn))
   function entryPage(items: Item[], over: Partial<EntryPage> = {}): EntryPage {
@@ -853,6 +855,38 @@ describe('useSessionItems by entries', () => {
     expect(ids).toEqual([...range(51, 250).map(i => i.id), 'e251'])
     expect(new Set(ids).size).toBe(ids.length)
     expect((result.current.items.find(i => i.id === 'e250') as Item & { text: string }).text).toBe('changed')
+  })
+
+  it('a page read while items kept aside were let go is read again, once', async () => {
+    const all = range(1, 250)
+    const held = deferred<Response>()
+    let reads = 0
+    const s = server([page([message('legacy', 't9')], 10, true)], {
+      entries: (url) => {
+        const before = url.searchParams.get('before')
+        if (before === null) return json(entryPage(all.slice(-100)))
+        reads++
+        if (reads === 1) return held.promise
+        return json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))
+      },
+    })
+    const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+    await waitFor(() => expect(result.current.stream).toBe('open'))
+    act(() => { void result.current.loadOlder() })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(true))
+    // The stream: more items from above the loaded range than are kept.
+    act(() => {
+      for (let i = 1; i <= ASIDE_MAX + 1; i++) s.streams[0].event('item', message(`x${i}`, 't1', 1, '2026-10-02T09:00:00.000Z', i), `e1:${10 + i}`)
+      s.streams[0].event('item', at('e251', 251), 'e1:300')
+    })
+    await waitFor(() => expect(result.current.items.at(-1)?.id).toBe('e251'))
+    await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 151).slice(-100)))) })
+    await waitFor(() => expect(result.current.loadingOlder).toBe(false))
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100&before=c151'])
+    expect(result.current.items.map(i => i.id)).toEqual([...range(51, 250).map(i => i.id), 'e251'])
+    // The next page is read once: nothing was let go meanwhile.
+    await act(() => result.current.loadOlder())
+    expect(s.entriesOf()).toHaveLength(4)
   })
 })
 

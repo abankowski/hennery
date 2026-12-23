@@ -14,7 +14,10 @@
 //   by itself. A cursor the server calls stale (400 `stale_cursor`, the
 //   transcript renumbered) reads the newest page afresh, once: a second
 //   in a row is a failure like any other, so a server that keeps
-//   renumbering cannot make this client ask in a loop.
+//   renumbering cannot make this client ask in a loop. A page that came
+//   while the store let items kept aside go (`asideDropped` moved) may
+//   lack a change of theirs: it is read again, once, the higher version
+//   winning.
 // - `loadUntil(entry)` (a jump to an entry above the held ones) loads
 //   older pages of `JUMP_PAGE` until the entry is held, one request at a
 //   time, with progress, and stops at `cancelJump` or a failure.
@@ -293,13 +296,22 @@ export class SessionItemsController {
     const { store } = this.snapshot
     this.update({ loadingOlder: true })
     try {
-      const page: Page = store.mode === 'entries'
-        ? await entryPage(this.client, this.id, { entries, before: store.before })
-        : await itemPage(this.client, this.id, { beforeTurn: beforeTurnOf(store), limit: this.limit() })
+      const read = (): Promise<Page> => store.mode === 'entries'
+        ? entryPage(this.client, this.id, { entries, before: store.before })
+        : itemPage(this.client, this.id, { beforeTurn: beforeTurnOf(store), limit: this.limit() })
+      const dropped = store.asideDropped
+      let page = await read()
       if (run !== this.run || generation !== this.generation) return false
       if (!isItemPage(page) || (store.mode === 'entries' && !isEntryPage(page))) throw new Error('The older entries could not be read.')
       this.stale = 0
       this.apply({ type: 'prepended', page })
+      if (this.snapshot.store.asideDropped !== dropped) {
+        // Items aside were let go while the page was read: it may lack a
+        // change of theirs. The same page again, over what it brought.
+        page = await read()
+        if (run !== this.run || generation !== this.generation) return false
+        if (isItemPage(page)) this.apply({ type: 'prepended', page })
+      }
       this.update({ olderError: false })
       return true
     } catch (err) {

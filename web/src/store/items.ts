@@ -11,15 +11,26 @@
 //
 // - An item is replaced in place by id, only by a version at least the
 //   one held; a question's verdict `delivered: true` sticks (ACP core §4.6).
-// - A new id joins its group (`turn_id`, or `start` before the first turn)
-//   at the group's end when that group is loaded; it starts a new group at
-//   the end when it is newer than every loaded group (no older groups left,
-//   or its `ts` is at least the first loaded item's); otherwise it belongs
-//   to a turn not loaded, and is ignored.
+// - Order is by `first_event_id`, the event that made the item (the same
+//   on a page, in the stream and in a question's record), never by time:
+//   two events may share one. A new id joins its group (`turn_id`, or
+//   `start` before the first turn) at the group's end when that group is
+//   loaded and the item is not from above the cut; it starts a new group
+//   at the end when it is newer than every loaded item (no older groups
+//   left, or its first event is at least the first held item's);
+//   otherwise it is from above the loaded range: kept aside by id, the
+//   newest version, until its page comes (`prepended`), where the higher
+//   version wins, so a change that came between the page's read and its
+//   arrival is not lost. A question of it is pinned as well. The items
+//   aside are at most `ASIDE_MAX`: past it the oldest goes, and
+//   `asideDropped` counts it, so a page read meanwhile is read again.
 // - `turn_id` is an opaque key: never parsed.
 // - Anything that is not an item is ignored: the reducer never throws.
 import type { EntryPage, Item, ItemPage, PageTurn } from '../generated/view'
 import { foldVerdict } from '../lib/delivery'
+
+/** How many items from above the loaded range are kept aside. */
+export const ASIDE_MAX = 256
 
 export type Page = ItemPage | EntryPage
 
@@ -38,6 +49,11 @@ export interface ItemsState {
   items: Item[]
   /** Bounded question reads whose groups have not been paged in. */
   pinned: Item[]
+  /** Items the stream brought from above the loaded range, by id, each
+   *  the newest version, oldest arrival first: their pages take them. */
+  aside: Item[]
+  /** How many items aside were let go for `ASIDE_MAX`, ever. */
+  asideDropped: number
   /** Groups exist before the first loaded one. */
   older: boolean
   /** The first page's anchor: where the item stream resumes. */
@@ -57,7 +73,7 @@ export type ItemsAction =
   | { type: 'pin'; item: Item }
   | { type: 'removed'; id: string }
 
-export const EMPTY_ITEMS: ItemsState = { mode: 'turns', items: [], pinned: [], older: false, epoch: '', revision: 0 }
+export const EMPTY_ITEMS: ItemsState = { mode: 'turns', items: [], pinned: [], aside: [], asideDropped: 0, older: false, epoch: '', revision: 0 }
 
 /** Whether `value` has what the store reads of an item. */
 export function isItem(value: unknown): value is Item {
@@ -107,6 +123,36 @@ function limitOf(page: Page): number | undefined {
 }
 
 const groupOf = (item: Item): string => item.turn_id ?? 'start'
+
+/** The item's place in the session's order: the event that made it. A
+ *  server from before it is told of lacks it: its last event, then. */
+export function orderOf(item: Item): number {
+  return typeof item.first_event_id === 'number' ? item.first_event_id : item.version
+}
+
+/** The newer of a page's item and one held elsewhere (a pin, an item kept
+ *  aside): the page's entry kept, a question's verdict sticking either
+ *  way; the page's own when nothing else is held. */
+function newer(page: Item, other: Item | undefined): Item {
+  if (!other) return page
+  const merged = other.version > page.version ? foldVerdict(page, other) : foldVerdict(other, page)
+  return page.entry === undefined ? merged : { ...merged, entry: page.entry }
+}
+
+/** `item` kept aside, in place of an older version of it; past
+ *  `ASIDE_MAX` the oldest goes, counted. */
+function putAside(state: ItemsState, item: Item): ItemsState {
+  const at = state.aside.findIndex(held => held.id === item.id)
+  if (at >= 0) {
+    if (item.version < state.aside[at].version) return state
+    const aside = state.aside.slice()
+    aside[at] = foldVerdict(aside[at], item)
+    return { ...state, aside }
+  }
+  const aside = [...state.aside, item]
+  const dropped = Math.max(0, aside.length - ASIDE_MAX)
+  return { ...state, aside: aside.slice(dropped), asideDropped: state.asideDropped + dropped }
+}
 
 /** The items of `list` that are items, each id once (the first kept). */
 function distinct(list: readonly unknown[], held: ReadonlySet<string> = new Set()): Item[] {
@@ -158,11 +204,17 @@ function fold(page: readonly Item[], held: ReadonlyMap<string, Item>): Item[] {
   })
 }
 
-/** Whether a new item of a group not loaded comes after every loaded one. */
+/** Whether a new item of a group not loaded comes after every held one. */
 function isNewer(state: ItemsState, item: Item): boolean {
   if (!state.older || state.items.length === 0) return true
-  // An unreadable time compares false: not newer.
-  return Date.parse(item.ts) >= Date.parse(state.items[0].ts)
+  return orderOf(item) >= orderOf(state.items[0])
+}
+
+/** An item from above the loaded range: aside, and pinned when it is a
+ *  question (shown till its page comes). */
+function above(state: ItemsState, item: Item): ItemsState {
+  const next = putAside(state, item)
+  return item.kind === 'question' ? { ...next, pinned: [...next.pinned, item].slice(-256) } : next
 }
 
 export function itemsReducer(state: ItemsState, action: ItemsAction): ItemsState {
@@ -172,31 +224,42 @@ export function itemsReducer(state: ItemsState, action: ItemsAction): ItemsState
       const { page } = action
       const items = distinct(page.items)
       if (isEntryPage(page)) {
-        return { mode: 'entries', items, pinned: pinnedOf(page, items), older: page.older, before: page.older ? page.before : undefined, turn: turnOf(page), limit: limitOf(page), epoch: page.epoch, revision: page.revision }
+        return { mode: 'entries', items, pinned: pinnedOf(page, items), aside: [], asideDropped: 0, older: page.older, before: page.older ? page.before : undefined, turn: turnOf(page), limit: limitOf(page), epoch: page.epoch, revision: page.revision }
       }
-      return { mode: 'turns', items, pinned: [], older: page.older, epoch: page.epoch, revision: page.revision, before_turn: page.before_turn }
+      return { mode: 'turns', items, pinned: [], aside: [], asideDropped: 0, older: page.older, epoch: page.epoch, revision: page.revision, before_turn: page.before_turn }
     }
     case 'prepended': {
       if (!isItemPage(action.page)) return state
       const { page } = action
-      const held = new Set(state.items.map((item) => item.id))
-      const before = distinct(page.items, held).map(item => {
-        const pin = state.pinned.find(p => p.id === item.id)
-        return pin && pin.version > item.version ? foldVerdict(item, pin) : pin ? foldVerdict(pin, item) : item
-      })
+      const held = new Map(state.items.map((item) => [item.id, item]))
+      // The page's items: those held already update what is held when
+      // the page's version is higher (the page read again after items
+      // aside were let go); the rest go first, the newer of each and
+      // what was pinned or kept aside for it.
+      const updated = new Map<string, Item>()
+      const before: Item[] = []
+      for (const item of distinct(page.items)) {
+        const have = held.get(item.id)
+        if (have) {
+          if (item.version > have.version) updated.set(item.id, newer(item, have))
+          continue
+        }
+        before.push(newer(newer(item, state.pinned.find(p => p.id === item.id)), state.aside.find(a => a.id === item.id)))
+      }
       const joined = new Set(before.map(i => i.id))
-      const items = [...before, ...state.items]
+      const items = [...before, ...state.items.map(item => updated.get(item.id) ?? item)]
       const pinned = state.pinned.filter(i => !joined.has(i.id))
+      const aside = state.aside.filter(i => !joined.has(i.id) && !updated.has(i.id))
       if (state.mode === 'entries') {
         if (!isEntryPage(page)) return state
-        return { ...state, items, pinned, older: page.older, before: page.older ? page.before : undefined, turn: turnOf(page) ?? (before.length ? undefined : state.turn), limit: limitOf(page) ?? state.limit }
+        return { ...state, items, pinned, aside, older: page.older, before: page.older ? page.before : undefined, turn: turnOf(page) ?? (before.length ? undefined : state.turn), limit: limitOf(page) ?? state.limit }
       }
-      return { ...state, items, pinned, older: page.older, before_turn: 'before_turn' in page ? page.before_turn : undefined }
+      return { ...state, items, pinned, aside, older: page.older, before_turn: 'before_turn' in page ? page.before_turn : undefined }
     }
     case 'switched': {
       const { page } = action
       if (!isEntryPage(page) || state.mode !== 'turns') return state
-      const held = new Map(state.items.map(item => [item.id, item]))
+      const held = new Map([...state.aside, ...state.items].map(item => [item.id, item]))
       const base = fold(distinct(page.items), held)
       const ids = new Set(base.map(item => item.id))
       // What the stream brought after the page was read: the items held
@@ -206,7 +269,7 @@ export function itemsReducer(state: ItemsState, action: ItemsAction): ItemsState
       state.items.forEach((item, at) => { if (ids.has(item.id)) last = at })
       const tail = state.items.slice(last + 1).filter(item => !ids.has(item.id))
       const items = [...base, ...tail]
-      return { mode: 'entries', items, pinned: pinnedOf(page, items, state.pinned), older: page.older, before: page.older ? page.before : undefined, turn: turnOf(page), limit: limitOf(page), epoch: state.epoch, revision: Math.max(state.revision, page.revision) }
+      return { mode: 'entries', items, pinned: pinnedOf(page, items, state.pinned), aside: state.aside.filter(item => !ids.has(item.id)), asideDropped: state.asideDropped, older: page.older, before: page.older ? page.before : undefined, turn: turnOf(page), limit: limitOf(page), epoch: state.epoch, revision: Math.max(state.revision, page.revision) }
     }
     case 'pin':
     case 'upsert': {
@@ -232,26 +295,26 @@ export function itemsReducer(state: ItemsState, action: ItemsAction): ItemsState
       if (last >= 0) {
         // A page by entries cuts its first turn: an item of that turn from
         // before the cut (a tool call that started before the page's first
-        // entry, done now) belongs above, where its page brings it. The
-        // stream does not number items, so its time tells.
-        if (state.mode === 'entries' && group === groupOf(state.items[0]) && (state.turn?.entries_before ?? 0) > 0 && Date.parse(item.ts) < Date.parse(state.items[0].ts)) {
-          if (item.kind === 'question') return { ...state, pinned: [...state.pinned, item].slice(-256) }
-          return state
+        // entry, done now) belongs above, where its page brings it: kept
+        // aside till then. The stream does not number items, so the event
+        // that made each tells.
+        if (state.mode === 'entries' && group === groupOf(state.items[0]) && (state.turn?.entries_before ?? 0) > 0 && orderOf(item) < orderOf(state.items[0])) {
+          return above(state, item)
         }
         const items = state.items.slice()
         items.splice(last + 1, 0, item)
         return { ...state, items }
       }
       if (isNewer(state, item)) return { ...state, items: [...state.items, item] }
-      if (item.kind === 'question') return { ...state, pinned: [...state.pinned, item].slice(-256) }
       // A turn not loaded (4a-i O-6): its page brings it.
-      return state
+      return above(state, item)
     }
     case 'removed': {
       if (typeof action.id !== 'string') return state
       const items = state.items.filter((item) => item.id !== action.id)
       const pinned = state.pinned.filter(item => item.id !== action.id)
-      return items.length === state.items.length && pinned.length === state.pinned.length ? state : { ...state, items, pinned }
+      const aside = state.aside.filter(item => item.id !== action.id)
+      return items.length === state.items.length && pinned.length === state.pinned.length && aside.length === state.aside.length ? state : { ...state, items, pinned, aside }
     }
     default:
       return state
