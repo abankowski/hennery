@@ -3,6 +3,7 @@
 // opens the dialog on 403 `step_up_required` and retries once.
 import type {
   CreateHatRequest,
+  HatHistory,
   HatItem,
   HatResolution,
   HostItem,
@@ -53,6 +54,20 @@ export function createHat(client: Client, hat: CreateHatRequest): Promise<HatIte
 /** Rename, recolour, or make the default for new hosts. Step-up. */
 export function updateHat(client: Client, hatId: string, change: UpdateHatRequest): Promise<HatItem> {
   return client.request('PATCH', `/api/hats/${id(hatId)}`, change)
+}
+
+/** `GET /api/hats/{id}/history` (redesign 2026-12 §5.1, §9): how many
+ *  entries of one turn the transcript loads by itself in the hat's
+ *  sessions; `null` without a limit. */
+export function hatHistory(client: Client, hatId: string): Promise<HatHistory> {
+  return client.request('GET', `/api/hats/${id(hatId)}/history`)
+}
+
+/** `PUT /api/hats/{id}/history`: the limit, 100 to 100,000, or `null` for
+ *  none; answers it as stored. Step-up. 400 `invalid_limit`, 409
+ *  `hat_purging`. */
+export function setHatHistory(client: Client, hatId: string, entriesPerTurn: number | null): Promise<HatHistory> {
+  return client.request('PUT', `/api/hats/${id(hatId)}/history`, { entries_per_turn: entriesPerTurn })
 }
 
 export function pathRules(client: Client, hostId: string): Promise<PathRuleItem[]> {

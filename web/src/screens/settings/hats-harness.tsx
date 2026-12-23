@@ -21,6 +21,8 @@ export function open(path: string, routes: Record<string, Answer | Answer[]> = {
     'GET /api/hats/hat-b/peer-access': json(200, { hat_id: 'hat-b', access: 'off', revision: 0 }),
     'GET /api/hats/hat-a/session-tools': json(200, { hat_id: 'hat-a', delegation_enabled: true, revision: 1 }),
     'GET /api/hats/hat-a/peer-access': json(200, { hat_id: 'hat-a', access: 'read', revision: 0 }),
+    'GET /api/hats/hat-b/history': json(200, { entries_per_turn: null }),
+    'GET /api/hats/hat-a/history': json(200, { entries_per_turn: null }),
     'POST /api/auth/step-up/password': new Response(null, { status: 204 }),
     ...routes,
   })
