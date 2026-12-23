@@ -914,6 +914,18 @@ describe('conversation history by entries', () => {
     expect(screen.getByText('e152')).toBeInTheDocument()
   })
 
+  it('a page loaded by itself is at most a page, under a limit far off too, and so is its retry', async () => {
+    const s = entriesServer(range(1, 2500), { page: page => ({ ...page, limit: 1000 }), fail: { c2401: 500 } })
+    render(<SessionView id={ID} timing={FAST} tail={300} />, { wrapper: s.wrapper })
+    await screen.findByText('e2500')
+    scrollTo(0)
+    const retry = await screen.findByRole('button', { name: 'Try again' })
+    expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c2401'])
+    fireEvent.click(retry)
+    await waitFor(() => expect(s.entriesOf()).toHaveLength(3))
+    expect(s.entriesOf()[2].search).toBe('?entries=100&before=c2401')
+  })
+
   it('the newest entries and a waiting question are never hidden by the limit', async () => {
     const question = { ...at('question:p', 240), kind: 'question', pending_id: 'p', question_kind: 'permission', request: { type: 'permission', title: 'Write notes', options: [{ option_id: 'yes', name: 'Allow', option_kind: 'allow_once' }] }, answerable: true, state: 'open', answered: false } as Item
     const all = [...range(1, 239), question, ...range(241, 250)]

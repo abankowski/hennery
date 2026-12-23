@@ -315,7 +315,8 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
  *  are hidden behind the card: the excess over the limit, but never a row
  *  at or below the window's first (`held`), so nothing on screen moves.
  *  `remaining` is what a page loaded by itself may still ask for before
- *  the limit; none when the limit does not apply. */
+ *  the limit, at most a page (`ENTRY_PAGE`); none when the limit does not
+ *  apply. */
 function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'items' | 'older'>, held: number) {
   const [lifted, setLifted] = useState<string[]>([])
   const group = s.turn?.group_id
@@ -324,7 +325,7 @@ function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'item
   if (applies) for (const item of s.items) { if (groupKeyOf(item) !== group) break; loaded++ }
   const reached = applies && s.limit !== undefined && loaded >= s.limit
   const behind = reached && s.limit !== undefined ? Math.max(0, Math.min(loaded - s.limit, held)) : 0
-  const remaining = applies && s.limit !== undefined && loaded < s.limit ? s.limit - loaded : undefined
+  const remaining = applies && s.limit !== undefined && loaded < s.limit ? Math.min(ENTRY_PAGE, s.limit - loaded) : undefined
   const lift = useCallback(() => { if (group) setLifted(list => [...list, group]) }, [group])
   return { reached, behind, remaining, group, lift }
 }
