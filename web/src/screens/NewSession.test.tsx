@@ -623,7 +623,7 @@ describe('start', () => {
       await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ workspace: { files: ['.env'], command: 'make ready' } }))
     })
 
-    it('sends the message as it is when “Run it again” succeeds, even if it was edited meanwhile', async () => {
+    it('locks the whole form while “Run it again” runs, and starts with what was chosen', async () => {
       let prepared!: () => void
       const server = mount({
         ...WORKTREE,
@@ -636,11 +636,16 @@ describe('start', () => {
       expect(await screen.findByRole('alert')).toHaveTextContent('npm ci failed')
       await user.click(screen.getByRole('button', { name: 'Run it again' }))
       await waitFor(() => expect(prepared).toBeDefined())
-      await user.type(screen.getByLabelText(/^First message/), ' and the lint')
+      // Agent, host, project, message and the preparation's ways: nothing can change under the start.
+      expect(screen.getByRole('radio', { name: 'Codex' })).toBeDisabled()
+      expect(screen.getByRole('button', { name: /laptop/ })).toBeDisabled()
+      expect(screen.getByLabelText(/^First message/)).toBeDisabled()
+      expect(await projectField()).toBeDisabled()
+      expect(screen.getByRole('button', { name: 'Cancel' })).toBeEnabled()
       await act(async () => prepared())
       await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
-      expect(server.sent.find(s => s.path === '/api/sessions/s-1/prompt')?.body).toEqual({ content: [{ type: 'text', text: 'Fix the tests and the lint' }] })
-      expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ workspace: { existing: 'w1' } })
+      expect(server.sent.filter(s => s.path === '/api/sessions').at(-1)?.body).toMatchObject({ host_id: 'h1', agent: 'claude', workspace: { existing: 'w1' } })
+      expect(server.sent.find(s => s.path === '/api/sessions/s-1/prompt')?.body).toEqual({ content: [{ type: 'text', text: 'Fix the tests' }] })
     })
     it('says that “Run it again” has an unknown outcome and when to try once more, keeping the worktree', async () => {
       const unknown = 'the host did not answer, so the outcome is unknown: the preparation may still be running there. The worktree can be tried again in about 3 minutes'

@@ -335,6 +335,9 @@ export default function NewSession() {
     try { sessionStorage.setItem(LAUNCH_DRAFT, JSON.stringify({ owner: draftOwner, host: hostId, cwd, prompt, agent, otherName, picks })) } catch { /* Current form remains usable. */ }
   }, [hostId, cwd, prompt, agent, otherName, picks, draftOwner, sameLogin])
   function chooseAgent(next: string) { if (next !== agent) { setAgent(next); setPicks({}); setNotice('Agent changed. Session setting choices were reset.') } }
+  // While a start or "Run it again" runs, the whole form is locked: the start
+  // goes with the agent, host, project, message and ways as they were chosen.
+  const locked = busy || keptBusy
   const ready = !busy && !keptBusy && host?.connected === true && agentName !== '' && current?.exists === true && current.is_dir
   const canStart = ready && kept === null && (workspace === null || (COMMIT.test(workspace.base) && previewState.profileRead))
   const canRequestStart = canStart || pendingStart !== null || (!busy && kept === null && host?.connected === true && agentName !== '' && browsePath !== null)
@@ -542,8 +545,8 @@ export default function NewSession() {
   return (
     <form ref={form} className="ns-form hn-accent-scope" style={{ ...accent, minHeight: startHeight }} data-start-pending={pendingStart !== null ? '' : undefined} onSubmit={start} aria-busy={busy} aria-label="New session" aria-labelledby={NEW_SESSION_TITLE} onChangeCapture={cancelPendingStart} onKeyDown={e => { if (!e.defaultPrevented && !e.repeat && !e.altKey && !e.shiftKey && (e.metaKey || e.ctrlKey) && e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) { e.preventDefault(); if (canRequestStart) e.currentTarget.requestSubmit() } }}>
       <div className="ns-body">
-        <fieldset className="ns-fields" aria-label="Session details" disabled={busy} inert={busy}>
-          {kept && <PrepFailed failure={kept} busy={keptBusy || busy} onRetry={() => void retryPreparation()} onSkip={() => void startWithoutPreparation()} onRemove={removeKept} />}
+        <fieldset className="ns-fields" aria-label="Session details" disabled={locked} inert={locked}>
+          {kept && <PrepFailed failure={kept} busy={locked} onRetry={() => void retryPreparation()} onSkip={() => void startWithoutPreparation()} onRemove={removeKept} />}
           {notice !== null && (
             <p className="ns-note" role="status">
               <Icon name="information-circle" size={16} /><bdi>{notice}</bdi>
@@ -551,7 +554,7 @@ export default function NewSession() {
           )}
           <div className="ns-ask">
             <textarea
-              disabled={busy}
+              disabled={locked}
               id={ids.prompt}
               aria-label="First message, optional"
               value={prompt}
@@ -581,7 +584,7 @@ export default function NewSession() {
               ) : (
                 <div className="ns-sel ns-project ns-project-empty" aria-labelledby={ids.project}><Icon name="folder" size={16} /><span><strong>{hosts === null && hostsError === null ? 'Loading…' : 'Pick a host first'}</strong><span>The project is one of its folders</span></span></div>
               )}
-              <HostSelect hosts={hosts} hostsError={hostsError} hostId={hostId} onChoose={chooseHost} disabled={busy} />
+              <HostSelect hosts={hosts} hostsError={hostsError} hostId={hostId} onChoose={chooseHost} disabled={locked} />
             </div>
             {projects?.partial && <p className="ns-note"><Icon name="information-circle" size={16} /><span>The host listed only some of its repositories.</span></p>}
             {projectsError !== null && (
@@ -594,7 +597,7 @@ export default function NewSession() {
           </section>
 
           {hostId !== '' && (
-            <WhereItWorks source={{ host_id: hostId, cwd: current?.canonical }} value={workspace} onChange={setWorkspace} others={others} project={project} disabled={busy || kept !== null} onPreview={setPreviewState} />
+            <WhereItWorks source={{ host_id: hostId, cwd: current?.canonical }} value={workspace} onChange={setWorkspace} others={others} project={project} disabled={locked || kept !== null} onPreview={setPreviewState} />
           )}
 
           {hostId !== '' && (
@@ -630,7 +633,7 @@ export default function NewSession() {
                   />
                 )}
                 {current && <LaunchConfig context={context} picks={picks} onPicks={setPicks} expanded={expanded} onExpanded={setExpanded} />}
-                {current && <Link className="btn btn-ghost btn-sm launch-edit-defaults" inert={busy} aria-disabled={busy} tabIndex={busy ? -1 : undefined} onClick={event => { if (busy) event.preventDefault() }} to={`/settings/agents/${encodeURIComponent(agentName)}?${new URLSearchParams({ hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
+                {current && <Link className="btn btn-ghost btn-sm launch-edit-defaults" inert={locked} aria-disabled={locked} tabIndex={locked ? -1 : undefined} onClick={event => { if (locked) event.preventDefault() }} to={`/settings/agents/${encodeURIComponent(agentName)}?${new URLSearchParams({ hat: current.hat_id, return: 'new' })}`}>Edit defaults</Link>}
               </div>
               {choices !== null && options.length === 0 && !choices.other && <p className="ns-note" role="status"><Icon name="information-circle" size={16} /><span>This host offers no agent.</span></p>}
             </section>
