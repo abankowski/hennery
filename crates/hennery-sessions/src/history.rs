@@ -377,14 +377,13 @@ impl Store {
         }
     }
 
-    /// One batch for the session most recently active whose index is
-    /// behind or from another fold version, none of `skip`; `None` when
-    /// every session is in.
-    pub fn index_next(&self, skip: &[String], budget: u32) -> Result<Option<(String, Progress)>> {
-        let mut conn = self.conn();
-        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    /// The session most recently active whose index is behind or from
+    /// another fold version, none of `skip`; `None` when every session is
+    /// in.
+    pub fn next_to_index(&self, skip: &[String]) -> Result<Option<String>> {
+        let conn = self.conn();
         let skipped = serde_json::to_string(skip)?;
-        let next: Option<String> = tx
+        Ok(conn
             .query_row(
                 "SELECT s.id FROM sessions s
                  LEFT JOIN view_index_state v ON v.owner_id = s.owner_id AND v.session_id = s.id
@@ -397,13 +396,7 @@ impl Store {
                 params![self.owner_id(), i64::from(FOLD_VERSION), skipped],
                 |r| r.get(0),
             )
-            .optional()?;
-        let Some(session) = next else {
-            return Ok(None);
-        };
-        let progress = self.index_in(&tx, &session, budget)?;
-        tx.commit()?;
-        Ok(Some((session, progress)))
+            .optional()?)
     }
 
     fn index_in(&self, tx: &Transaction<'_>, session: &str, budget: u32) -> Result<Progress> {
@@ -804,6 +797,41 @@ impl Queue {
     }
 }
 
+/// What one step of the scan did.
+#[derive(Debug)]
+pub enum Scan {
+    /// One batch of the session, with how far it got.
+    Indexed(String, Progress),
+    /// The session's index could not be read back and was reset: the
+    /// next step builds it again.
+    Reset(String),
+    /// The session's batch failed: it is left alone for `RETRY_AFTER`,
+    /// the scan goes on with the others.
+    Failed(String, anyhow::Error),
+    /// Every session not skipped is in.
+    Done,
+}
+
+/// One step of the scan: a batch for the session most in need, none of
+/// `skip`. An error is the session's (`Failed`, or `Reset` for an index
+/// that cannot be read back), never the scan's, so one broken session
+/// does not stop the others behind it; only not finding the next session
+/// at all is an error of the scan.
+pub fn scan_step(store: &Store, skip: &[String], budget: u32) -> Result<Scan> {
+    let Some(session) = store.next_to_index(skip)? else {
+        return Ok(Scan::Done);
+    };
+    match store.index_session(&session, budget) {
+        Ok(progress) => Ok(Scan::Indexed(session, progress)),
+        Err(err) if is_corrupt(&err) => {
+            tracing::warn!(session = %session, "the transcript index is rebuilt: {err:#}");
+            store.reset_index(&session)?;
+            Ok(Scan::Reset(session))
+        }
+        Err(err) => Ok(Scan::Failed(session, err)),
+    }
+}
+
 /// Called once when the collector starts: catch every session up, newest
 /// first, then keep each up as the hub rings for it, until
 /// `state.shutdown`. A session whose indexing fails is logged and left
@@ -844,8 +872,8 @@ pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
                     }
                     let skip = queue.skipped(Instant::now());
                     let store = state.store.clone();
-                    match tokio::task::spawn_blocking(move || store.index_next(&skip, BATCH)).await {
-                        Ok(Ok(Some((session, progress)))) => {
+                    match tokio::task::spawn_blocking(move || scan_step(&store, &skip, BATCH)).await {
+                        Ok(Ok(Scan::Indexed(session, progress))) => {
                             if !progress.done {
                                 queue.ring(session);
                             }
@@ -855,7 +883,12 @@ pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
                                 break;
                             }
                         }
-                        Ok(Ok(None)) => break,
+                        Ok(Ok(Scan::Reset(_))) => {}
+                        Ok(Ok(Scan::Failed(session, err))) => {
+                            tracing::warn!(session = %session, "the transcript index failed: {err:#}");
+                            queue.failed.insert(session, Instant::now());
+                        }
+                        Ok(Ok(Scan::Done)) => break,
                         Ok(Err(err)) => {
                             tracing::warn!("the transcript index scan failed: {err:#}");
                             break;
@@ -1072,7 +1105,7 @@ mod tests {
             // Caught up, there is nothing more to do.
             assert_eq!(db.store.catch_up(&session).unwrap().folded, 0);
         }
-        assert!(db.store.index_next(&[], BATCH).unwrap().is_none());
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Done));
     }
 
     #[test]
@@ -1198,7 +1231,9 @@ mod tests {
             )
             .unwrap();
         // The scan finds it stale.
-        let (session, _) = db.store.index_next(&[], BATCH).unwrap().unwrap();
+        let Scan::Indexed(session, _) = scan_step(&db.store, &[], BATCH).unwrap() else {
+            panic!()
+        };
         assert_eq!(session, "s");
         db.store.catch_up("s").unwrap();
         let after = db.entries("s");
@@ -1233,7 +1268,7 @@ mod tests {
         assert_eq!(rows, 0);
         // A tombstone is done at once.
         assert!(db.store.catch_up("s").unwrap().done);
-        assert!(db.store.index_next(&[], BATCH).unwrap().is_none());
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Done));
     }
 
     #[test]
@@ -1250,7 +1285,50 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(page.contains("\"tn:0\""));
-        assert!(db.store.index_next(&[], BATCH).is_err());
+        // The scan's step owns the error to the session; the scan goes on.
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Failed(session, _) if session == "s"));
+        assert!(matches!(
+            scan_step(&db.store, &["s".to_string()], BATCH).unwrap(),
+            Scan::Done
+        ));
+    }
+
+    /// The newest session's index cannot be read back: the scan does not
+    /// stop there. Its step owns the failure to that session (it is
+    /// reset, or skipped for a while), and the next step indexes the
+    /// older sessions behind it.
+    #[test]
+    fn a_broken_newest_session_does_not_stop_the_scan_of_the_older_ones() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "older");
+        db.session("newest");
+        db.write("newest", "user_turn", &turn("t1"));
+        db.write("newest", "acp_update", &chunk("hi"));
+        // A state the index cannot take up: `fold_state` is not JSON.
+        db.conn()
+            .execute(
+                "INSERT INTO view_index_state(owner_id, session_id, fold_version, generation, indexed_to, next_entry, fold_state)
+                 VALUES (?1, 'newest', ?2, 1, 0, 1, 'garbage')",
+                params![db.store.owner_id(), i64::from(FOLD_VERSION)],
+            )
+            .unwrap();
+        assert_eq!(db.store.next_to_index(&[]).unwrap().as_deref(), Some("newest"));
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Reset(session) if session == "newest"));
+        // Reset, it indexes under the next generation.
+        let Scan::Indexed(session, progress) = scan_step(&db.store, &[], BATCH).unwrap() else {
+            panic!()
+        };
+        assert_eq!(
+            (session.as_str(), progress.done, progress.generation),
+            ("newest", true, 2)
+        );
+        // The older one is indexed behind it.
+        let Scan::Indexed(session, progress) = scan_step(&db.store, &[], BATCH).unwrap() else {
+            panic!()
+        };
+        assert_eq!((session.as_str(), progress.done), ("older", true));
+        same("older", &db.entries("older"), &db.whole("older"));
+        assert!(matches!(scan_step(&db.store, &[], BATCH).unwrap(), Scan::Done));
     }
 
     /// An entry the window let go that cannot be read back when an event
