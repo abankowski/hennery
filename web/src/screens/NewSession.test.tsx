@@ -124,8 +124,9 @@ it.each(['start', 'shortcut', 'edit', 'outside', 'failure', 'blocked', 'again', 
   if (action === 'edit') await user.type(screen.getByRole('textbox', { name: /^First message/ }), 'Changed')
   if (action === 'outside') fireEvent.pointerDown(document.body)
   await act(async () => { finish(action === 'failure' ? json(503, { message: 'Resolution unavailable' }) : json(200, { ...RESOLVED, canonical: path })) })
-  if (action === 'edit' || action === 'outside' || action === 'failure' || action === 'submit-tab' || action === 'submit-escape') {
-    if (action === 'failure') await screen.findByRole('alert')
+  if (action === 'edit' || action === 'outside' || action === 'failure' || action === 'blocked' || action === 'submit-tab' || action === 'submit-escape') {
+    // Blocked: the folder's catalogue does not offer the model chosen, which is known only once the folder resolved.
+    if (action === 'failure' || action === 'blocked') await screen.findAllByRole('alert')
     else await waitFor(() => expect(startButton()).toBeEnabled())
     await waitFor(() => expect(screen.queryByText('Preparing session…', { exact: true })).toBeNull())
     expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(0)
@@ -135,6 +136,35 @@ it.each(['start', 'shortcut', 'edit', 'outside', 'failure', 'blocked', 'again', 
     await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path }))
     expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
   }
+})
+
+it.each(['hat', 'mode'] as const)('a browse pending start does not go when the folder resolves to another %s than was shown: the settings show, and wait for another Start', async (what) => {
+  const path = '/srv/work/cat/child'
+  const modes = [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }]
+  const catalog = (mode: string) => json(200, { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: { mode }, security: { known: true, axes: {} }, config_options: modes })
+  const server = mount({
+    'POST /api/hats/resolve': [json(200, RESOLVED), json(200, { ...RESOLVED, canonical: path, hat_id: what === 'hat' ? 'hat-b' : 'hat-a' })],
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat': json(200, { path: RESOLVED.canonical, entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, { path, parent: RESOLVED.canonical, entries: [], truncated: false }),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': catalog('default'),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat%2Fchild': catalog(what === 'mode' ? 'bypass' : 'default'),
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Default'))
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  const alert = await screen.findByText(what === 'hat' ? /^The folder is under another hat than was shown/ : /^The session settings for this folder differ from those shown/)
+  expect(alert.closest('[role="alert"]')).not.toBeNull()
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(0)
+  expect(await projectField()).toHaveValue(path)
+  // The settings as they are now, open to be seen.
+  expect(screen.getByRole('button', { name: 'Session settings' })).toHaveAttribute('aria-expanded', 'true')
+  if (what === 'mode') expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Bypass')
+  expect(screen.queryByText('Preparing session…', { exact: true })).toBeNull()
 })
 
 function base(): Record<string, Answer | Answer[]> {

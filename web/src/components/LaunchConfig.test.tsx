@@ -71,3 +71,9 @@ it('updates saved age over time and cleans up its timer', () => {
     expect(vi.getTimerCount()).toBe(0)
   } finally { vi.useRealTimers() }
 })
+
+it('without a catalogue, the summary shows the saved values the request will carry, the mode first of all', () => {
+  const context: LaunchContext = { key: 'context', read: true, state: 'unavailable', catalog: null, defaults: { hat_id: 'hat', agent: 'claude', revision: 1, config: { mode: 'bypassPermissions' } }, shared: { agent: 'claude', revision: 1, config: { model: 'sonnet', axes: { fast: true } } } }
+  render(<LaunchConfig context={context} picks={{}} onPicks={vi.fn()} expanded={false} onExpanded={vi.fn()} />)
+  expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Settings: Model: sonnet · Mode: bypassPermissions · fast: On')
+})

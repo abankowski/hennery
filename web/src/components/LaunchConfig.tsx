@@ -27,7 +27,12 @@ export default function LaunchConfig({ context, picks, onPicks, expanded, onExpa
   const requested = Object.keys(picks).filter(key => picks[key] !== null)
   const summaryFields = fieldsOf(context.catalog).filter(({ key, option }) => Object.hasOwn(effective, key) && (['model', 'mode', 'effort', 'reasoning_effort'].includes(key) || ['model', 'mode', 'thought_level'].includes(option.category ?? '')))
   const requestedProtocol = protocolValue(picks.protocol === null ? undefined : picks.protocol ?? context.defaults?.config.protocol ?? context.shared?.config.protocol)
-  const summary = [...summaryFields.map(({ key }) => modelLabel(valueLabel(context.catalog, key, effective[key]))), ...(requestedProtocol ? [`ACP ${requestedProtocol === 'v2-v1' ? 'v2 / v1' : requestedProtocol}`] : [])].join(' · ')
+  // Without a catalogue the saved values go in the request as they are:
+  // the summary shows them, the mode among them, not "Agent defaults".
+  const rank = (key: string) => key === 'model' ? 0 : key === 'mode' ? 1 : 2
+  const saved = context.catalog ? [] : Object.entries(flatConfig(requestFor(context, picks) ?? {})).filter(([key]) => key !== 'protocol').sort(([a], [b]) => rank(a) - rank(b) || a.localeCompare(b))
+    .map(([key, value]) => `${key === 'model' ? 'Model' : key === 'mode' ? 'Mode' : key}: ${key === 'model' ? modelLabel(String(value)) : valueLabel(null, key, value)}`)
+  const summary = [...summaryFields.map(({ key }) => modelLabel(valueLabel(context.catalog, key, effective[key]))), ...saved, ...(requestedProtocol ? [`ACP ${requestedProtocol === 'v2-v1' ? 'v2 / v1' : requestedProtocol}`] : [])].join(' · ')
   const warning = !!context.error || !!context.sharedError || !!context.defaultsError || context.state === 'unavailable' || !!result?.blocked || !!result?.notices.length || !!result?.warnings.length
   const mode = summaryFields.find(({ key, option }) => key === 'mode' || option.category === 'mode')
   return <section className="launch-config" aria-label="Session settings"><SettingsSummary trigger={trigger} summary={summary || 'Agent defaults'} expanded={expanded} open={() => onExpanded(true)} warning={warning} launch />

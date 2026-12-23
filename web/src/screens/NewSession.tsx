@@ -13,6 +13,12 @@ import { fieldsOf, flatConfig, securityKeys, supports, type Picks } from '../lib
 // New session (frontend spec §7, redesign §6): a first message, a project
 // and its host, the hat the project resolves to, where the session works
 // (the folder, or a new worktree), the agent and its settings, then Start.
+/** The values a request carries for `keys`, by their flat form. */
+function securityValues(config: SessionConfig | null, keys: Iterable<string>): Record<string, ConfigValue> {
+  const flat = flatConfig(config ?? {}), values: Record<string, ConfigValue> = {}
+  for (const key of keys) if (flat[key] !== undefined) values[key] = flat[key]
+  return values
+}
 /** The keys whose value differs between two requests, by their flat form. */
 function changedKeys(shown: SessionConfig | null, fresh: SessionConfig): string[] {
   const a = flatConfig(shown ?? {}), b = flatConfig(fresh)
@@ -45,6 +51,7 @@ import ProjectPicker, { type ProjectPickerHandle } from '../components/ProjectPi
 import { useSessionScope } from '../components/SessionScope'
 import { HatChip, Icon } from '../components/ui'
 import type {
+  ConfigValue,
   HatItem,
   HatResolution,
   HostItem,
@@ -137,7 +144,11 @@ export default function NewSession() {
   const [recovery, setRecovery] = useState<{ context: string; sessionId: string; choices: { key: string; label: string }[] } | null>(null)
   const picker = useRef<ProjectPickerHandle>(null)
   const [browsePath, setBrowsePath] = useState<string | null>(null)
-  type PendingStart = { hostId: string; path: string; agent: string }
+  /** A start from the folder browser, waiting for the folder to resolve:
+   *  with the hat and the security values (the mode and the security
+   *  axes) shown when Start was pressed, or `null` for them when the
+   *  catalogue was not known then. */
+  type PendingStart = { hostId: string; path: string; agent: string; shown: { hat: string; security: Record<string, ConfigValue> | null } }
   const [pendingStart, setPendingStart] = useState<PendingStart | null>(null)
   const pendingStartRef = useRef<PendingStart | null>(null)
   const [startHeight, setStartHeight] = useState<number>()
@@ -371,7 +382,7 @@ export default function NewSession() {
       const height = e.currentTarget.getBoundingClientRect().height
       const path = picker.current.chooseShownDirectory()
       if (path === null || host?.connected !== true || !agentName) return
-      const pending = { hostId, path, agent: agentName }
+      const pending: PendingStart = { hostId, path, agent: agentName, shown: { hat: current?.hat_id ?? '', security: context.catalog ? securityValues(config, securityKeys(context.catalog)) : null } }
       setStartHeight(height)
       pendingStartRef.current = pending
       setPendingStart(pending)
@@ -546,8 +557,21 @@ export default function NewSession() {
       cancelPendingStart()
       return
     }
-    if (canStart && form.current) {
+    // The folder and its hat are settled only now: the start goes only with
+    // the hat and the security values that were shown when Start was
+    // pressed. Decided once the folder's catalogue is known (or known to be
+    // unavailable); otherwise the settings open as they are now, and the
+    // start waits for another Start.
+    if (canStart && form.current && current && context.state !== 'loading') {
       clearPendingStart()
+      const { shown } = pendingStart
+      const keys = new Set(['mode', ...Object.keys(shown.security ?? {}), ...(context.catalog ? securityKeys(context.catalog) : [])])
+      const now = securityValues(config, keys)
+      const held = shown.security === null ? 'The session settings were not known when Start was pressed: check them and start again.'
+        : current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
+        : [...keys].some(key => now[key] !== shown.security![key]) ? 'The session settings for this folder differ from those shown: check them and start again.'
+        : null
+      if (held !== null) { setError(held); setExpanded(true); return }
       void launch(form.current)
     }
   })
