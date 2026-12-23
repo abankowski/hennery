@@ -3772,6 +3772,57 @@ async fn a_session_opens_by_entries_with_a_broken_index_and_says_so_when_it_cann
     assert_eq!(by_turns.items.last().unwrap().id, "tn:0");
 }
 
+/// The index task's scan goes on after a session it stopped for is up:
+/// at a start with many sessions behind the index, each longer than a
+/// batch, every one is indexed in one go, not one per round of
+/// `SCAN_EVERY`.
+#[tokio::test]
+async fn the_scan_indexes_every_session_behind_without_waiting_for_the_next_round() {
+    let collector = Collector::start().await;
+    let owner = collector.owner();
+    let sessions = ["a", "b", "c"];
+    for id in sessions {
+        collector.session(&owner, id);
+        collector.write(&owner, id, "user_turn", &turn("t1"));
+        let mut conn = collector.conn();
+        let tx = conn.transaction().unwrap();
+        for n in 0..hennery_sessions::history::BATCH + 50 {
+            tx.execute(
+                "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
+                 VALUES (?1, NULL, 'acp_update', ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?3)",
+                params![id, tool(&format!("c{n}"), "completed").to_string(), owner],
+            )
+            .unwrap();
+        }
+        tx.commit().unwrap();
+    }
+    // Nothing rang for them: only the scan finds them, as at a start.
+    let task = hennery_sessions::history::after_startup(&collector.state);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let store = &collector.state.store;
+        let done = sessions.iter().all(|id| {
+            store
+                .index_state(id)
+                .unwrap()
+                .is_some_and(|state| state.indexed_to == store.revision(id).unwrap())
+        });
+        if done {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the scan waited for its next round: {:?}",
+            sessions
+                .iter()
+                .map(|id| store.index_state(id).unwrap().map(|s| s.indexed_to))
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    task.abort();
+}
+
 /// An open question is on every entry page: among its items where the
 /// page holds it, pinned where it does not, as the store has it.
 #[tokio::test]

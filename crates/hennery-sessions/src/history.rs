@@ -1204,7 +1204,10 @@ pub fn scan_step(store: &Store, skip: &[String], budget: u32) -> Result<Scan> {
 /// Called once when the collector starts: catch every session up, newest
 /// first, then keep each up as the hub rings for it, until
 /// `state.shutdown`. A session whose indexing fails is logged and left
-/// alone for `RETRY_AFTER`; the others go on.
+/// alone for `RETRY_AFTER`; the others go on. A scan a rung session
+/// interrupts goes on as soon as the rung sessions are up, not at the
+/// next round: the backfill of many sessions takes minutes, not a round
+/// of `SCAN_EVERY` per session.
 pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
     let state = state.clone();
     tokio::spawn(async move {
@@ -1234,7 +1237,8 @@ pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
                 }
             }
             if scan {
-                scan = false;
+                // Stays on until the scan finds nothing more to do: a
+                // session rung meanwhile only interrupts it.
                 loop {
                     if state.shutdown.is_cancelled() {
                         return;
@@ -1257,13 +1261,18 @@ pub fn after_startup(state: &AppState) -> tokio::task::JoinHandle<()> {
                             tracing::warn!(session = %session, "the transcript index failed: {err:#}");
                             queue.failed.insert(session, Instant::now());
                         }
-                        Ok(Ok(Scan::Done)) => break,
+                        Ok(Ok(Scan::Done)) => {
+                            scan = false;
+                            break;
+                        }
                         Ok(Err(err)) => {
                             tracing::warn!("the transcript index scan failed: {err:#}");
+                            scan = false;
                             break;
                         }
                         Err(err) => {
                             tracing::error!("the transcript index scan panicked: {err}");
+                            scan = false;
                             break;
                         }
                     }
