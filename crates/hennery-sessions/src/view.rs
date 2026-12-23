@@ -719,15 +719,23 @@ pub(crate) fn read_entry_page_in(
         Some((entry, group)) => store.page_turn_in(conn, id, group, *entry)?,
         None => None,
     };
-    let before = match (&first, older) {
-        (Some((entry, _)), true) => Some(encode_cursor(&EntryCursor {
+    // The cursor of the page before: at the first entry held, or, for a
+    // page from past the end that holds nothing, at the end, so a page
+    // that is `older` always has one.
+    let before_at = match (&first, older, at) {
+        (Some((entry, _)), true, _) => Some(*entry),
+        (None, true, EntryAt::From(from)) => Some(from.min(state.next_entry)),
+        _ => None,
+    };
+    let before = match before_at {
+        Some(entry) => Some(encode_cursor(&EntryCursor {
             v: ENTRY_CURSOR_VERSION,
             s: id.to_string(),
             f: state.fold_version,
             g: state.generation,
-            b: *entry,
+            b: entry,
         })?),
-        _ => None,
+        None => None,
     };
     // The open questions the page does not hold, each as the store has
     // it (never one left out, up to the cap: the security review's B-2).

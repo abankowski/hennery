@@ -3756,13 +3756,29 @@ async fn an_entry_page_from_an_entry_on_reads_the_start_without_walking_back() {
         back.items.iter().map(|item| item.entry).collect::<Vec<_>>(),
         [Some(1), Some(2), Some(3)]
     );
-    // From past the end: nothing, with everything older.
+    // From past the end: nothing, with everything older, and a cursor to
+    // the entries before, as every page that is `older` has (the client
+    // takes a page with none for no page by entries).
     let past = collector
-        .entry_page("s", &format!("?entries=3&from={}", whole.len() + 1))
+        .entry_page("s", &format!("?entries=3&from={}", whole.len() + 10))
         .await;
     assert!(past.items.is_empty());
     assert!(past.older);
     assert!(past.turn.is_none());
+    let last = collector
+        .entry_page(
+            "s",
+            &format!(
+                "?entries=3&before={}",
+                past.before.clone().expect("a cursor when older")
+            ),
+        )
+        .await;
+    let n = whole.len() as i64;
+    assert_eq!(
+        last.items.iter().map(|item| item.entry).collect::<Vec<_>>(),
+        [Some(n - 2), Some(n - 1), Some(n)]
+    );
     for query in ["?entries=3&from=0", "?entries=3&from=x", "?entries=3&from=1&before=x"] {
         let resp = collector
             .client()
