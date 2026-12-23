@@ -3,20 +3,28 @@ import '../styles/launch.css'
 import LaunchConfig, { requestFor } from '../components/LaunchConfig'
 import { SourcePolicyPrediction } from '../components/McpSourcePolicy'
 import { sourcePolicyFor } from '../lib/mcpSourcePolicy'
-import { useLaunchContext } from '../components/CatalogContext'
+import { useLaunchContext, type LaunchContext } from '../components/CatalogContext'
 import { allHatsDefaults, sessionDefaults } from '../api/defaults'
 import { runtimeCatalog } from '../api/delegation'
 import { useAccentStyle } from '../lib/theme'
 import { useRegisterContext } from '../app-actions'
 import { confirmStart, rememberConfigurationReview } from '../lib/start'
-import { fieldsOf, flatConfig, securityKeys, supports, type Picks } from '../lib/defaults'
+import { fieldsOf, flatConfig, resolveDefaults, securityKeys, supports, type Picks } from '../lib/defaults'
 // New session (frontend spec §7, redesign §6): a first message, a project
 // and its host, the hat the project resolves to, where the session works
 // (the folder, or a new worktree), the agent and its settings, then Start.
-/** The values a request carries for `keys`, by their flat form. */
-function securityValues(config: SessionConfig | null, keys: Iterable<string>): Record<string, ConfigValue> {
-  const flat = flatConfig(config ?? {}), values: Record<string, ConfigValue> = {}
-  for (const key of keys) if (flat[key] !== undefined) values[key] = flat[key]
+/** The security values the request composed from `context` and `picks`
+ *  carries: the mode and the security axes when the catalogue is known,
+ *  the agent's own defaults among them only `withAgentDefaults`; every
+ *  value but the model and the protocol when it is not. */
+function securityValues(context: LaunchContext, picks: Picks, withAgentDefaults: boolean): Record<string, ConfigValue> {
+  const flat = flatConfig(requestFor(context, picks) ?? {}), values: Record<string, ConfigValue> = {}
+  if (!context.catalog) {
+    for (const [key, value] of Object.entries(flat)) if (key !== 'model' && key !== 'protocol') values[key] = value
+    return values
+  }
+  const { sources } = resolveDefaults(context.catalog, context.defaults?.config ?? {}, picks, context.shared?.config ?? {})
+  for (const key of securityKeys(context.catalog)) if (flat[key] !== undefined && (withAgentDefaults || sources[key] !== 'Agent default')) values[key] = flat[key]
   return values
 }
 /** The keys whose value differs between two requests, by their flat form. */
@@ -146,9 +154,10 @@ export default function NewSession() {
   const [browsePath, setBrowsePath] = useState<string | null>(null)
   /** A start from the folder browser, waiting for the folder to resolve:
    *  with the hat and the security values (the mode and the security
-   *  axes) shown when Start was pressed, or `null` for them when the
-   *  catalogue was not known then. */
-  type PendingStart = { hostId: string; path: string; agent: string; shown: { hat: string; security: Record<string, ConfigValue> | null } }
+   *  axes) shown when Start was pressed. `full` when the catalogue was
+   *  known then, so the agent's own defaults were among them; else the
+   *  saved values alone were shown, and only they are compared. */
+  type PendingStart = { hostId: string; path: string; agent: string; shown: { hat: string; security: Record<string, ConfigValue>; full: boolean } }
   const [pendingStart, setPendingStart] = useState<PendingStart | null>(null)
   const pendingStartRef = useRef<PendingStart | null>(null)
   const [startHeight, setStartHeight] = useState<number>()
@@ -382,7 +391,7 @@ export default function NewSession() {
       const height = e.currentTarget.getBoundingClientRect().height
       const path = picker.current.chooseShownDirectory()
       if (path === null || host?.connected !== true || !agentName) return
-      const pending: PendingStart = { hostId, path, agent: agentName, shown: { hat: current?.hat_id ?? '', security: context.catalog ? securityValues(config, securityKeys(context.catalog)) : null } }
+      const pending: PendingStart = { hostId, path, agent: agentName, shown: { hat: current?.hat_id ?? '', security: securityValues(context, picks, context.catalog !== null), full: context.catalog !== null } }
       setStartHeight(height)
       pendingStartRef.current = pending
       setPendingStart(pending)
@@ -565,11 +574,10 @@ export default function NewSession() {
     if (canStart && form.current && current && context.state !== 'loading') {
       clearPendingStart()
       const { shown } = pendingStart
-      const keys = new Set(['mode', ...Object.keys(shown.security ?? {}), ...(context.catalog ? securityKeys(context.catalog) : [])])
-      const now = securityValues(config, keys)
-      const held = shown.security === null ? 'The session settings were not known when Start was pressed: check them and start again.'
-        : current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
-        : [...keys].some(key => now[key] !== shown.security![key]) ? 'The session settings for this folder differ from those shown: check them and start again.'
+      const now = securityValues(context, picks, shown.full)
+      const keys = new Set([...Object.keys(shown.security), ...Object.keys(now)])
+      const held = current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
+        : [...keys].some(key => now[key] !== shown.security[key]) ? 'The session settings for this folder differ from those shown: check them and start again.'
         : null
       if (held !== null) { setError(held); setExpanded(true); return }
       void launch(form.current)

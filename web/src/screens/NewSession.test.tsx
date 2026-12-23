@@ -167,6 +167,27 @@ it.each(['hat', 'mode'] as const)('a browse pending start does not go when the f
   expect(screen.queryByText('Preparing session…', { exact: true })).toBeNull()
 })
 
+it('a browse pending start pressed while the catalogue still loads goes once the folder resolves, the saved values being the same', async () => {
+  const path = '/srv/work/cat/child'
+  const server = mount({
+    'POST /api/hats/resolve': [json(200, RESOLVED), json(200, { ...RESOLVED, canonical: path })],
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat': json(200, { path: RESOLVED.canonical, entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcat%2Fchild': json(200, { path, parent: RESOLVED.canonical, entries: [], truncated: false }),
+    // The catalogue of the folder browsed from never comes; the folder chosen has one.
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': () => new Promise<Response>(() => {}),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat%2Fchild': base()['GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat'],
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path }))
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
+})
+
 function base(): Record<string, Answer | Answer[]> {
   const config_options = [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }] }]
   const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', config_options, defaults: {}, security: { known: true, axes: {} } }
