@@ -321,6 +321,17 @@ struct PageParams {
     limit: Option<String>,
     entries: Option<String>,
     before: Option<String>,
+    from: Option<String>,
+}
+
+/// Where an entry page is read: the session's last entries, those before
+/// a cursor, or those from an entry on (`?from=`, the session's start
+/// with `from=1`).
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum EntryAt<'a> {
+    Last,
+    Before(&'a str),
+    From(i64),
 }
 
 /// `GET /api/view/sessions/{id}` (A2): whole groups of the session's items,
@@ -344,18 +355,36 @@ async fn page(State(state): State<AppState>, Path(id): Path<String>, Query(param
             Ok(entries) => entries.clamp(1, PAGE_MAX_ENTRIES),
             Err(_) => return error(StatusCode::BAD_REQUEST, "invalid", "entries must be a whole number"),
         };
+        let from = match params.from.as_deref() {
+            None => None,
+            Some(_) if params.before.is_some() => {
+                return error(
+                    StatusCode::BAD_REQUEST,
+                    "invalid",
+                    "from and before cannot both be given",
+                );
+            }
+            Some(from) => match from.parse::<i64>() {
+                Ok(from) if from >= 1 => Some(from),
+                _ => {
+                    return error(
+                        StatusCode::BAD_REQUEST,
+                        "invalid",
+                        "from must be an entry number, 1 or more",
+                    );
+                }
+            },
+        };
         // Catching up and reading are the store's work: off the async
         // threads.
         let (store, session, before) = (state.store.clone(), id.clone(), params.before.clone());
         let read = tokio::task::spawn_blocking(move || {
-            read_entry_page(
-                &store,
-                &session,
-                before.as_deref(),
-                entries,
-                PAGE_MAX_BYTES,
-                ENTRY_PAGE_INDEX_TIME,
-            )
+            let at = match (&before, from) {
+                (Some(before), _) => EntryAt::Before(before.as_str()),
+                (None, Some(from)) => EntryAt::From(from),
+                (None, None) => EntryAt::Last,
+            };
+            read_entry_page(&store, &session, at, entries, PAGE_MAX_BYTES, ENTRY_PAGE_INDEX_TIME)
         })
         .await;
         let read = match read {
@@ -570,10 +599,12 @@ fn decode_cursor(raw: &str) -> Option<EntryCursor> {
     (cursor.v == ENTRY_CURSOR_VERSION).then_some(cursor)
 }
 
-/// A page of `entries` entries, the session's last or those before the
-/// cursor `before`, as `EntryPage`'s JSON. The index is caught up first,
-/// so the page holds every applied event (its `revision`). Past `budget`
-/// bytes of items its oldest are left out (`older`), the newest kept.
+/// A page of `entries` entries at `at`: the session's last, those before
+/// a cursor, or those from an entry on, as `EntryPage`'s JSON. The index
+/// is caught up first, so the page holds every applied event (its
+/// `revision`). Past `budget` bytes of items a page's far end is left
+/// out (`older` for a page read back; a page read from an entry on keeps
+/// its oldest and leaves its newest).
 ///
 /// The session opens whatever the index's state: an index that cannot
 /// be read back is reset and built again (once in
@@ -585,14 +616,12 @@ fn decode_cursor(raw: &str) -> Option<EntryCursor> {
 pub(crate) fn read_entry_page(
     store: &Store,
     id: &str,
-    before: Option<&str>,
+    at: EntryAt<'_>,
     entries: u32,
     budget: usize,
     time: Duration,
 ) -> EntryRead {
-    match crate::history::repairing(store, id, || {
-        read_entry_page_once(store, id, before, entries, budget, time)
-    }) {
+    match crate::history::repairing(store, id, || read_entry_page_once(store, id, at, entries, budget, time)) {
         Ok(page) => {
             if matches!(page, EntryRead::Page(_)) {
                 store.index_fine(id);
@@ -608,7 +637,7 @@ pub(crate) fn read_entry_page(
 fn read_entry_page_once(
     store: &Store,
     id: &str,
-    before: Option<&str>,
+    at: EntryAt<'_>,
     entries: u32,
     budget: usize,
     time: Duration,
@@ -625,7 +654,7 @@ fn read_entry_page_once(
     // page from two.
     let mut conn = store.conn();
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
-    let page = read_entry_page_in(store, &tx, id, before, entries, budget)?;
+    let page = read_entry_page_in(store, &tx, id, at, entries, budget)?;
     tx.commit()?;
     Ok(page)
 }
@@ -635,7 +664,7 @@ pub(crate) fn read_entry_page_in(
     store: &Store,
     conn: &rusqlite::Connection,
     id: &str,
-    before: Option<&str>,
+    at: EntryAt<'_>,
     entries: u32,
     budget: usize,
 ) -> Result<EntryRead> {
@@ -644,9 +673,9 @@ pub(crate) fn read_entry_page_in(
         // answered 404 before this (A1), so only a delete racing it.
         return Ok(EntryRead::BadCursor);
     };
-    let before_entry = match before {
-        None => None,
-        Some(raw) => {
+    let before_entry = match at {
+        EntryAt::Last | EntryAt::From(_) => None,
+        EntryAt::Before(raw) => {
             let Some(cursor) = decode_cursor(raw) else {
                 return Ok(EntryRead::BadCursor);
             };
@@ -659,10 +688,20 @@ pub(crate) fn read_entry_page_in(
             Some(cursor.b)
         }
     };
-    // Newest first, read within the budget (the newest whatever it
-    // weighs) and each written out once: the page never holds an item's
-    // text twice (the security review's 6c).
-    let (rows, older) = store.entries_before_in(conn, id, before_entry, entries, budget)?;
+    // Read within the budget (the far end left out, the near one kept
+    // whatever it weighs) and each written out once: the page never
+    // holds an item's text twice (the security review's 6c). A page read
+    // back comes newest first and is turned round below.
+    let (rows, older, backwards) = match at {
+        EntryAt::From(from) => {
+            let (rows, older) = store.entries_from_in(conn, id, from, entries, budget)?;
+            (rows, older, false)
+        }
+        _ => {
+            let (rows, older) = store.entries_before_in(conn, id, before_entry, entries, budget)?;
+            (rows, older, true)
+        }
+    };
     let mut written: Vec<(i64, String, String)> = Vec::new();
     let mut ids: Vec<String> = Vec::new();
     for row in rows {
@@ -672,7 +711,9 @@ pub(crate) fn read_entry_page_in(
         ids.push(item.id.clone());
         written.push((row.entry, row.group_id, serde_json::to_string(&item)?));
     }
-    written.reverse();
+    if backwards {
+        written.reverse();
+    }
     let first = written.first().map(|(entry, group, _)| (*entry, group.clone()));
     let turn = match &first {
         Some((entry, group)) => store.page_turn_in(conn, id, group, *entry)?,
@@ -2136,6 +2177,7 @@ mod tests {
             Query(PageParams {
                 entries: None,
                 before: None,
+                from: None,
                 before_turn: None,
                 limit: None,
             }),

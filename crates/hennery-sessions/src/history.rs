@@ -321,6 +321,32 @@ impl Store {
     }
 }
 
+/// The entries `rows` gives, in its order: at most `limit`, and no more
+/// than hold within `budget` bytes of stored item text (the first
+/// always); read a row at a time, stopping at the first that does not
+/// fit, so a page costs what it holds. Whether a row was left beyond them.
+fn read_entries(mut rows: rusqlite::Rows<'_>, limit: u32, budget: usize) -> Result<(Vec<Entry>, bool)> {
+    let mut out: Vec<Entry> = Vec::new();
+    let mut bytes = 0;
+    while let Some(row) = rows.next()? {
+        if out.len() >= limit as usize {
+            return Ok((out, true));
+        }
+        let (entry, group_id, item): (i64, String, rusqlite::types::Value) = (row.get(0)?, row.get(1)?, row.get(2)?);
+        let item = unpack(item, &format!("#{entry}"))?;
+        if !out.is_empty() && bytes + item.len() > budget {
+            return Ok((out, true));
+        }
+        bytes += item.len();
+        out.push(Entry {
+            entry,
+            group_id,
+            item: parse_item(&item, &format!("#{entry}"))?,
+        });
+    }
+    Ok((out, false))
+}
+
 /// An entry as read back: its item and its number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Entry {
@@ -968,27 +994,35 @@ impl Store {
             "SELECT entry, group_id, item FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry < ?3
              ORDER BY entry DESC",
         )?;
-        let mut rows = stmt.query(params![self.owner_id(), session_id, before.unwrap_or(i64::MAX)])?;
-        let mut out: Vec<Entry> = Vec::new();
-        let mut bytes = 0;
-        while let Some(row) = rows.next()? {
-            if out.len() >= limit as usize {
-                return Ok((out, true));
-            }
-            let (entry, group_id, item): (i64, String, rusqlite::types::Value) =
-                (row.get(0)?, row.get(1)?, row.get(2)?);
-            let item = unpack(item, &format!("#{entry}"))?;
-            if !out.is_empty() && bytes + item.len() > budget {
-                return Ok((out, true));
-            }
-            bytes += item.len();
-            out.push(Entry {
-                entry,
-                group_id,
-                item: parse_item(&item, &format!("#{entry}"))?,
-            });
-        }
-        Ok((out, false))
+        let rows = stmt.query(params![self.owner_id(), session_id, before.unwrap_or(i64::MAX)])?;
+        read_entries(rows, limit, budget)
+    }
+
+    /// The session's entries from `from` on, oldest first: at most
+    /// `limit`, within `budget` bytes as `entries_before_in` (the oldest
+    /// always), and whether an entry exists before `from`. The way to a
+    /// session's start without walking back to it: its first message.
+    pub(crate) fn entries_from_in(
+        &self,
+        conn: &Connection,
+        session_id: &str,
+        from: i64,
+        limit: u32,
+        budget: usize,
+    ) -> Result<(Vec<Entry>, bool)> {
+        let owner = self.owner_id();
+        let older: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry < ?3)",
+            params![owner, session_id, from],
+            |r| r.get(0),
+        )?;
+        let mut stmt = conn.prepare(
+            "SELECT entry, group_id, item FROM view_entries WHERE owner_id = ?1 AND session_id = ?2 AND entry >= ?3
+             ORDER BY entry ASC",
+        )?;
+        let rows = stmt.query(params![owner, session_id, from])?;
+        let (entries, _) = read_entries(rows, limit, budget)?;
+        Ok((entries, older))
     }
 
     /// The session's item `item_id` as the index last wrote it, with a
@@ -2267,7 +2301,9 @@ mod tests {
         db.store.reset_index("s").unwrap();
         assert!(!db.store.index_session("s", 3).unwrap().done);
         let page = |conn: &Connection| -> Value {
-            match crate::view::read_entry_page_in(&db.store, conn, "s", None, 10, 1 << 20).unwrap() {
+            match crate::view::read_entry_page_in(&db.store, conn, "s", crate::view::EntryAt::Last, 10, 1 << 20)
+                .unwrap()
+            {
                 crate::view::EntryRead::Page(text) => serde_json::from_str(&text).unwrap(),
                 other => panic!("{other:?}"),
             }
@@ -2301,7 +2337,9 @@ mod tests {
                 params![i64::from(BATCH) + 100, db.store.owner_id()],
             )
             .unwrap();
-        let read = |time: Duration| crate::view::read_entry_page(&db.store, "s", None, 10, 1 << 20, time);
+        let read = |time: Duration| {
+            crate::view::read_entry_page(&db.store, "s", crate::view::EntryAt::Last, 10, 1 << 20, time)
+        };
         let crate::view::EntryRead::Building { indexed_to, revision } = read(Duration::ZERO) else {
             panic!("a page before the index is in")
         };

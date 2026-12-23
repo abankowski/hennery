@@ -3701,6 +3701,80 @@ async fn entry_pages_walk_back_to_the_start_and_hold_the_whole_history_once() {
     }
 }
 
+/// A page from an entry on (`?from=`) reads the session's start without
+/// walking back to it: the first page holds the first entries, in order,
+/// and tells the first turn, for its first message; a page from further
+/// on has a cursor to the entries before it; a page from past the end is
+/// empty; `from` below 1, or with `before`, is refused.
+#[tokio::test]
+async fn an_entry_page_from_an_entry_on_reads_the_start_without_walking_back() {
+    let collector = Collector::start().await;
+    let events = collector.recorded(RECORDINGS[0], "s");
+    let whole = whole_history(&events);
+    let first = collector.entry_page("s", "?entries=3&from=1").await;
+    assert!(!first.older);
+    assert!(first.before.is_none());
+    assert_eq!(first.items.len(), 3);
+    assert_eq!(
+        first.items.iter().map(|item| item.entry).collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3)]
+    );
+    for (got, want) in first.items.iter().zip(&whole) {
+        assert_eq!(got.id, want.id);
+    }
+    let turn = first.turn.as_ref().expect("the turn the start is in");
+    let prompt = whole
+        .iter()
+        .find(|item| matches!(&item.body, Body::UserTurn { .. }))
+        .expect("a first prompt");
+    assert_eq!(turn.group_id, prompt.turn_id.clone().unwrap());
+    let Body::UserTurn { content, .. } = &prompt.body else {
+        panic!()
+    };
+    let text = content
+        .iter()
+        .filter_map(|block| match block {
+            StoredBlock::Text { text } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(text.starts_with(&turn.text), "the first turn's text");
+    assert_eq!(first.entries, whole.len() as i64);
+    assert_eq!(first.revision, events.last().unwrap().event_id);
+    // From further on: the entries before are a page back by the cursor.
+    let later = collector.entry_page("s", "?entries=3&from=4").await;
+    assert!(later.older);
+    assert_eq!(
+        later.items.iter().map(|item| item.entry).collect::<Vec<_>>(),
+        [Some(4), Some(5), Some(6)]
+    );
+    let back = collector
+        .entry_page("s", &format!("?entries=3&before={}", later.before.clone().unwrap()))
+        .await;
+    assert_eq!(
+        back.items.iter().map(|item| item.entry).collect::<Vec<_>>(),
+        [Some(1), Some(2), Some(3)]
+    );
+    // From past the end: nothing, with everything older.
+    let past = collector
+        .entry_page("s", &format!("?entries=3&from={}", whole.len() + 1))
+        .await;
+    assert!(past.items.is_empty());
+    assert!(past.older);
+    assert!(past.turn.is_none());
+    for query in ["?entries=3&from=0", "?entries=3&from=x", "?entries=3&from=1&before=x"] {
+        let resp = collector
+            .client()
+            .get(collector.url(&format!("/api/view/sessions/s{query}")))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{query}");
+        assert_eq!(resp.json::<Value>().await.unwrap()["code"], "invalid", "{query}");
+    }
+}
+
 /// A turn far past the group's budget is whole by entries, in pages of
 /// bounded size, while the page by turns elides it as before.
 #[tokio::test]

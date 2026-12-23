@@ -9,9 +9,26 @@ export const LAUNCH_DRAFT = 'hennery.draft.__launcher__'
 
 export interface LauncherDraft { host: string; cwd: string; agent: string; otherName: string; prompt: string; picks: Picks }
 
+/** The draft New Session holds when it is one with a message in it: what
+ *  another screen must not replace unasked. `owner` is who wrote it. */
+export function heldLauncherDraft(): { owner: string; host: string; cwd: string; prompt: string } | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(LAUNCH_DRAFT) ?? 'null') as unknown
+    if (!value || typeof value !== 'object') return null
+    const v = value as Record<string, unknown>
+    if (typeof v.prompt !== 'string' || v.prompt.trim() === '' || typeof v.host !== 'string' || typeof v.cwd !== 'string') return null
+    return { owner: typeof v.owner === 'string' ? v.owner : '', host: v.host, cwd: v.cwd, prompt: v.prompt }
+  } catch { return null }
+}
+
 /** Put a draft there for New Session to open with: a first message in a
- *  project, for an agent. Storage that cannot hold it leaves New Session
- *  empty, which the link still opens. */
-export function writeLauncherDraft(draft: Pick<LauncherDraft, 'host' | 'cwd' | 'agent' | 'prompt'>, owner: string): void {
+ *  project, for an agent. A draft with a message in it that someone else
+ *  wrote (another screen, or New Session itself, for whatever project)
+ *  stays unless `replace`: whether this one was written. Storage that
+ *  cannot hold it leaves New Session empty, which the link still opens. */
+export function writeLauncherDraft(draft: Pick<LauncherDraft, 'host' | 'cwd' | 'agent' | 'prompt'>, owner: string, replace = false): boolean {
+  const held = heldLauncherDraft()
+  if (held && held.owner !== owner && !replace) return false
   try { sessionStorage.setItem(LAUNCH_DRAFT, JSON.stringify({ owner, otherName: '', picks: {}, ...draft })) } catch { /* The link opens the launcher without the message. */ }
+  return true
 }

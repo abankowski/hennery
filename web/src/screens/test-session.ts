@@ -60,8 +60,9 @@ export interface Opts {
   queue?: () => Response
   /** `POST …/config`. */
   config?: (id: string) => Response
-  /** `GET /api/view/sessions/{id}`, before `items`. */
-  page?: (id: string) => Response | undefined
+  /** `GET /api/view/sessions/{id}`, before `items`; `url` has the query
+   *  (`entries`, `before`, `from`). */
+  page?: (id: string, url: URL) => Response | undefined
   /** What a session's detail holds besides an idle, active session. */
   detail?: Partial<SessionDetail> | (() => Response)
   /** `GET /api/sessions/{id}/leftovers`; 404 by default. */
@@ -97,7 +98,7 @@ export function sessionServer(opts: Opts = {}) {
     }
     if ((m = path.match(/^\/api\/view\/sessions\/([^/]+)$/))) {
       const id = decodeURIComponent(m[1])
-      return opts.page?.(id) ?? json({ items: opts.items?.(id) ?? [], older: false, epoch: 'e1', revision: 1 })
+      return opts.page?.(id, new URL(call.path, 'http://h')) ?? json({ items: opts.items?.(id) ?? [], older: false, epoch: 'e1', revision: 1 })
     }
     if (path.startsWith('/api/stream/view/sessions/')) {
       const live = liveStream()

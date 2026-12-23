@@ -123,11 +123,13 @@ One session is an ordered list of items. Each item has:
 - An unknown session, or one the operator may not see, answers 404 on both
   routes. Neither route loads a session's whole history before answering
   (live smoke test, finding F2).
-- `GET /api/view/sessions/{id}?entries=N[&before=<cursor>]` pages the same
-  items by entries instead of by turns (design 2026-12-14, "dynamic
-  history"): the last `N` (at most 1,000) items the session's events ever
-  made, or the `N` before a cursor, oldest first, as `{items, pinned, turn,
-  revision, epoch, older, before, entries, generation, limit}`. `pinned`
+- `GET /api/view/sessions/{id}?entries=N[&before=<cursor>|&from=<entry>]`
+  pages the same items by entries instead of by turns (design 2026-12-14,
+  "dynamic history"): the last `N` (at most 1,000) items the session's
+  events ever made, the `N` before a cursor, or the `N` from an entry on
+  (`from=1`: the session's start, for its first message), oldest first,
+  as `{items, pinned, turn, revision, epoch, older, before, entries,
+  generation, limit}`. `pinned`
   holds the session's open questions wherever their turn is; `turn` tells
   the turn the page's first item is in (`group_id`, the `entry` and clipped
   text of the prompt that started it, `started_at`, `ended_at`,

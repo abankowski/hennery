@@ -50,17 +50,21 @@ export interface EntryPageQuery {
   entries: number
   /** The cursor of the page before one held (`EntryPage.before`). */
   before?: string
+  /** The entry the page starts at, read forward (`1`: the session's
+   *  start); never with `before`. */
+  from?: number
 }
 
 /** `GET /api/view/sessions/{id}?entries=`: the session's last `entries`
- *  entries, or those before the cursor. 503 `index_building` while the
- *  session's index catches up (the page by turns meanwhile), 503
- *  `index_unavailable` when it cannot, 400 `stale_cursor` when the
- *  transcript was renumbered since the cursor was made. */
+ *  entries, those before the cursor, or those from an entry on. 503
+ *  `index_building` while the session's index catches up (the page by
+ *  turns meanwhile), 503 `index_unavailable` when it cannot, 400
+ *  `stale_cursor` when the transcript was renumbered since the cursor was
+ *  made. */
 export function entryPage(client: Client, id: string, q: EntryPageQuery, signal?: AbortSignal): Promise<EntryPage> {
   return client.request<EntryPage>(
     'GET',
-    `/api/view/sessions/${enc(id)}${query({ entries: q.entries, before: q.before })}`,
+    `/api/view/sessions/${enc(id)}${query({ entries: q.entries, before: q.before, from: q.from })}`,
     undefined, { signal },
   )
 }

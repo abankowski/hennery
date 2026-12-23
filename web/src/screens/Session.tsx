@@ -86,7 +86,8 @@ import { useSessionScope } from '../components/SessionScope'
 import { useRegisterAction, useRegisterContext } from '../app-actions'
 import { saveTheme, useAccentStyle } from '../lib/theme'
 import { themeOf } from '../lib/hats'
-import { sessionDetail, sessionLeftovers, takeOver } from '../api/view'
+import type { Client } from '../api/client'
+import { ENTRY_PAGE, entryPage, sessionDetail, sessionLeftovers, takeOver } from '../api/view'
 import { ApiFailure } from '../api/errors'
 import { GoneLeft, GoneLink, leftoversOf } from '../components/SessionGone'
 import { showToast } from '../lib/toasts'
@@ -671,6 +672,19 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.phone-head h1[tabindex]')?.focus())
   }, [s.removed, gone, left, known, id])
 
+  // For "Use <agent> instead" on a failed session: what it was asked, as the
+  // draft of the new start. The unsent draft, else the session's first
+  // message: the first loaded when the store holds the session's start,
+  // read from the transcript's first entries when it does not (a session
+  // that failed long after it began); else the first message queued.
+  const failed = info?.lifecycle === 'failed'
+  const holdsStart = !s.loading && !s.older
+  const unsent = failed ? loadDraft(id) : ''
+  const first = useFirstMessage(client, id, failed && unsent === '' && !s.loading && s.older)
+  const firstMessage = !failed ? '' : unsent
+    || (holdsStart ? textOf(s.items.find(item => item.kind === 'user_turn')?.content) : first)
+    || textOf(s.queue[0]?.content)
+
   if (s.removed) {
     if (gone === null || (gone.own && left.length === 0)) return <div className="session" />
     return (
@@ -682,12 +696,6 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     )
   }
 
-  // For "Use <agent> instead" on a failed session: what it was asked, as the
-  // draft of the new start. The unsent draft, else the first message sent,
-  // else the first message queued.
-  const firstMessage = info?.lifecycle !== 'failed' ? '' : loadDraft(id)
-    || textOf(s.items.find(item => item.kind === 'user_turn')?.content)
-    || textOf(s.queue[0]?.content)
   const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} queuedCount={s.queue.filter(item => item.state === 'queued').length}
     otherAgents={info.lifecycle === 'failed' ? otherAgentsOf(hostOf(hostItems, info.host_id), info.agent) : []} firstMessage={firstMessage} onResume={onResume} />
 
@@ -998,4 +1006,22 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
 /** The text of a message's blocks, joined; empty when there is none. */
 function textOf(content: { type: string; text?: string }[] | undefined): string {
   return (content ?? []).flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n').trim()
+}
+
+/** The session's first message, read once from the first entries of its
+ *  transcript (`?from=1`) when `wanted`: the first prompt among them, or
+ *  the first turn's text. Empty till it is read, and when it cannot be
+ *  (no index): no message is carried over then, rather than a wrong one. */
+function useFirstMessage(client: Client, id: string, wanted: boolean): string {
+  const [text, setText] = useState('')
+  const asked = useRef(false)
+  useEffect(() => {
+    if (!wanted || asked.current) return
+    asked.current = true
+    entryPage(client, id, { entries: ENTRY_PAGE, from: 1 }).then(page => {
+      const prompt = page.items.find(item => item.kind === 'user_turn')
+      setText(prompt ? textOf(prompt.content) : (page.turn?.text ?? ''))
+    }, () => { /* No index to read the start from: nothing carried over. */ })
+  }, [client, id, wanted])
+  return text
 }

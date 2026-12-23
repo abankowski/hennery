@@ -27,11 +27,12 @@ import { hats as fetchHats, resolveHat } from '../api/manage'
 import { namesOf } from '../api/names'
 import { useClient } from '../app-client'
 import { agentLabel } from '../lib/agent'
-import { writeLauncherDraft } from '../lib/launcherDraft'
+import { heldLauncherDraft, writeLauncherDraft } from '../lib/launcherDraft'
 import { newSessionHref } from '../lib/start'
 import type { ProtocolPreference } from '../lib/protocol'
 import { PATH } from '../lib/views'
 import { Link, navigate } from '../router'
+import ConfirmDialog from './ConfirmDialog'
 import type { HeaderInfo } from './SessionHeader'
 import { failureWords, loginSteps, resumeRefusal } from './sessionWords'
 import { Icon } from './ui'
@@ -66,6 +67,8 @@ interface Props {
 export default function SessionFooter({ info, hostName, hostAway = false, queuedCount = 0, otherAgents = [], firstMessage = '', onResume }: Props) {
   const [busy, setBusy] = useState(false)
   const [refusal, setRefusal] = useState<unknown>(null)
+  /** "Use <agent> instead" held back: New Session has a message in it. */
+  const [replacing, setReplacing] = useState<{ agent: string; cwd: string } | null>(null)
   const lifecycle = info.lifecycle
 
   if (lifecycle === 'starting') {
@@ -93,9 +96,23 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
   const noRecord = reason === 'agent_has_no_record'
   const host = hostName ?? 'its host'
 
+  // The first message goes to New Session as its draft. One already there
+  // with a message in it (typed, for another project or this one) is not
+  // replaced unasked; with no message to carry, it is left as it is.
+  const owner = `instead:${info.session_id}`
   const useInstead = (agent: string) => {
-    writeLauncherDraft({ host: info.host_id, cwd: info.cwd, agent, prompt: firstMessage }, `instead:${info.session_id}`)
+    const held = heldLauncherDraft()
+    if (held && held.owner !== owner) {
+      if (firstMessage !== '') return setReplacing({ agent, cwd: held.cwd })
+    } else {
+      writeLauncherDraft({ host: info.host_id, cwd: info.cwd, agent, prompt: firstMessage }, owner)
+    }
     navigate(newSessionHref(info.host_id, info.cwd, agent))
+  }
+  const replace = async () => {
+    if (!replacing) return
+    writeLauncherDraft({ host: info.host_id, cwd: info.cwd, agent: replacing.agent, prompt: firstMessage }, owner, true)
+    navigate(newSessionHref(info.host_id, info.cwd, replacing.agent))
   }
   const instead = lifecycle === 'failed' && otherAgents.map(agent => <button key={agent} type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={() => useInstead(agent)}>Use {agentLabel(agent)} instead</button>)
 
@@ -133,6 +150,11 @@ export default function SessionFooter({ info, hostName, hostAway = false, queued
         )}
         {lifecycle === 'failed' && firstMessage !== '' && otherAgents.length > 0 && <span className="sbar-sub">Your first message is saved for a new start.</span>}
         {reason === 'agent_not_logged_in' && <LoginSteps agent={info.agent} host={host} />}
+        {replacing && (
+          <ConfirmDialog title="Replace the message in New Session?" confirm="Replace" warning action={replace} onClose={() => setReplacing(null)}>
+            <p>New Session holds a message you have not sent, for <bdi>{replacing.cwd}</bdi>. Replacing it with this session’s first message loses it.</p>
+          </ConfirmDialog>
+        )}
         {refusal !== null && (
           <div className="form-error" role="alert">
             <Refusal err={refusal} info={info} host={host} />
