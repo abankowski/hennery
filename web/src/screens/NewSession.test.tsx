@@ -188,6 +188,35 @@ it('a browse pending start pressed while the catalogue still loads goes once the
   expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
 })
 
+it('a browse pending start pressed while the field’s folder still resolves stops, no hat having been shown, and the next Start goes', async () => {
+  const path = '/srv/work/catx/child'
+  const server = mount({
+    // "/srv/work/cat" resolves; "/srv/work/catx", typed after, never does; the folder chosen in the browser does.
+    'POST /api/hats/resolve': (body: unknown) => { const asked = (body as { path?: string }).path; return asked === '/srv/work/catx' ? new Promise<Response>(() => {}) : json(200, { ...RESOLVED, canonical: asked === path ? path : RESOLVED.canonical }) },
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcatx': json(200, { path: '/srv/work/catx', entries: [{ name: 'child' }], truncated: false }),
+    'GET /api/hosts/h1/browse?path=%2Fsrv%2Fwork%2Fcatx%2Fchild': json(200, { path, parent: '/srv/work/catx', entries: [], truncated: false }),
+    'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcatx%2Fchild': base()['GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat'],
+  }, '/new?host=h1&cwd=%2Fsrv%2Fwork%2Fcat')
+  const user = userEvent.setup()
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.type(await projectField(), 'x')
+  await waitFor(() => expect(server.sent.filter(s => s.path === '/api/hats/resolve').at(-1)?.body).toMatchObject({ path: '/srv/work/catx' }))
+  await user.click(screen.getByRole('button', { name: 'Browse' }))
+  const browse = screen.getByRole('group', { name: 'Browse directories' })
+  await user.click(await within(browse).findByRole('button', { name: 'child' }))
+  await within(browse).findByRole('button', { name: 'Use this directory' })
+  await user.click(startButton())
+  const alert = await screen.findByText(/^No hat was shown when Start was pressed/)
+  expect(alert.closest('[role="alert"]')).not.toBeNull()
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(0)
+  expect(await projectField()).toHaveValue(path)
+  // The folder resolved under its hat, shown now: Start goes with it.
+  await waitFor(() => expect(startButton()).toBeEnabled())
+  await user.click(startButton())
+  await waitFor(() => expect(server.sent.find(s => s.path === '/api/sessions')?.body).toMatchObject({ cwd: path }))
+  expect(server.sent.filter(s => s.path === '/api/sessions')).toHaveLength(1)
+})
+
 it.each([['bypass', 0], ['default', 1]] as const)('a browse pending start pressed before the catalogue was known stops when the agent’s own default mode is %s, outside its baseline', async (mode, posts) => {
   const path = '/srv/work/cat/child'
   const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: { mode }, security: { known: true, axes: { mode: ['default'] } }, config_options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: mode, options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }] }

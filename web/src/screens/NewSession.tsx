@@ -580,7 +580,8 @@ export default function NewSession() {
       // not shown either: the start stops when they take the agent outside
       // its permission baseline, or when that baseline is not known.
       const unseen = !shown.full && context.catalog && config ? (!context.catalog.security.known ? 'The agent’s permission baseline for this folder is not known: check the settings and start again.' : securityWarnings(context.catalog, config).length ? 'The settings for this folder give the agent more permission than was shown: check them and start again.' : null) : null
-      const held = current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
+      const held = shown.hat === '' ? 'No hat was shown when Start was pressed: check the settings and start again.'
+        : current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
         : [...keys].some(key => now[key] !== shown.security[key]) ? 'The session settings for this folder differ from those shown: check them and start again.'
         : unseen
       if (held !== null) { setError(held); setExpanded(true); return }
