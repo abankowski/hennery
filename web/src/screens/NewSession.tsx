@@ -13,6 +13,11 @@ import { fieldsOf, flatConfig, securityKeys, supports, type Picks } from '../lib
 // New session (frontend spec §7, redesign §6): a first message, a project
 // and its host, the hat the project resolves to, where the session works
 // (the folder, or a new worktree), the agent and its settings, then Start.
+/** The keys whose value differs between two requests, by their flat form. */
+function changedKeys(shown: SessionConfig | null, fresh: SessionConfig): string[] {
+  const a = flatConfig(shown ?? {}), b = flatConfig(fresh)
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => a[key] !== b[key]).sort()
+}
 // The footer says in one sentence what Start does.
 //
 // - A worktree whose preparation failed is kept (409 `workspace_prep_failed`):
@@ -45,6 +50,7 @@ import type {
   HostItem,
   HostProjects,
   SessionCatalog,
+  SessionConfig,
   SessionItem,
   StartSessionRequest,
   StartSessionResponse,
@@ -340,7 +346,10 @@ export default function NewSession() {
   // goes with the agent, host, project, message and ways as they were chosen.
   const locked = busy || keptBusy
   const ready = !busy && !keptBusy && host?.connected === true && agentName !== '' && current?.exists === true && current.is_dir
-  const canStart = ready && kept === null && (workspace === null || (COMMIT.test(workspace.base) && previewState.profileRead))
+  // Nothing starts before both saved values were read: what the settings
+  // show is what the start composes.
+  const canStart = ready && kept === null && context.read && (workspace === null || (COMMIT.test(workspace.base) && previewState.profileRead))
+  const readError = context.defaultsError ?? context.sharedError ?? null
   const canRequestStart = canStart || pendingStart !== null || (!busy && kept === null && host?.connected === true && agentName !== '' && browsePath !== null)
   const form = useRef<HTMLFormElement>(null)
   function retainClosedStart(sessionId: string) {
@@ -381,14 +390,20 @@ export default function NewSession() {
     let launchConfig = config
     let sessionId: string
     try {
-      // Read hat defaults independently of preview availability before resolving
-      // supported nonsecurity fallbacks and strict security requirements.
-      const defaults = context.defaults ?? await sessionDefaults(client, current!.hat_id, agentName)
-      // The values for all hats are part of what the start composes: without
-      // them nothing starts, as without the hat's.
-      const shared = context.shared ?? await allHatsDefaults(client, agentName).catch(err => { throw new Error(`The values for all hats could not be read: ${messageOf(err)}`) })
+      // The start reads both saved values fresh: a start goes with the
+      // settings shown, so when the fresh values compose something else, the
+      // new settings are shown instead and the start waits for another Start.
+      const [defaults, shared] = await Promise.all([
+        sessionDefaults(client, current!.hat_id, agentName).catch(err => { throw new Error(`The hat's values could not be read: ${messageOf(err)}`) }),
+        allHatsDefaults(client, agentName).catch(err => { throw new Error(`The values for all hats could not be read: ${messageOf(err)}`) }),
+      ])
       const requested = requestFor({ ...context, defaults, shared }, launchPicks)
       if (requested === null) throw new Error('Choose an available session setting before starting.')
+      const changed = changedKeys(config, requested)
+      if (changed.length) {
+        context.adopt?.(defaults, shared)
+        throw new Error(`The saved values changed since they were shown: ${changed.map(key => fieldsOf(context.catalog).find(field => field.key === key)?.option.name ?? key).join(', ')}. Check them and start again.`)
+      }
       launchConfig = requested
       if (!sameLogin()) return
       try { localStorage.setItem('hennery.new-session-worktree', String(workspace !== null)) } catch { /* optional preference */ }
@@ -656,6 +671,7 @@ export default function NewSession() {
             <bdi>{error}</bdi>
           </p>
         )}
+        {readError !== null && !busy && <p className="form-error" role="alert"><bdi>{readError}</bdi> {context.readAgain && <button type="button" className="btn btn-ghost btn-sm" onClick={context.readAgain}>Try again</button>}</p>}
         {startCancelled && <p className="hint" role="status">Start cancelled. Review your choices, then start again.</p>}
         <div>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => navigate(launcherReturn(), { replace: true })}>Cancel</button>

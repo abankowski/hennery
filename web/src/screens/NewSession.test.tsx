@@ -587,12 +587,51 @@ describe('start', () => {
 
   it('does not start when the values for all hats cannot be read, and says so', async () => {
     const server = mount({ 'GET /api/session-defaults?agent=claude': json(503, { code: 'unavailable', message: 'the launcher store is locked' }) })
-    const user = await fill('/srv/work/cat', 'Fix the tests')
-    await waitFor(() => expect(startButton()).toBeEnabled())
-    await user.click(startButton())
+    await fill('/srv/work/cat', 'Fix the tests')
+    // The failure shows without a click, and Start waits for a read that succeeds.
     expect(await screen.findByText(/^The values for all hats could not be read: /)).toBeVisible()
+    expect(startButton()).toBeDisabled()
     expect(posts(server.sent)).not.toContain('/api/sessions')
     expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
+  })
+
+  it('cannot start before the saved values were read, and starts once they were', async () => {
+    let release!: () => void
+    const held = new Promise<Response>(resolve => { release = () => resolve(json(200, { agent: 'claude', revision: 3, config: { mode: 'bypass' } })) })
+    const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: {}, security: { known: true, axes: {} }, config_options: [{ id: 'mode', name: 'Mode', type: 'select', currentValue: 'default', options: [{ value: 'default', name: 'Default' }, { value: 'bypass', name: 'Bypass' }] }] }
+    const server = mount({
+      'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': json(200, catalog),
+      'GET /api/session-defaults?agent=claude': [() => held, json(200, { agent: 'claude', revision: 3, config: { mode: 'bypass' } })],
+    })
+    const user = await fill('/srv/work/cat', 'Fix the tests')
+    await screen.findByRole('button', { name: 'Session settings' })
+    expect(startButton()).toBeDisabled()
+    await act(async () => { release(); await held })
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('Bypass')
+    await user.click(startButton())
+    await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+    expect(server.sent.find(s => s.path === '/api/sessions')?.body).toEqual({ host_id: 'h1', agent: 'claude', cwd: '/srv/work/cat', mode: 'bypass' })
+  })
+
+  it('a start whose fresh read differs from the settings shown shows the new ones and waits for another Start', async () => {
+    const catalog = { agent: 'claude', adapter_revision: 'test', freshness: 'fresh', defaults: {}, security: { known: true, axes: {} }, config_options: [{ id: 'model', name: 'Model', type: 'select', currentValue: 'a', options: [{ value: 'a', name: 'A' }, { value: 'b', name: 'B' }] }] }
+    const server = mount({
+      'GET /api/hosts/h1/runtime-catalog?agent=claude&cwd=%2Fsrv%2Fwork%2Fcat': json(200, catalog),
+      'GET /api/session-defaults?agent=claude': [json(200, { agent: 'claude', revision: 1, config: { model: 'a' } }), json(200, { agent: 'claude', revision: 2, config: { model: 'b' } })],
+    })
+    const user = await fill('/srv/work/cat', 'Fix the tests')
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('A')
+    await user.click(startButton())
+    expect(await screen.findByText(/^The saved values changed since they were shown/)).toBeVisible()
+    expect(posts(server.sent)).not.toContain('/api/sessions')
+    expect(screen.getByRole('button', { name: 'Session settings' })).toHaveTextContent('B')
+    expect(screen.getByLabelText(/^First message/)).toHaveValue('Fix the tests')
+    await waitFor(() => expect(startButton()).toBeEnabled())
+    await user.click(startButton())
+    await waitFor(() => expect(location.pathname).toBe('/sessions/s-1'))
+    expect(server.sent.find(s => s.path === '/api/sessions')?.body).toEqual({ host_id: 'h1', agent: 'claude', cwd: '/srv/work/cat', model: 'b' })
   })
 
   it('a start whose delivery is unknown opens its session with a notice and keeps the prompt', async () => {
