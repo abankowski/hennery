@@ -28,7 +28,11 @@
 //! Its tables are a schema component of their own (`COMPONENT`,
 //! `hennery_kernel::db::migrate_component`): a binary from before it opens
 //! the database as ever and leaves them be, and one from after rebuilds a
-//! session whose `fold_version` is not its own.
+//! session whose `fold_version` is not its own. What the older binary
+//! does meanwhile is caught up with afterwards: events it stored are
+//! indexed (`indexed_to` is behind them), and the index of a session it
+//! deleted, which it does not know to clear, is forgotten at the next
+//! start (`Store::sweep_history`).
 
 use crate::AppState;
 use crate::store::Store;
@@ -303,6 +307,37 @@ impl Store {
     /// make `events`.
     pub(crate) fn migrate_history(conn: &mut Connection) -> Result<()> {
         hennery_kernel::db::migrate_component(conn, COMPONENT, MIGRATIONS)
+    }
+
+    /// At `open`, after the migrations: forget the index of every session
+    /// that is deleted or gone. A binary from before the component,
+    /// deleting a session, leaves its entries behind (the cascade from
+    /// `events` clears `view_entry_events` only), so after a return to an
+    /// older version and back, a deleted session's transcript would still
+    /// be in the database until this.
+    pub(crate) fn sweep_history(conn: &mut Connection, owner: &str) -> Result<()> {
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let orphans: Vec<String> = tx
+            .prepare(
+                "SELECT DISTINCT session_id FROM (
+                     SELECT session_id FROM view_index_state WHERE owner_id = ?1
+                     UNION SELECT session_id FROM view_entries WHERE owner_id = ?1
+                     UNION SELECT session_id FROM view_entry_events WHERE owner_id = ?1)
+                 WHERE session_id NOT IN (SELECT id FROM sessions WHERE owner_id = ?1 AND lifecycle <> 'deleted')",
+            )?
+            .query_map([owner], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        for session in &orphans {
+            Self::delete_history_in(&tx, owner, session)?;
+        }
+        if !orphans.is_empty() {
+            tracing::info!(
+                sessions = orphans.len(),
+                "forgot the transcript index of deleted sessions"
+            );
+        }
+        tx.commit()?;
+        Ok(())
     }
 
     /// The session's part of a delete, on its transaction, before its
@@ -1375,6 +1410,48 @@ mod tests {
         assert!(db.store.catch_up("s").unwrap().done);
         assert_eq!(db.state("s").generation, before.generation + 1);
         same("rebuilt", &db.entries("s"), &db.whole("s"));
+    }
+
+    /// A binary from before the component deleted a session (its events
+    /// and row went, or its row became a tombstone) and left the entries:
+    /// the next start forgets them, and keeps every other session's.
+    #[test]
+    fn a_start_forgets_the_index_of_sessions_an_older_binary_deleted() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "tombstone");
+        db.recorded(RECORDINGS[1], "gone");
+        db.recorded(RECORDINGS[0], "kept");
+        for session in ["tombstone", "gone", "kept"] {
+            assert!(db.store.catch_up(session).unwrap().done);
+        }
+        let kept = db.entries("kept");
+        let conn = db.conn();
+        conn.execute_batch(
+            "DELETE FROM events WHERE session_id IN ('tombstone', 'gone');
+             UPDATE sessions SET lifecycle = 'deleted' WHERE id = 'tombstone';
+             DELETE FROM sessions WHERE id = 'gone';",
+        )
+        .unwrap();
+        let rows = |table: &str, session: &str| -> i64 {
+            conn.query_row(
+                &format!("SELECT COUNT(*) FROM {table} WHERE session_id = ?1"),
+                [session],
+                |r| r.get(0),
+            )
+            .unwrap()
+        };
+        assert!(rows("view_entries", "tombstone") > 0 && rows("view_entries", "gone") > 0);
+        drop(db.store);
+        let store = Store::open(&db.path).unwrap();
+        for session in ["tombstone", "gone"] {
+            for table in ["view_index_state", "view_entries", "view_entry_events"] {
+                assert_eq!(rows(table, session), 0, "{table} of {session}");
+            }
+        }
+        assert_eq!(store.index_state("kept").unwrap().unwrap().generation, 1);
+        let mut after = store.entries_before("kept", None, u32::MAX).unwrap();
+        after.reverse();
+        assert_eq!(after, kept);
     }
 
     #[test]
