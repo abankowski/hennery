@@ -6,7 +6,9 @@ import { SourcePolicySelect, sourcePolicyLabel } from './McpSourcePolicy'
 
 export function sourceAgents(hat: HatItem | undefined, hosts: HostItem[] | null): string[] {
   return [...new Set(['claude', 'codex', ...Object.keys(hat?.mcp_source_overrides ?? {}),
-    ...(hosts ?? []).filter(h => !h.revoked_at).flatMap(h => [...Object.keys(h.mcp_delivery ?? {}), ...Object.keys(h.mcp_source_policies ?? {})])])]
+    ...(hosts ?? []).filter(h => !h.revoked_at).flatMap(h => [...Object.keys(h.mcp_delivery ?? {}), ...Object.keys(h.mcp_source_policies ?? {}),
+      // An agent on for a host (redesign 2026-12 §9.1): Grok beside Claude and Codex.
+      ...(h.agents ?? []).filter(r => r.enabled).map(r => r.agent)])])]
 }
 
 export default function AgentSourcePolicies({ hat, hosts, patch, onChange }: {

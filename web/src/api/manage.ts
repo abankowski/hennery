@@ -38,6 +38,12 @@ export function updateHost(client: Client, hostId: string, change: UpdateHostReq
   return client.request('PATCH', `/api/hosts/${id(hostId)}`, change)
 }
 
+/** Turn an agent on or off for a host (redesign 2026-12 §9.1): the name
+ *  and the switch, nothing else. Step-up. */
+export function setHostAgent(client: Client, hostId: string, agent: string, enabled: boolean): Promise<HostItem> {
+  return client.request('PUT', `/api/hosts/${id(hostId)}/agents/${id(agent)}`, { enabled })
+}
+
 /** Step-up. */
 export function revokeHost(client: Client, hostId: string): Promise<HostItem> {
   return client.request('DELETE', `/api/hosts/${id(hostId)}`)

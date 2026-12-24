@@ -14,7 +14,7 @@ import type { SessionSummary } from '../generated/view'
 import { commandHint, matchSpans, recentSessions, registeredCommands } from '../lib/commands'
 import { needsOperator, statusOf } from '../lib/status'
 import { relTime } from '../lib/time'
-import { LABEL, SETTINGS_VIEWS, type View } from '../lib/views'
+import { isAgentView, LABEL, SETTINGS_VIEWS, type View } from '../lib/views'
 import { match, navigate, useLocation } from '../router'
 import { useMediaQuery } from '../hooks/useMediaQuery'
 import { restoreCommandFocus } from '../hooks/useShortcuts'
@@ -23,14 +23,14 @@ import { Icon, Keycap, useModalLayer, type IconName } from './ui'
 
 interface SearchState { key: string; rows: SessionSummary[]; cursor?: string; loading: boolean; error?: string }
 interface Result { id: string; label: string; provisional: boolean; unseen: boolean; hint: string; detail: string; meta: string; icon: ReactNode; run: () => void }
-const PAGE_ICON: Partial<Record<View, IconName>> = { 'needs-you': 'hand-raised', work: 'list-bullet', sessions: 'chat-bubble-left-right', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'light-bulb', hats: 'rectangle-stack', claude: 'command-line', codex: 'code-bracket', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'code-bracket', collector: 'server' }
+const PAGE_ICON: Partial<Record<View, IconName>> = { 'needs-you': 'hand-raised', work: 'list-bullet', sessions: 'chat-bubble-left-right', hosts: 'server-stack', mcp: 'puzzle-piece', skills: 'light-bulb', hats: 'rectangle-stack', claude: 'command-line', codex: 'code-bracket', grok: 'cpu-chip', apps: 'share', settings: 'adjustments-horizontal', browser: 'computer-desktop', limits: 'clock', worktrees: 'code-bracket', collector: 'server' }
 const ACTION_ICON: Partial<Record<AppActionId, IconName>> = { 'add-host': 'server-stack', 'new-session': 'plus-circle', 'rename-session': 'pencil' }
 /** A page's name in Go to: the Settings pages read "Settings, session limits". */
 export function pageLabel(view: View): string {
   const label = LABEL[view]
   if (view === 'settings' || !SETTINGS_VIEWS.includes(view)) return label
   // A proper name (an agent's, an initialism) keeps its capital.
-  return `Settings, ${view === 'claude' || view === 'codex' || /^[A-Z]{2}/.test(label) ? label : label[0].toLowerCase() + label.slice(1)}`
+  return `Settings, ${isAgentView(view) || /^[A-Z]{2}/.test(label) ? label : label[0].toLowerCase() + label.slice(1)}`
 }
 /** "Acme, now": the hat, the host where two rows would otherwise be alike, and the time. */
 function whenLabel(iso: string, now: number) { return relTime(iso, now).replace(/^just now$/, 'now').replace(/ ago$/, '') }

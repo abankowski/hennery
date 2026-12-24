@@ -66,6 +66,8 @@ describe('the host list', () => {
     const laptop = await screen.findByRole('listitem', { name: 'laptop' })
     expect(within(laptop).getByText('Online')).toBeInTheDocument()
     expect(within(laptop).getByTitle('linux-x64')).toHaveTextContent(/^Linux, paired /)
+    // From before the agents' reports: the two built-in profiles.
+    expect(within(laptop).getByText('Runs Claude, Codex')).toBeInTheDocument()
     await waitFor(() => expect(within(laptop).getAllByText('Personal').length).toBeGreaterThan(0))
     const build = card('build box')
     expect(within(build).getByText('Offline')).toBeInTheDocument()
@@ -81,6 +83,19 @@ describe('the host list', () => {
     await userEvent.keyboard('{Escape}')
     expect(within(laptop).queryByRole('menu')).toBeNull()
     expect(more(laptop)).toHaveFocus()
+  })
+
+  it('says which agents each host runs, from its own report (redesign 2026-12 §9.1)', async () => {
+    const report = (agent: string, enabled: boolean, state: 'off' | 'ready' | 'downloading') => ({ agent, enabled, state, auth: 'unknown' as const, own_cli: false, mcp_isolation: 'none' as const, runtime_profile: 'generic' as const })
+    open({
+      'GET /api/hosts': json(200, [
+        host({ host_id: 'host-1', name: 'laptop', agents: [report('claude', true, 'ready'), report('codex', false, 'off'), report('grok', true, 'ready')] }),
+        host({ host_id: 'host-2', name: 'build box', agents: [report('claude', true, 'downloading')] }),
+      ]),
+    })
+    const laptop = await screen.findByRole('listitem', { name: 'laptop' })
+    expect(within(laptop).getByText('Runs Claude, Grok')).toBeInTheDocument()
+    expect(within(card('build box')).getByText('Runs no agent')).toBeInTheDocument()
   })
 
   it('tells which host runs an older Hennery, without worktrees and file attachments', async () => {

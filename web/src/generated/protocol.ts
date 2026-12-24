@@ -776,6 +776,61 @@ export type SkillFailed = { id: string, reason: SkillFailure,
 agent?: string | undefined, };
 
 /**
+ * Where one agent of a host stands (redesign 2026-12 §9.1), as the host
+ * reports it in `agents`.
+ */
+export type AgentReport = { agent: string,
+/**
+ * Its switch on this host.
+ */
+enabled: boolean, state: AgentState,
+/**
+ * Bytes of the download while `downloading`.
+ */
+progress?: AgentProgress,
+/**
+ * The version it runs or would run; none for an operator's own CLI.
+ */
+version?: string | undefined,
+/**
+ * Bytes to download before it can be turned on; none once installed.
+ */
+download_size?: number | undefined,
+/**
+ * Whether it is signed in, as far as the host saw.
+ */
+auth: AgentAuth,
+/**
+ * It runs the operator's own program (`--use-cli`), not the pinned one.
+ */
+own_cli: boolean,
+/**
+ * How it isolates MCP servers, as `hello.mcp_isolation` would say.
+ */
+mcp_isolation: McpIsolation, runtime_profile: RuntimeProfile,
+/**
+ * Why it failed or cannot be launched, in the host's words.
+ */
+note?: string | undefined, };
+
+/**
+ * An agent's state on a host (redesign 2026-12 §9.1). Lenient: a state
+ * this build does not know reads as `failed`.
+ */
+export type AgentState = "off" | "downloading" | "ready" | "failed";
+
+/**
+ * Whether an agent is signed in on its host: `unknown` until the host
+ * saw it answer or refuse.
+ */
+export type AgentAuth = "ok" | "missing" | "unknown";
+
+/**
+ * How far an agent's download is.
+ */
+export type AgentProgress = { done: number, total: number, };
+
+/**
  * The handler type. Only `command` exists: any other `type` value is a
  * deserialisation error.
  */
@@ -2496,6 +2551,13 @@ source_commit: string | null, };
  * shown as `default_hat_only`.
  */
 export type McpAgentDelivery = "isolated" | "default_hat_only";
+
+/**
+ * `PUT /api/hosts/{id}/agents/{agent}` (redesign 2026-12 §9.1): the switch
+ * alone. The host takes the program, its version and source from its own
+ * manifest; nothing else is sent.
+ */
+export type SetHostAgentRequest = { enabled: boolean, };
 
 /**
  * What a session's latest start or resume was given (plan 8e decision

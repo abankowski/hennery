@@ -8390,6 +8390,19 @@
       ],
       "type": "object"
     },
+    "SetHostAgentRequest": {
+      "additionalProperties": false,
+      "description": "`PUT /api/hosts/{id}/agents/{agent}` (redesign 2026-12 §9.1): the switch\nalone. The host takes the program, its version and source from its own\nmanifest; nothing else is sent.",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "enabled"
+      ],
+      "type": "object"
+    },
     "SetIdlePinRequest": {
       "additionalProperties": false,
       "description": "Operator preference for automatic idle parking; explicit Park/Close still work.",

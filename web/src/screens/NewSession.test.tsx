@@ -18,14 +18,13 @@ import { liveStream } from '../test-stream'
 import { completeLogout } from '../pwa/logout'
 import NewSession, { RESOLVE_DEBOUNCE_MS } from './NewSession'
 
-// The agents a test wants `agentsFor` to answer, or `null` for its own.
+// The agents a test wants `agentsOf` to answer, or `null` for its own.
 const agents = vi.hoisted(() => ({ current: null as HostAgentChoices | null }))
 vi.mock('../lib/agents', async (importOriginal) => {
   const real = await importOriginal<typeof import('../lib/agents')>()
   return {
     ...real,
-    agentsFor: (client: Client, hostId: string) =>
-      agents.current ? Promise.resolve(agents.current) : real.agentsFor(client, hostId),
+    agentsOf: (host: Parameters<typeof real.agentsOf>[0]) => agents.current ?? real.agentsOf(host),
   }
 })
 

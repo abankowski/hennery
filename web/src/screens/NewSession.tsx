@@ -72,7 +72,7 @@ import type {
   WorkspacePreparationFailure,
 } from '../generated/protocol'
 import { agentLabel } from '../lib/agent'
-import { agentOptions, agentsFor, type HostAgentChoices } from '../lib/agents'
+import { agentOptions, agentsOf, type HostAgentChoices } from '../lib/agents'
 import { saveDraft } from '../lib/drafts'
 import { isLiteralPath, projectEntries } from '../lib/projects'
 import { LAUNCH_DRAFT, heldLauncherDraft, type LauncherDraft } from '../lib/launcherDraft'
@@ -247,24 +247,16 @@ export default function NewSession() {
   // the agent first (`chooseHost`), so no pick of another host is kept.
   useEffect(() => {
     if (!hostId) return
-    let live = true
     setChoices(null)
-    agentsFor(client, hostId).then(
-      (got) => {
-        if (!live) return
-        const ids = Object.keys(hosts?.find(h => h.host_id === hostId)?.mcp_delivery ?? {})
-        const actual = { ...got, agents: ids.map(id => got.agents.find(a => a.agent === id) ?? { agent: id, available: true, auth: 'unknown' as const, cli: 'given' as const }) }
-        setChoices(actual)
-        const usable = agentOptions(actual.agents).filter((o) => o.disabled === undefined)
-        const wanted = prefill.agent && usable.some(o => o.agent === prefill.agent) ? prefill.agent : null
-        setAgent(current => wanted ?? (usable.some(o => o.agent === current) || (current === OTHER && got.other) ? current : (usable[0]?.agent ?? (got.other ? OTHER : ''))))
-      },
-      (err) => live && setError(messageOf(err)),
-    )
-    return () => {
-      live = false
-    }
-  }, [client, hostId, hosts, prefill.agent])
+    // From the host's own report (redesign 2026-12 §9.1): only the agents
+    // on and ready there, once the hosts are known.
+    if (!hosts) return
+    const got = agentsOf(hosts.find(h => h.host_id === hostId))
+    setChoices(got)
+    const usable = agentOptions(got.agents).filter((o) => o.disabled === undefined)
+    const wanted = prefill.agent && usable.some(o => o.agent === prefill.agent) ? prefill.agent : null
+    setAgent(current => wanted ?? (usable.some(o => o.agent === current) || (current === OTHER && got.other) ? current : (usable[0]?.agent ?? (got.other ? OTHER : ''))))
+  }, [hostId, hosts, prefill.agent])
 
   // The host's projects: the recents of the hat the chosen path resolves to
   // (the browse hat, or host default for All hats, until one is resolved),

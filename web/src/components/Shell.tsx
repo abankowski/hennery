@@ -4,7 +4,7 @@ import { messageOf } from '../api/errors'
 import { useClient } from '../app-client'
 import { useRegisterAction, useRegisterContext, type AppActionId } from '../app-actions'
 import type { CapabilitiesResponse } from '../generated/protocol'
-import { isSettingsView, LABEL, PATH, viewOf, viewsOf, type View } from '../lib/views'
+import { isAgentView, isSettingsView, LABEL, PATH, viewOf, viewsOf, type View } from '../lib/views'
 import { Link, navigate, useLocation, type Route } from '../router'
 import { movedTo } from '../routes'
 import Hats from '../screens/Hats'
@@ -93,7 +93,7 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
       : route.name === 'skills' ? caps.features.includes('skills') ? <Skills hookSets={caps.features.includes('hook_sets')} id={route.id} /> : <Placeholder title="Skills" text="Skills are not part of this deployment." />
       : route.name === 'session' ? <SessionRoute key={route.id} id={route.id ?? ''} work={caps.features.includes('native_work')} /> : null
   return <div className={'app' + (collapsed ? ' app-collapsed' : '') + (route.name === 'session' ? ' app-session' : '')}>
-    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'claude', 'codex', 'settings', 'browser', 'apps', 'limits', 'worktrees', 'collector', 'usage'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && ((view !== 'claude' && view !== 'codex') || caps.features.includes('session_defaults'))} />)}
+    {(['needs-you', 'sessions', 'work', 'new', 'hosts', 'mcp', 'skills', 'hats', 'claude', 'codex', 'grok', 'settings', 'browser', 'apps', 'limits', 'worktrees', 'collector', 'usage'] as const).map(view => <NavigationAction key={view} view={view} enabled={advertised.includes(view) && (view !== 'mcp' || caps.features.includes('mcp_connections')) && (view !== 'skills' || caps.features.includes('skills')) && (!isAgentView(view) || caps.features.includes('session_defaults'))} />)}
     {caps.features.includes('web_push') && <PushForeground />}
     <NavigationRail views={advertised} current={current} collapsed={collapsed} toggle={() => setCollapsed(!collapsed)} />
     <div className="shell">{!['sessions', 'needs-you', 'session', 'more','work'].includes(route.name) && <header className="mtopbar"><span className="mtb-title">{route.name === 'agents' ? agentLabel(route.id) : current ? LABEL[current] : 'hennery'}</span><McpBadge link /></header>}{route.name === 'session' && (scope?.list.counts.waiting ?? 0) > 0 && <div className="session-scope-status"><Link to="/needs-you">Needs you <WaitingBadge /></Link></div>}<main className="main">

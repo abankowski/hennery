@@ -204,12 +204,15 @@ function capabilitiesOf(hosts: unknown, hostId: string | undefined): Capabilitie
 
 /** The host `GET /api/hosts` lists as `hostId`, as far as "Use <agent>
  *  instead" needs it; undefined while unknown. */
-function hostOf(hosts: unknown, hostId: string | undefined): Pick<HostItem, 'mcp_delivery'> | undefined {
+function hostOf(hosts: unknown, hostId: string | undefined): Pick<HostItem, 'agents' | 'mcp_delivery'> | undefined {
   if (hostId === undefined || !Array.isArray(hosts)) return undefined
   for (const entry of hosts as unknown[]) {
     if (!entry || typeof entry !== 'object') continue
     const host = entry as Record<string, unknown>
-    if (host.host_id === hostId) return host.mcp_delivery && typeof host.mcp_delivery === 'object' ? { mcp_delivery: host.mcp_delivery as HostItem['mcp_delivery'] } : {}
+    if (host.host_id === hostId) return {
+      ...(host.mcp_delivery && typeof host.mcp_delivery === 'object' ? { mcp_delivery: host.mcp_delivery as HostItem['mcp_delivery'] } : {}),
+      ...(Array.isArray(host.agents) ? { agents: host.agents as HostItem['agents'] } : {}),
+    }
   }
   return undefined
 }

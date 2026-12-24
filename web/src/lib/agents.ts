@@ -1,13 +1,10 @@
 // Which agents a host can start (frontend spec §7). Everything the New
-// Session form knows about a host's agents comes through `agentsFor`.
-import type { Client } from '../api/client'
-import type { HostItem } from '../generated/protocol'
+// Session form knows about a host's agents comes through `agentsOf`.
+import type { AgentReport, HostItem } from '../generated/protocol'
 import { agentLabel } from './agent'
 
-// LOCAL TYPES: these mirror the shape of 4d's `GET /api/hosts/{id}/agents`
-// (B1-i, shape v2) until its generated types land in
-// `generated/protocol.ts`. Then they are deleted and imported from there;
-// nothing else changes.
+// The host's report of its agents is `HostItem.agents` (redesign 2026-12
+// §9.1); what follows is the picker's own view of it.
 
 /** Whether the agent is signed in on its host: `unknown` when the host has
  *  not checked. */
@@ -32,31 +29,6 @@ export interface AgentInfo {
   note?: string
 }
 
-/** Where a host's agents come from. */
-export type RuntimeSource = 'managed' | 'given'
-
-export interface RuntimeInfo {
-  source: RuntimeSource
-  set_id?: string
-  pinned?: boolean
-  held?: boolean
-}
-
-/** Where a `HostAgents` report comes from. */
-export type AgentsSource = 'none' | 'hello' | 'probe'
-
-/** `GET /api/hosts/{id}/agents[?refresh=1]`: the host's latest report. */
-export interface HostAgents {
-  host_id: string
-  agents: AgentInfo[]
-  runtime?: RuntimeInfo
-  /** RFC 3339; absent with `source: none`. */
-  reported_at?: string
-  source: AgentsSource
-  /** The host is connected and reconciled now. */
-  live: boolean
-}
-
 /** What the form may offer on one host. */
 export interface HostAgentChoices {
   agents: AgentInfo[]
@@ -64,22 +36,53 @@ export interface HostAgentChoices {
   other: boolean
 }
 
-/** The agents to offer on `hostId`.
- *
- *  THE SWITCH POINT: no host reports its agents yet, so today this answers
- *  the two built-in profiles, unchecked (`auth: 'unknown'`, which the
- *  picker allows), plus a name typed by hand. When
- *  `GET /api/hosts/{id}/agents` lands, this becomes
- *  `client.request<HostAgents>('GET', \`/api/hosts/${encodeURIComponent(hostId)}/agents\`)`
- *  mapped to `{agents: answer.agents, other: true}`; nothing else changes. */
-export async function agentsFor(client: Client, hostId: string): Promise<HostAgentChoices> {
-  void client
-  void hostId
+/** What a host reports of an agent, as the picker and the pages read it
+ *  (redesign 2026-12 §9.1): a host from before the reports (no `agents`)
+ *  runs what its `mcp_delivery` names, else the two built-in profiles. */
+export function reportsOf(host: Pick<HostItem, 'agents' | 'mcp_delivery'> | undefined): AgentReport[] {
+  if (host?.agents) return host.agents
+  const names = Object.keys(host?.mcp_delivery ?? {})
+  return (names.length > 0 ? names : ['claude', 'codex']).map(agent => ({
+    agent, enabled: true, state: 'ready' as const, auth: 'unknown' as const, own_cli: false,
+    mcp_isolation: host?.mcp_delivery?.[agent] === 'isolated' ? 'claude_strict' as const : 'none' as const, runtime_profile: 'unknown' as const,
+  }))
+}
+
+/** Whether `report` can start a session now: on and ready. */
+export function launchable(report: AgentReport): boolean {
+  return report.enabled && report.state === 'ready'
+}
+
+/** The agents a host can start, by name. */
+export function agentsRunning(host: Pick<HostItem, 'agents' | 'mcp_delivery'> | undefined): string[] {
+  return reportsOf(host).filter(launchable).map(r => r.agent)
+}
+
+/** The hosts where `agent` is on (ready, downloading or failed, not off):
+ *  "Off" in the menu while there is none. */
+export function hostsWith(hosts: readonly HostItem[] | null, agent: string): HostItem[] {
+  return (hosts ?? []).filter(h => !h.revoked_at && reportsOf(h).some(r => r.agent === agent && r.enabled))
+}
+
+/** The hosts where `agent` is ready: the agent page shows its settings
+ *  only when there is one. */
+export function hostsReady(hosts: readonly HostItem[] | null, agent: string): HostItem[] {
+  return (hosts ?? []).filter(h => !h.revoked_at && reportsOf(h).some(r => r.agent === agent && launchable(r)))
+}
+
+/** The agents to offer on `host` (redesign 2026-12 §9.1): those its report
+ *  says are on and ready, with their sign-in as the host saw it, plus a
+ *  name typed by hand ("Other…"). */
+export function agentsOf(host: Pick<HostItem, 'agents' | 'mcp_delivery'> | undefined): HostAgentChoices {
   return {
-    agents: [
-      { agent: 'claude', available: true, auth: 'unknown', cli: 'bundled' },
-      { agent: 'codex', available: true, auth: 'unknown', cli: 'bundled' },
-    ],
+    agents: reportsOf(host).filter(launchable).map(r => ({
+      agent: r.agent,
+      available: true,
+      auth: r.auth,
+      cli: r.own_cli ? 'override' : host?.agents ? 'bundled' : 'given',
+      ...(r.version ? { adapter_version: r.version } : {}),
+      ...(r.auth === 'missing' ? { note: `Not signed in on this host: run \`hennery host login ${r.agent}\` there.` } : {}),
+    })),
     other: true,
   }
 }
@@ -113,10 +116,8 @@ export function agentOptions(agents: AgentInfo[]): AgentOption[] {
 
 /** The other agents a host can start, for "Use <agent> instead" on a
  *  session that failed (redesign 2026-12 `SessionFailed`): the agents the
- *  host announced (`mcp_delivery` names one per agent), else the built-in
- *  profiles `agentsFor` offers, without the session's own; two at most. */
-export function otherAgentsOf(host: Pick<HostItem, 'mcp_delivery'> | undefined, current: string): string[] {
-  const announced = Object.keys(host?.mcp_delivery ?? {})
-  const agents = announced.length > 0 ? announced : ['claude', 'codex']
-  return agents.filter(agent => agent !== current).slice(0, 2)
+ *  host reports on and ready (`reportsOf`), without the session's own; two
+ *  at most. */
+export function otherAgentsOf(host: Pick<HostItem, 'agents' | 'mcp_delivery'> | undefined, current: string): string[] {
+  return agentsRunning(host).filter(agent => agent !== current).slice(0, 2)
 }
