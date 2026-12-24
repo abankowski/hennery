@@ -14,8 +14,11 @@
 //! before anything is extracted, and the decompressed program against its
 //! own digest and size before it is run once (`--version`): a failed
 //! download, a wrong digest or a program that does not run here leaves the
-//! host as it was. Older versions of the same agent go once a new one is
-//! complete; a session still running one keeps its open file.
+//! host as it was, its staging directory removed (the download itself is
+//! kept and resumes). Older versions of the same agent go at the next host
+//! start (`collect_at_start`), never while the host runs: Grok starts
+//! itself again from its own path (its sandbox, its leader, its workers),
+//! so a version a live session runs must stay in place.
 
 use super::download::{self, Expected, Sources};
 use super::extract;
@@ -196,10 +199,39 @@ pub async fn install(
     if std::fs::symlink_metadata(&staging).is_ok() {
         std::fs::remove_dir_all(&staging)?;
     }
-    std::fs::create_dir(&staging)?;
+    let staged = stage(layout, agent, program, file, platform, &part, &staging, &name, &log).await;
+    if staged.is_err() {
+        // Nothing of a failed install stays but the download, which resumes.
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    let path = staged?;
+    let _ = std::fs::remove_file(&part);
+    Ok(InstalledProgram {
+        agent: agent.to_string(),
+        version: program.version.clone(),
+        path: path.clone(),
+        program: path.join("bin").join(agent),
+    })
+}
+
+/// Extract, decompress, check and run the program once in `staging`, then
+/// publish it as `<programs>/<name>`: the path, once complete.
+#[allow(clippy::too_many_arguments)]
+async fn stage(
+    layout: &Layout,
+    agent: &str,
+    program: &Program,
+    file: &ProgramFile,
+    platform: Platform,
+    part: &Path,
+    staging: &Path,
+    name: &str,
+    log: &(dyn Fn(&str) + Sync),
+) -> Result<PathBuf> {
+    std::fs::create_dir(staging)?;
     let package = staging.join("package");
     let max = file.unpacked_size + extract::SIZE_ALLOWANCE;
-    let (tgz, dest) = (part.clone(), package.clone());
+    let (tgz, dest) = (part.to_path_buf(), package.clone());
     tokio::task::spawn_blocking(move || extract::package(&tgz, &dest, max))
         .await?
         .with_context(|| format!("extract {}", file.url))?;
@@ -222,7 +254,7 @@ pub async fn install(
         install::FIRST_RUN_DEADLINE,
         std::time::Duration::from_secs(10),
         &format!("the downloaded {agent}"),
-        &log,
+        log,
     )
     .await?;
     if !output.status.success() {
@@ -239,45 +271,111 @@ pub async fn install(
         &staging.join(RECORD),
         format!("{}\n", serde_json::to_string_pretty(&record)?).as_bytes(),
     )?;
-    extract::sync_tree(&staging)?;
+    extract::sync_tree(staging)?;
     extract::barrier(&staging.join(RECORD))?;
-    let path = layout.programs().join(&name);
+    let path = layout.programs().join(name);
     if std::fs::symlink_metadata(&path).is_ok() {
         // Not a complete program of this layout (`installed` said no): replaced.
         std::fs::remove_dir_all(&path)?;
     }
-    std::fs::rename(&staging, &path).with_context(|| format!("rename {} to {}", staging.display(), path.display()))?;
+    std::fs::rename(staging, &path).with_context(|| format!("rename {} to {}", staging.display(), path.display()))?;
     extract::sync_dir(&layout.programs())?;
-    let _ = std::fs::remove_file(&part);
-    if let Err(err) = collect(layout, agent, &name) {
-        tracing::warn!("{agent} is installed, but its older versions were not removed: {err:#}");
-    }
-    Ok(InstalledProgram {
-        agent: agent.to_string(),
-        version: program.version.clone(),
-        path: path.clone(),
-        program: path.join("bin").join(agent),
-    })
+    Ok(path)
 }
 
 /// Remove every other directory of `agent` under `programs/`, staging ones
-/// included, but `keep`.
-fn collect(layout: &Layout, agent: &str, keep: &str) -> Result<()> {
+/// included, but `keep`. Only at a host start, when no session runs any of
+/// them.
+pub fn collect_older(layout: &Layout, agent: &str, keep: Option<&str>) -> Result<()> {
     let prefix = format!("{agent}-");
     let staging = format!(".staging-{agent}-");
-    for entry in std::fs::read_dir(layout.programs())? {
+    let dir = layout.programs();
+    if !dir.is_dir() {
+        return Ok(());
+    }
+    for entry in std::fs::read_dir(&dir)? {
         let path = entry?.path();
         let name = path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default()
             .to_string();
-        if name == keep || !(name.starts_with(&prefix) || name.starts_with(&staging)) {
+        if keep == Some(name.as_str()) || !(name.starts_with(&prefix) || name.starts_with(&staging)) {
             continue;
         }
         std::fs::remove_dir_all(&path).with_context(|| format!("remove {}", path.display()))?;
     }
     Ok(())
+}
+
+/// At a host start: every program's older versions and leftover staging
+/// directories go; the pinned version, if installed, stays. Where the
+/// pinned version is not installed yet, the newest other version stays
+/// too: it runs until the pinned one is downloaded.
+pub fn collect_at_start(layout: &Layout, manifest: &Manifest, platform: Platform) {
+    for (agent, program) in &manifest.programs {
+        let keep = match installed(layout, agent, program, platform) {
+            Ok(Some(pinned)) => Some(pinned),
+            _ => installed_any(layout, agent).ok().flatten(),
+        };
+        let keep = keep.and_then(|p| p.path.file_name().map(|n| n.to_string_lossy().into_owned()));
+        if let Err(err) = collect_older(layout, agent, keep.as_deref()) {
+            tracing::warn!("{agent}: older versions were not removed: {err:#}");
+        }
+    }
+}
+
+/// The newest complete version of `agent` under `programs/`, whatever the
+/// manifest pins: what runs until the pinned one is downloaded.
+pub fn installed_any(layout: &Layout, agent: &str) -> Result<Option<InstalledProgram>> {
+    let dir = layout.programs();
+    if !dir.is_dir() {
+        return Ok(None);
+    }
+    let prefix = format!("{agent}-");
+    let mut found: Option<InstalledProgram> = None;
+    for entry in std::fs::read_dir(&dir)? {
+        let path = entry?.path();
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or_default()
+            .to_string();
+        if !name.starts_with(&prefix) {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(path.join(RECORD)) else {
+            continue;
+        };
+        let Ok(record) = serde_json::from_str::<ProgramRecord>(&text) else {
+            continue;
+        };
+        if record.layout != LAYOUT || record.agent != agent {
+            continue;
+        }
+        let binary = path.join("bin").join(agent);
+        if !std::fs::symlink_metadata(&binary).is_ok_and(|m| m.is_file()) {
+            continue;
+        }
+        let candidate = InstalledProgram {
+            agent: agent.to_string(),
+            version: record.version,
+            path: path.clone(),
+            program: binary,
+        };
+        if found
+            .as_ref()
+            .is_none_or(|f| version_key(&candidate.version) > version_key(&f.version))
+        {
+            found = Some(candidate);
+        }
+    }
+    Ok(found)
+}
+
+/// A version's parts as numbers, for ordering (`1.0.116` after `1.0.99`).
+fn version_key(version: &str) -> Vec<u64> {
+    version.split('.').map(|p| p.parse().unwrap_or(0)).collect()
 }
 
 /// The arguments a program is started with over ACP stdio, from the

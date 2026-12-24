@@ -62,21 +62,24 @@ not as the exact revision.
    `/etc/grok`), neither of which Hennery may write; `session/new` `_meta`
    takes only `mcpConfig`, a per-server init strategy; and `GROK_HOME`
    moves `auth.json` with it (`default_auth_path`), so a Hennery-owned home
-   would need the credentials copied, which is out. *Decision:* Grok stays
-   `Profile::Generic`, `mcp_isolation: none`, Hennery's servers in the
-   default hat only, and the agent page says so. *Open to Artur:* Grok
-   reports what it loaded (`_x.ai/mcp/server_status` per server, with
-   `source`), so a later "isolation by observation" could pass servers in
-   every hat and refuse or flag a session where a server Hennery did not
-   send appears; that is a new rule for ACP core §6, not this task.
+   would need the credentials copied, which is out. *Decision (confirmed by the
+   dispatcher):* Grok stays `Profile::Generic`, `mcp_isolation: none`,
+   Hennery's servers in the default hat only, on a par with Codex, whose
+   isolation is `none` too; the interface says of Grok what it says of
+   Codex, with no words of its own. "Isolation by observation" (Grok reports
+   what it loaded in `_x.ai/mcp/server_status`) is out of scope.
 4. **Plan limits: yes, as an extension.** `_x.ai/billing` answers
    `config.creditUsagePercent`, `currentPeriod {type, start, end}`,
    `prepaidBalance`, `billingPeriodStart/End` and `subscription_tier`
    (signed out: `-32000 Authentication required`). No `quota/status` or
    `auth/status` method of the adapters' kind, and `grok usage` without a
-   session id refuses ("can't show your plan's usage here yet"). *For the
-   UI:* Usage says Grok reports no plan usage until the host maps
-   `_x.ai/billing` into `quota_status`, a follow-up for Artur to order.
+   session id refuses ("can't show your plan's usage here yet"). *Decision
+   (dispatcher):* in scope as stage 4b, after the web: the host maps
+   `_x.ai/billing` into the existing `quota_status`, with the usage percent,
+   the period, its reset and the plan's name only, never the balance or any
+   amount; no answer, or another shape, means no tile and never a session
+   error. The tile in the rail, the Usage page and New session then work as
+   for the other agents.
    **Skills: yes.** Grok reads `~/.grok/skills/`, `./.grok/skills/`,
    `<repo>/.grok/skills/` and `~/.claude/skills/` (README "Skill
    Locations"), plus `[skills] paths` in `config.toml`. Hennery links synced
@@ -116,7 +119,17 @@ None of this undermines the design; the "not known yet" line of §9.1 stands.
 - **Switches on the host.** `host.toml` `[agents]` records `name = true|false`.
   Default: `claude`, `codex` on, `grok` off; a `grok` with a `--use-cli` path
   counts as on and keeps that program. A host started with `--agent` has a
-  fixed list.
+  fixed list. A switch on is recorded only once the program is installed, so
+  a failed first download leaves the host as it was; turned off while the
+  download runs, the program lands installed but off. Older versions go at
+  the next host start only: Grok starts itself again from its own path (its
+  sandbox, its leader, its workers), so a version a live session runs stays.
+- **Hennery updates.** When a release pins a newer program version, a host
+  with the program switched on downloads it in the background after its
+  start, without holding up the start or the other agents, shown as
+  `downloading`; a failure is `failed` with "Try again". Until the download
+  lands the newest installed version keeps running (and starting sessions),
+  as an adapter set does when the pinned one is not installed yet.
 - **Live roster.** The host's agent list becomes a shared, replaceable
   roster (`HostConfig::roster`) rebuilt on every switch change; no restart,
   running sessions keep their adapters.
@@ -153,6 +166,8 @@ None of this undermines the design; the "not known yet" line of §9.1 stands.
 3. `hennery host login <agent>`; doctor and `loginSteps`.
 4. Web: menu, agent page Hosts tab and states, dialog, phone, Hosts page,
    New session, "Use X instead", Jump to, hat pages.
+4b. Host: `_x.ai/billing` as `quota_status` for Grok (percent, period,
+   reset, plan name).
 5. README, CHANGELOG, e2e, captures.
 
 Not checked: a user-level `[mcp_servers]` or plugin server merging into an

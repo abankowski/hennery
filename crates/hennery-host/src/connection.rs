@@ -178,6 +178,9 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
     let outbox = Outbox::open(&cfg.data_dir.join(crate::outbox::FILE))?;
     let (uplink, mut replies) = Uplink::new(outbox);
     cfg.roster.attach(uplink.clone());
+    // A program switched on behind its pin is downloaded now, in the
+    // background; the start does not wait for it (redesign 2026-12 §9.1).
+    cfg.roster.start_upgrades();
     // Where each session's agent keeps its data (plan 9d B1).
     let homes = Arc::new(crate::agent_home::Registry::open(
         &cfg.data_dir.join(crate::agent_home::FILE),

@@ -75,11 +75,9 @@ async fn a_program_with_another_digest_leaves_nothing_installed() {
     );
     assert!(err.contains("digest"), "{err}");
     assert_eq!(programs::installed(&layout, "grok", program, here()).unwrap(), None);
-    let left: Vec<_> = std::fs::read_dir(layout.programs())
-        .unwrap()
-        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
-        .collect();
-    assert!(left.iter().all(|name| name.starts_with(".staging-")), "{left:?}");
+    // Nothing of it stays but the download, which resumes next time.
+    assert_eq!(std::fs::read_dir(layout.programs()).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(layout.downloads()).unwrap().count(), 1);
     // A tarball that is not the pinned one is refused before extraction.
     let mut fixture = Fixture::new("1.0.0").with_program("grok", "1.0.116");
     let path = format!(
@@ -117,7 +115,7 @@ async fn a_program_with_another_digest_leaves_nothing_installed() {
 }
 
 #[tokio::test]
-async fn a_newer_program_replaces_the_older_version() {
+async fn an_older_version_stays_until_the_next_host_start() {
     let server = Server::start().await;
     let old = Fixture::new("1.0.0").with_program("grok", "1.0.100");
     let new = Fixture::new("1.0.0").with_program("grok", "1.0.116");
@@ -145,8 +143,21 @@ async fn a_newer_program_replaces_the_older_version() {
     .await
     .unwrap();
     assert_ne!(first.path, second.path);
-    assert!(!first.path.exists(), "the older version is collected");
+    assert!(first.path.exists(), "a session may still run the older version");
     assert!(second.program.is_file());
+    // The newest version, whatever is pinned.
+    assert_eq!(programs::installed_any(&layout, "grok").unwrap(), Some(second.clone()));
+    // At a host start, with the pinned version installed, the older goes.
+    std::fs::create_dir(layout.programs().join(".staging-grok-leftover")).unwrap();
+    programs::collect_at_start(&layout, &new.manifest, here());
+    assert!(!first.path.exists());
+    assert!(second.path.exists());
+    assert!(!layout.programs().join(".staging-grok-leftover").exists());
+    // With a newer pin not installed yet, the newest installed stays.
+    let newer = Fixture::new("1.0.0").with_program("grok", "1.0.120");
+    programs::collect_at_start(&layout, &newer.manifest, here());
+    assert!(second.path.exists());
+    assert_eq!(programs::installed_any(&layout, "grok").unwrap(), Some(second));
 }
 
 #[tokio::test]
@@ -205,6 +216,21 @@ async fn a_switched_on_program_is_launched_and_a_switched_off_adapter_is_not() {
         Some(program.platforms[here().key()].archive_size)
     );
     assert!(standing.note.as_deref().unwrap().contains("not installed"));
+    // A newer pin with the older version installed: the older runs, with a
+    // note, until the pinned one is downloaded.
+    let newer = Fixture::new("1.0.0").with_program("grok", "1.0.120");
+    let mut agents = agents::Agents::default();
+    agents.add_programs(
+        Some(&layout),
+        &newer.manifest,
+        Some(here()),
+        &agents::switches(&host).unwrap(),
+    );
+    assert_eq!(agents.agents["grok"].program, installed.program.to_string_lossy());
+    let standing = &agents.standings["grok"];
+    assert!(standing.enabled && !standing.installed);
+    assert_eq!(standing.version.as_deref(), Some("1.0.116"));
+    assert!(standing.note.as_deref().unwrap().contains("until the pinned 1.0.120"));
     // An adapter of the set switched off keeps its standing and is not launched.
     agents::set_switch(&host, "codex", false).unwrap();
     let selection =

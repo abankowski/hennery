@@ -70,6 +70,8 @@ struct State {
     cut_once: HashMap<String, usize>,
     /// Paths answered with a redirect to this location.
     redirects: HashMap<String, String>,
+    /// Paths whose body is held back this long after the headers.
+    delays: HashMap<String, std::time::Duration>,
     /// How a `Range` request is answered.
     range: RangeMode,
     /// Every request: its path and its `Range` header.
@@ -99,6 +101,12 @@ impl Server {
 
     pub fn cut_once(&self, path: &str, after: usize) {
         self.state.lock().unwrap().cut_once.insert(path.to_string(), after);
+    }
+
+    /// Hold `path`'s body back for `delay` after its headers: a download
+    /// that takes a while, for what happens meanwhile.
+    pub fn delay(&self, path: &str, delay: std::time::Duration) {
+        self.state.lock().unwrap().delays.insert(path.to_string(), delay);
     }
 
     pub fn range_mode(&self, mode: RangeMode) {
@@ -142,7 +150,7 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         .lines()
         .find_map(|l| l.strip_prefix("range: ").or_else(|| l.strip_prefix("Range: ")))
         .map(str::to_string);
-    let (body, cut, redirect, mode) = {
+    let (body, cut, redirect, mode, delay) = {
         let mut state = state.lock().unwrap();
         state.requests.push((path.clone(), range.clone()));
         let cut = state.cut_once.remove(&path);
@@ -151,6 +159,7 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             cut,
             state.redirects.get(&path).cloned(),
             state.range,
+            state.delays.get(&path).copied(),
         )
     };
     if let Some(location) = redirect {
@@ -194,6 +203,9 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
     }
     response.push_str("\r\n");
     let _ = stream.write_all(response.as_bytes()).await;
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
     let end = cut.map_or(body.len(), |c| (from + c).min(body.len()));
     let _ = stream.write_all(&body[from..end]).await;
     let _ = stream.flush().await;

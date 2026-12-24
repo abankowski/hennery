@@ -348,16 +348,35 @@ impl Agents {
                 None => None,
             };
             let mut note = None;
+            let mut version = Some(program.version.clone());
             match (&installed, enabled) {
                 (Some(installed), true) => {
                     self.agents.insert(name.clone(), programs::command(installed, program));
                     self.profiles.insert(name.clone(), Profile::Generic);
                 }
                 (None, true) => {
-                    let why =
-                        format!("{name} is turned on, but its program is not installed: turn it off and on again");
-                    self.notes.push(why.clone());
-                    note = Some(why);
+                    // The pinned version is not here yet (a Hennery update
+                    // pinned a newer one): the newest installed version
+                    // runs until it is downloaded, which the roster starts.
+                    let older = layout.and_then(|layout| programs::installed_any(layout, name).ok().flatten());
+                    match older {
+                        Some(older) => {
+                            let why = format!(
+                                "{name} runs {} until the pinned {} is downloaded",
+                                older.version, program.version
+                            );
+                            self.notes.push(why.clone());
+                            note = Some(why);
+                            version = Some(older.version.clone());
+                            self.agents.insert(name.clone(), programs::command(&older, program));
+                            self.profiles.insert(name.clone(), Profile::Generic);
+                        }
+                        None => {
+                            let why = format!("{name} is turned on, but its program is not installed yet");
+                            self.notes.push(why.clone());
+                            note = Some(why);
+                        }
+                    }
                 }
                 (_, false) => {}
             }
@@ -366,7 +385,7 @@ impl Agents {
                 Standing {
                     enabled,
                     installed: installed.is_some(),
-                    version: Some(program.version.clone()),
+                    version,
                     own_cli: false,
                     download_size: installed.is_none().then_some(file.archive_size),
                     note,
@@ -481,7 +500,12 @@ pub async fn prepare(
     });
     let mut prepared = prepare_set(data_dir, selection, sources, progress, &overrides, notes).await;
     prepared.agents.add_standalone(&overrides);
-    finish(data_dir, &mut prepared, &Manifest::embedded());
+    let manifest = Manifest::embedded();
+    // No session runs yet: older versions of the programs can go.
+    if let (Ok(layout), Some(platform)) = (Layout::new(data_dir), Platform::current()) {
+        programs::collect_at_start(&layout, &manifest, platform);
+    }
+    finish(data_dir, &mut prepared, &manifest);
     prepared
 }
 

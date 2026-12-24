@@ -220,3 +220,182 @@ async fn an_adapter_of_the_set_can_be_switched_off_and_on_without_a_download() {
     // The embedded grok program is in the fixture's manifest only if pinned there: it is not.
     assert!(agents.iter().all(|a| a.agent != "grok"));
 }
+
+fn tarball_path(fixture: &Fixture, agent: &str) -> String {
+    format!(
+        "/npm/{}",
+        fixture.manifest.programs[agent].platforms[here().key()]
+            .url
+            .strip_prefix("https://registry.npmjs.org/")
+            .unwrap()
+    )
+}
+
+fn managed_roster(host: &std::path::Path, fixture: &Fixture, server: &Server) -> Roster {
+    Roster::managed(
+        agents::assemble(host, None, &fixture.manifest),
+        Managed {
+            data_dir: host.to_path_buf(),
+            set: None,
+            sources: Some(server.sources()),
+            manifest: fixture.manifest.clone(),
+        },
+    )
+}
+
+/// Two quick clicks start one download; turned off while it runs, the
+/// program lands installed but off, and nothing is recorded as on.
+#[tokio::test]
+async fn a_switch_during_a_download_is_taken_once_it_lands() {
+    let server = Server::start().await;
+    let fixture = Fixture::new("1.0.0").with_program("grok", "1.0.116");
+    fixture.serve(&server);
+    server.delay(&tarball_path(&fixture, "grok"), Duration::from_millis(600));
+    let (_dir, layout) = data_dir();
+    let host = host_dir(&layout);
+    let roster = managed_roster(&host, &fixture, &server);
+    let (uplink, mut replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    roster.attach(uplink);
+    roster.asked();
+    roster.switch("grok", true).unwrap();
+    roster.switch("grok", true).unwrap();
+    let agents = next_agents(&mut replies).await;
+    assert_eq!(
+        agents.iter().find(|a| a.agent == "grok").unwrap().state,
+        AgentState::Downloading
+    );
+    roster.switch("grok", false).unwrap();
+    let landed = loop {
+        let agents = next_agents(&mut replies).await;
+        let grok = agents.iter().find(|a| a.agent == "grok").unwrap().clone();
+        if grok.state != AgentState::Downloading {
+            break grok;
+        }
+    };
+    assert_eq!(landed.state, AgentState::Off, "{landed:?}");
+    assert!(!landed.enabled && landed.download_size.is_none(), "{landed:?}");
+    assert_eq!(agents::switches(&host).unwrap().get("grok"), Some(&false));
+    assert!(roster.command("grok").is_none());
+    let downloads = server
+        .requests()
+        .iter()
+        .filter(|(p, _)| *p == tarball_path(&fixture, "grok"))
+        .count();
+    assert_eq!(downloads, 1, "one download for two clicks");
+    // On again: installed already, so at once.
+    roster.switch("grok", true).unwrap();
+    let agents = next_agents(&mut replies).await;
+    assert_eq!(
+        agents.iter().find(|a| a.agent == "grok").unwrap().state,
+        AgentState::Ready
+    );
+    assert!(roster.command("grok").is_some());
+}
+
+/// A collector that goes away during a download hears nothing until the
+/// next one asks; the download itself goes on.
+#[tokio::test]
+async fn a_download_outlives_the_connection_and_the_next_collector_hears_of_it_when_it_asks() {
+    let server = Server::start().await;
+    let fixture = Fixture::new("1.0.0").with_program("grok", "1.0.116");
+    fixture.serve(&server);
+    server.delay(&tarball_path(&fixture, "grok"), Duration::from_millis(600));
+    let (_dir, layout) = data_dir();
+    let host = host_dir(&layout);
+    let roster = managed_roster(&host, &fixture, &server);
+    let (uplink, mut replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    roster.attach(uplink);
+    roster.asked();
+    roster.switch("grok", true).unwrap();
+    let agents = next_agents(&mut replies).await;
+    assert_eq!(
+        agents.iter().find(|a| a.agent == "grok").unwrap().state,
+        AgentState::Downloading
+    );
+    // The connection ends: a new one, whose collector has not asked.
+    roster.new_connection();
+    tokio::time::sleep(Duration::from_millis(900)).await;
+    assert!(replies.try_recv().is_err(), "nothing is sent unasked");
+    assert!(roster.command("grok").is_some(), "the download landed meanwhile");
+    let report = roster.report();
+    assert_eq!(
+        report.iter().find(|a| a.agent == "grok").unwrap().state,
+        AgentState::Ready
+    );
+    // It asks: from now on it hears of every change.
+    roster.asked();
+    roster.switch("grok", false).unwrap();
+    let agents = next_agents(&mut replies).await;
+    assert_eq!(
+        agents.iter().find(|a| a.agent == "grok").unwrap().state,
+        AgentState::Off
+    );
+}
+
+/// A Hennery update pinned a newer version: the installed one runs until
+/// the pinned one is downloaded in the background after the start.
+#[tokio::test]
+async fn a_program_behind_its_pin_runs_and_is_upgraded_after_the_start() {
+    let server = Server::start().await;
+    let old = Fixture::new("1.0.0").with_program("grok", "1.0.100");
+    let new = Fixture::new("1.0.0").with_program("grok", "1.0.116");
+    old.serve(&server);
+    let (_dir, layout) = data_dir();
+    let host = host_dir(&layout);
+    let before = hennery_host::runtime::programs::install(
+        &layout,
+        "grok",
+        &old.manifest.programs["grok"],
+        here(),
+        &server.sources(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    agents::set_switch(&host, "grok", true).unwrap();
+    // The host starts on the new pin: the old version is launchable now.
+    let roster = managed_roster(&host, &new, &server);
+    assert_eq!(
+        roster.command("grok").unwrap().program,
+        before.program.to_string_lossy()
+    );
+    let (uplink, mut replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    roster.attach(uplink);
+    // Served late: the first upgrade fails and says so; the switch stays on.
+    roster.start_upgrades();
+    roster.asked();
+    let failed = loop {
+        let agents = next_agents(&mut replies).await;
+        let grok = agents.iter().find(|a| a.agent == "grok").unwrap().clone();
+        if grok.state == AgentState::Failed {
+            break grok;
+        }
+        assert_eq!(grok.state, AgentState::Downloading, "{grok:?}");
+    };
+    assert!(failed.enabled, "{failed:?}");
+    assert!(failed.note.as_deref().unwrap().contains("404"), "{failed:?}");
+    assert_eq!(
+        roster.command("grok").unwrap().program,
+        before.program.to_string_lossy()
+    );
+    // Try again (a switch on), now served.
+    new.serve(&server);
+    roster.switch("grok", true).unwrap();
+    let ready = loop {
+        let agents = next_agents(&mut replies).await;
+        let grok = agents.iter().find(|a| a.agent == "grok").unwrap().clone();
+        if grok.state == AgentState::Ready {
+            break grok;
+        }
+        assert_eq!(grok.state, AgentState::Downloading, "{grok:?}");
+    };
+    assert_eq!(ready.version.as_deref(), Some("1.0.116"));
+    assert!(ready.note.is_none());
+    let after = roster.command("grok").unwrap();
+    assert_ne!(after.program, before.program.to_string_lossy());
+    assert!(
+        before.program.is_file(),
+        "the older version stays until the next host start"
+    );
+    assert_eq!(agents::switches(&host).unwrap().get("grok"), Some(&true));
+}

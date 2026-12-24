@@ -50,7 +50,12 @@ pub struct Managed {
 /// A download under way, or how the last one ended.
 #[derive(Debug, Clone)]
 enum Switching {
-    Downloading(Progress),
+    /// `pending`: what the owner last asked while it ran (`Some(false)`:
+    /// turned off meanwhile, so the program lands switched off).
+    Downloading {
+        progress: Progress,
+        pending: Option<bool>,
+    },
     Failed(String),
 }
 
@@ -274,7 +279,7 @@ impl Roster {
                 let launched = state.agents.agents.contains_key(name);
                 let profile = state.agents.profiles.get(name).copied().unwrap_or_default();
                 let (agent_state, progress, note) = match state.switching.get(name) {
-                    Some(Switching::Downloading(progress)) => (
+                    Some(Switching::Downloading { progress, .. }) => (
                         AgentState::Downloading,
                         Some(AgentProgress {
                             done: progress.done,
@@ -387,8 +392,10 @@ impl Roster {
             });
         }
         let installed = {
-            let state = self.lock();
-            if matches!(state.switching.get(agent), Some(Switching::Downloading(_))) {
+            let mut state = self.lock();
+            // A download under way: the switch is taken once it lands.
+            if let Some(Switching::Downloading { pending, .. }) = state.switching.get_mut(agent) {
+                *pending = Some(enabled);
                 return Ok(());
             }
             state.agents.standings.get(agent).is_some_and(|s| s.installed)
@@ -406,18 +413,8 @@ impl Roster {
                     message: "this host has no valid source to download from".into(),
                 });
             };
-            let total = program
-                .platforms
-                .get(Platform::current().expect("checked above").key())
-                .map_or(0, |f| f.archive_size);
-            self.lock()
-                .switching
-                .insert(agent.to_string(), Switching::Downloading(Progress { done: 0, total }));
-            self.changed();
-            let (roster, agent, program) = (self.clone(), agent.to_string(), program.clone());
-            tokio::spawn(async move {
-                roster.install(managed, agent, program, sources).await;
-            });
+            let program = program.clone();
+            self.download(managed, agent, program, sources);
             return Ok(());
         }
         if let Err(err) = agents::set_switch(&managed.data_dir, agent, enabled) {
@@ -430,6 +427,61 @@ impl Roster {
         self.reload(&managed);
         self.changed();
         Ok(())
+    }
+
+    /// Start downloading `agent`'s pinned program in the background: its
+    /// state is `downloading` until it lands or fails.
+    fn download(&self, managed: Arc<Managed>, agent: &str, program: manifest::Program, sources: Sources) {
+        let total = Platform::current()
+            .and_then(|p| program.platforms.get(p.key()))
+            .map_or(0, |f| f.archive_size);
+        self.lock().switching.insert(
+            agent.to_string(),
+            Switching::Downloading {
+                progress: Progress { done: 0, total },
+                pending: None,
+            },
+        );
+        self.changed();
+        let (roster, agent) = (self.clone(), agent.to_string());
+        tokio::spawn(async move {
+            roster.install(managed, agent, program, sources).await;
+        });
+    }
+
+    /// The host runs (redesign 2026-12 §9.1, "later versions come with
+    /// Hennery updates"): every program switched on whose pinned version is
+    /// not installed is downloaded now, in the background; what is
+    /// installed of it keeps running meanwhile. A failure is `failed`, and
+    /// the next switch on tries again.
+    pub fn start_upgrades(&self) {
+        let Some(managed) = self.managed.clone() else { return };
+        let Some(platform) = Platform::current() else { return };
+        let Some(sources) = managed.sources.clone() else {
+            return;
+        };
+        let behind: Vec<(String, manifest::Program)> = {
+            let state = self.lock();
+            managed
+                .manifest
+                .programs
+                .iter()
+                .filter(|(name, program)| {
+                    program.platforms.contains_key(platform.key())
+                        && state
+                            .agents
+                            .standings
+                            .get(*name)
+                            .is_some_and(|s| s.enabled && !s.installed && !s.own_cli)
+                        && !state.switching.contains_key(*name)
+                })
+                .map(|(name, program)| (name.clone(), program.clone()))
+                .collect()
+        };
+        for (agent, program) in behind {
+            tracing::info!("{agent}: downloading the pinned {}", program.version);
+            self.download(managed.clone(), &agent, program, sources.clone());
+        }
     }
 
     async fn install(&self, managed: Arc<Managed>, agent: String, program: manifest::Program, sources: Sources) {
@@ -447,14 +499,32 @@ impl Roster {
                 return;
             }
             *last = now;
-            self.lock().switching.insert(agent.clone(), Switching::Downloading(p));
+            if let Some(Switching::Downloading { progress, .. }) = self.lock().switching.get_mut(&agent) {
+                *progress = p;
+            }
             self.changed();
         };
-        match programs::install(&layout, &agent, &program, platform, &sources, &progress).await {
+        let outcome = programs::install(&layout, &agent, &program, platform, &sources, &progress).await;
+        // What the owner last asked while it ran.
+        let pending = match self.lock().switching.get(&agent) {
+            Some(Switching::Downloading { pending, .. }) => *pending,
+            _ => None,
+        };
+        match outcome {
             Ok(_) => {
-                if let Err(err) = agents::set_switch(&managed.data_dir, &agent, true) {
+                // The switch is recorded only now, so a download that failed
+                // left the host as it was; turned off meanwhile, the
+                // program is installed but stays off.
+                let on = pending.unwrap_or(true);
+                if let Err(err) = agents::set_switch(&managed.data_dir, &agent, on) {
                     return self.install_failed(&managed, &agent, format!("{err:#}"));
                 }
+                self.lock().switching.remove(&agent);
+                self.reload(&managed);
+                self.changed();
+            }
+            Err(err) if pending == Some(false) => {
+                tracing::info!("{agent}: the download failed, and it was turned off meanwhile: {err:#}");
                 self.lock().switching.remove(&agent);
                 self.reload(&managed);
                 self.changed();
