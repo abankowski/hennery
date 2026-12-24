@@ -16,7 +16,8 @@ use std::collections::BTreeMap;
 /// The lengths of the lists release 0.18.0 was built with.
 const KERNEL_0_18_0: usize = 19;
 const GATEWAY_0_18_0: usize = 6;
-const STORE_0_18_0: usize = 69;
+// The 0.18.0 release includes the per-hat auto-continue migration (#511).
+const STORE_0_18_0: usize = 70;
 
 /// A list of `len` steps that is never run: a component already at `len`
 /// has nothing to apply, so only the version gate speaks.

@@ -19,6 +19,10 @@
 - Show usage limits, session status counts, and what remains after session deletion.
 - Recover from failed worktree preparation without losing the first message.
 - Allow external MCP grants with no expiration.
+- Keep enabled switch knobs inside their tracks.
+- Add Grok Build as an optional ACP agent.
+- Let each hat opt in to continuing sessions after usage limits reset.
+- Load session history on demand and configure agent defaults for all hats.
 
 - Redesign the shell: a compact rail with one hat switch, five destinations and Recent sessions; configuration pages live under Settings (`/settings/…`, old addresses redirect); depth comes from shadows instead of borders.
 - Redesign the session list and Needs you: status tabs with the server's counts, a search and sort bar with a Filters popover, a "Needs you" box with the question in each row, hat sections with a box per project, a first-start checklist, and Needs you cards grouped by what they wait for. The list page sends tab counts and each hat's waiting count (`counts`, `hats_waiting`), on the list stream too.
