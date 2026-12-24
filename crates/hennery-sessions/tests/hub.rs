@@ -3,7 +3,7 @@
 //! already reconnected must not fail or kick what the new one carries.
 
 use hennery_proto::frames::{
-    Capabilities, Capability, CollectorFrame, HostFrame, ParkReason, SessionBody, TurnOutcome,
+    AgentIsolation, Capabilities, Capability, CollectorFrame, HostFrame, ParkReason, SessionBody, TurnOutcome,
 };
 use hennery_sessions::hub::{Hub, Registration, RequestError};
 use std::sync::Arc;
@@ -482,4 +482,77 @@ async fn a_connection_has_a_bounded_number_of_probes_in_flight() {
     for call in calls {
         assert_eq!(call.await.unwrap(), Err(RequestError::DeliveryUnknown));
     }
+}
+
+/// Redesign 2026-12 §9.1: a host's `agents` report replaces what its
+/// `hello` said of a launchable agent's isolation and profile, drops an
+/// agent that is off, and is ignored from a connection that is not the
+/// host's current one.
+#[test]
+fn an_agents_report_updates_the_connections_isolation_and_profiles() {
+    use hennery_proto::delegation_host::RuntimeProfile;
+    use hennery_proto::frames::{AgentAuth, AgentReport, AgentState, McpIsolation};
+    let hub = Hub::new();
+    let (tx, _rx) = mpsc::unbounded_channel();
+    let isolation = AgentIsolation([("claude".to_string(), McpIsolation::ClaudeStrict)].into());
+    let registration = hub
+        .register_with_profiles(
+            "h",
+            tx,
+            Capabilities(vec![Capability::McpServers, Capability::AgentSwitch]),
+            isolation,
+            [("claude".to_string(), RuntimeProfile::Claude)].into(),
+        )
+        .unwrap();
+    hub.mark_ready("h", registration.conn_id);
+    let report = |agent: &str, state: AgentState, isolation: McpIsolation, profile: RuntimeProfile| AgentReport {
+        agent: agent.into(),
+        enabled: state != AgentState::Off,
+        state,
+        progress: None,
+        version: None,
+        download_size: None,
+        auth: AgentAuth::Unknown,
+        own_cli: false,
+        mcp_isolation: isolation,
+        runtime_profile: profile,
+        note: None,
+    };
+    hub.update_agents(
+        "h",
+        registration.conn_id,
+        &[
+            report(
+                "claude",
+                AgentState::Off,
+                McpIsolation::ClaudeStrict,
+                RuntimeProfile::Claude,
+            ),
+            report("grok", AgentState::Ready, McpIsolation::None, RuntimeProfile::Generic),
+            report(
+                "codex",
+                AgentState::Downloading,
+                McpIsolation::None,
+                RuntimeProfile::Codex,
+            ),
+        ],
+    );
+    assert_eq!(hub.runtime_ids("h"), ["grok"]);
+    assert_eq!(hub.runtime_profile("h", "grok"), Some(RuntimeProfile::Generic));
+    assert_eq!(hub.runtime_profile("h", "claude"), None);
+    assert_eq!(hub.mcp_isolation("h", "claude"), Some((true, McpIsolation::None)));
+    assert_eq!(hub.mcp_isolation("h", "grok"), Some((true, McpIsolation::None)));
+    // Another connection's report changes nothing.
+    hub.update_agents(
+        "h",
+        registration.conn_id + 1,
+        &[report(
+            "claude",
+            AgentState::Ready,
+            McpIsolation::ClaudeStrict,
+            RuntimeProfile::Claude,
+        )],
+    );
+    assert_eq!(hub.runtime_profile("h", "claude"), None);
+    assert!(!hub.probe_waiting(registration.conn_id, "nothing"));
 }

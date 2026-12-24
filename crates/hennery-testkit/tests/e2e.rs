@@ -2183,3 +2183,81 @@ async fn deleting_a_session_scrubs_queued_text_images_and_transcript_routes() {
 
 #[path = "e2e/steering.rs"]
 mod steering;
+
+/// Redesign 2026-12 §9.1: once a host that can switch its agents connects,
+/// the host list says where they stand; a fixed list refuses every switch,
+/// an offline host is not asked, and only an agent's name and switch go.
+#[tokio::test]
+async fn the_host_list_shows_a_hosts_agents_and_a_switch_reaches_the_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let collector = Collector::start(&dir.path().join("hennery.db"), None).await;
+    let c = client(&collector);
+    // Offline: nothing is asked of a host that is not there.
+    let resp = c
+        .put(collector.url("/api/hosts/host-1/agents/fake"))
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.json::<Value>().await.unwrap()["code"], "host_offline");
+    let host = start_host(collector.addr, &dir.path().join("host"), &FakeScript::default());
+    wait_host_connected(&c, &collector).await;
+    let url = collector.url("/api/hosts");
+    let hosts: Vec<HostItem> = wait_for("the agents report", || async {
+        let hosts: Vec<HostItem> = c.get(&url).send().await.ok()?.json().await.ok()?;
+        hosts.iter().any(|h| h.agents.is_some()).then_some(hosts)
+    })
+    .await;
+    let item = hosts.iter().find(|h| h.host_id == "host-1").unwrap();
+    assert_eq!(item.agents_fixed, Some(true));
+    assert!(item.agents_reported_at.is_some());
+    let agents = item.agents.as_ref().unwrap();
+    let names: Vec<&str> = agents.iter().map(|a| a.agent.as_str()).collect();
+    assert_eq!(names, ["broken", "fake"]);
+    assert!(
+        agents
+            .iter()
+            .all(|a| a.enabled && a.state == hennery_proto::frames::AgentState::Ready)
+    );
+    assert!(item.capabilities.has(Capability::AgentSwitch));
+    let resp = c
+        .put(collector.url("/api/hosts/host-1/agents/fake"))
+        .json(&json!({ "enabled": false }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 409);
+    assert_eq!(resp.json::<Value>().await.unwrap()["code"], "fixed_agents");
+    let resp = c
+        .put(collector.url("/api/hosts/host-1/agents/Not%20An%20Agent"))
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 400);
+    let resp = c
+        .put(collector.url("/api/hosts/host-1/agents/fake"))
+        .json(&json!({ "enabled": true, "path": "/usr/bin/evil" }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 422, "only the switch is taken");
+    let resp = c
+        .put(collector.url("/api/hosts/host-9/agents/fake"))
+        .json(&json!({ "enabled": true }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 404);
+    // A start that fails as not signed in is reflected in the report.
+    let resp = c
+        .post(collector.url("/api/sessions"))
+        .json(&json!({ "host_id": "host-1", "agent": "broken", "cwd": std::env::temp_dir() }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 502);
+    host.abort();
+    collector.stop().await;
+}

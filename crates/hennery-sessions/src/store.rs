@@ -2193,6 +2193,9 @@ impl Store {
         // (`history`): after `events`, which they reference.
         Self::migrate_history(&mut conn)?;
         Self::sweep_history(&mut conn, &owner)?;
+        // What each host last said of its agents (redesign 2026-12 §9.1):
+        // a component of its own too.
+        Self::migrate_host_agents(&mut conn)?;
         let plugins = hennery_gateway::plugin::Control::for_core(path.as_deref(), &owner, conn.coordination());
         let checkpoints = path.map(|path| {
             Arc::new(Checkpoints {

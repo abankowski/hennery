@@ -39,6 +39,7 @@ pub mod files;
 pub mod forget;
 pub mod hats;
 pub mod history;
+pub mod host_agents;
 pub mod hosts;
 pub mod hub;
 pub mod idle_hold;

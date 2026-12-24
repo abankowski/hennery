@@ -550,6 +550,14 @@ async fn serve(mut socket: WebSocket, state: AppState, nonce: [u8; 32], permit: 
                             }
                             Err(err) => tracing::warn!(%host_id, error = %err, "reading the purged hats failed"),
                         }
+                        // A host that can switch its agents is asked where
+                        // they stand, and tells of every change from now on
+                        // (redesign 2026-12 §9.1).
+                        if capabilities.has(hennery_proto::frames::Capability::AgentSwitch) {
+                            let _ = tx.send(CollectorFrame::ListAgents {
+                                request_id: format!("agents-{conn_id}"),
+                            });
+                        }
                         tracing::info!(%host_id, "host reconciled");
                     }
                     Err(err) => {
@@ -587,6 +595,43 @@ async fn serve(mut socket: WebSocket, state: AppState, nonce: [u8; 32], permit: 
                     crate::skills_sync::on_state(&state.hosts, &host_id, revision, applied, failed, unix_now())
                 {
                     tracing::warn!(%host_id, error = %err, "recording a skill state failed");
+                }
+            }
+            // Where the host's agents stand (redesign 2026-12 §9.1): kept
+            // for the host list, applied to this connection's isolation and
+            // profiles, and handed to the switch that waits for it, if one.
+            HostFrame::Agents {
+                request_id,
+                fixed,
+                agents,
+            } => {
+                if let Err(err) = state.store.record_host_agents(&host_id, fixed, &agents, unix_now()) {
+                    tracing::warn!(%host_id, error = %err, "recording the host's agents failed");
+                }
+                state.hub.update_agents(&host_id, conn_id, &agents);
+                let isolation = hennery_proto::frames::AgentIsolation(
+                    agents
+                        .iter()
+                        .filter(|a| a.enabled && a.state == hennery_proto::frames::AgentState::Ready)
+                        .map(|a| (a.agent.clone(), a.mcp_isolation))
+                        .collect(),
+                );
+                if let Err(err) = state.hosts.record_mcp_isolation(&host_id, &isolation) {
+                    tracing::warn!(%host_id, error = %err, "recording the host's MCP isolation failed");
+                }
+                if request_id
+                    .as_deref()
+                    .is_some_and(|id| state.hub.probe_waiting(conn_id, id))
+                {
+                    state.hub.probe_reply(
+                        &host_id,
+                        conn_id,
+                        HostFrame::Agents {
+                            request_id,
+                            fixed,
+                            agents,
+                        },
+                    );
                 }
             }
             HostFrame::Hello { .. } | HostFrame::Authenticate { .. } => {

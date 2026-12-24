@@ -585,6 +585,37 @@ impl Hub {
             .unwrap_or_default()
     }
 
+    /// A host's `agents` report (redesign 2026-12 §9.1) on connection
+    /// `conn_id`: its launchable agents replace what the `hello` said of
+    /// isolation and profiles, since a switch changed them without a new
+    /// `hello`. Ignored for a connection that is not the host's current one.
+    pub fn update_agents(&self, host_id: &str, conn_id: u64, agents: &[hennery_proto::frames::AgentReport]) {
+        let mut hosts = self.hosts.lock().expect("hosts lock");
+        let Some(host) = hosts.get_mut(host_id).filter(|h| h.conn_id == conn_id) else {
+            return;
+        };
+        for report in agents {
+            let launchable = report.enabled && report.state == hennery_proto::frames::AgentState::Ready;
+            if launchable {
+                host.mcp_isolation.0.insert(report.agent.clone(), report.mcp_isolation);
+                host.runtime_profiles
+                    .insert(report.agent.clone(), report.runtime_profile);
+            } else {
+                host.mcp_isolation.0.remove(&report.agent);
+                host.runtime_profiles.remove(&report.agent);
+            }
+        }
+    }
+
+    /// Whether a probe of connection `conn_id` waits for `request_id`.
+    pub fn probe_waiting(&self, conn_id: u64, request_id: &str) -> bool {
+        self.probes
+            .lock()
+            .expect("probes lock")
+            .get(request_id)
+            .is_some_and(|p| p.conn_id == conn_id)
+    }
+
     /// Read installed profile identity from the live connection, without probes.
     pub fn runtime_profile(
         &self,
