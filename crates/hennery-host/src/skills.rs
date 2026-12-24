@@ -5,6 +5,7 @@
 //! what hennery created.
 
 use crate::agent_home::{self, CLAUDE, CODEX};
+use crate::runtime::agents::GROK;
 use crate::runtime::extract::{self, Limits, replace_symlink};
 use anyhow::{Context, Result};
 use hennery_proto::frames::{SkillFailed, SkillFailure, SkillSyncItem};
@@ -35,15 +36,51 @@ const LIMITS: Limits = Limits {
 pub struct AgentDirs {
     pub claude: Option<PathBuf>,
     pub codex: Option<PathBuf>,
+    /// Grok's `~/.grok/skills` (`$GROK_HOME`), which Grok reads beside
+    /// `~/.claude/skills` (redesign 2026-12 §9.1). Only a host with a
+    /// `~/.grok` links there: without one, Grok is not set up, and its
+    /// missing directory is no failure of the skill.
+    pub grok: Option<PathBuf>,
 }
 
-/// The skill directories of both agents under `env`.
+impl AgentDirs {
+    /// Each agent and its directory: Claude and Codex always (a missing
+    /// one is reported), Grok only where its root exists.
+    fn each(&self) -> Vec<(&'static str, Option<&Path>)> {
+        let mut out = vec![(CLAUDE, self.claude.as_deref()), (CODEX, self.codex.as_deref())];
+        if let Some(grok) = &self.grok {
+            out.push((GROK, Some(grok.as_path())));
+        }
+        out
+    }
+}
+
+/// The skill directories of the agents under `env`.
 pub fn agent_dirs(env: &[(String, String)]) -> AgentDirs {
     let dir = |agent| agent_home::resolve(agent, env).map(|home| PathBuf::from(home.root).join("skills"));
     AgentDirs {
         claude: dir(CLAUDE),
         codex: dir(CODEX),
+        grok: grok_root(env).map(|root| root.join("skills")),
     }
+}
+
+/// Grok's home under `env`: `GROK_HOME`, else `$HOME/.grok`, when it is a
+/// directory (as Grok resolves it: a symlinked home resolves the same way).
+fn grok_root(env: &[(String, String)]) -> Option<PathBuf> {
+    let lookup = |name: &str| {
+        env.iter()
+            .rev()
+            .find(|(key, _)| key == name)
+            .map(|(_, value)| value.clone())
+            .or_else(|| std::env::var(name).ok())
+            .filter(|value| !value.is_empty())
+    };
+    let root = match lookup("GROK_HOME") {
+        Some(root) => PathBuf::from(root),
+        None => PathBuf::from(lookup("HOME")?).join(".grok"),
+    };
+    std::fs::canonicalize(&root).ok().filter(|root| root.is_dir())
 }
 
 /// Whether the host holds a skill the collector lists.
@@ -187,9 +224,9 @@ impl Store {
 
         let mut failures = Vec::new();
         let mut made = Vec::new();
-        for (agent, dir) in [(CLAUDE, &dirs.claude), (CODEX, &dirs.codex)] {
-            match self.link(dir.as_deref(), agent, item, &skill_dir) {
-                None => made.push((agent, dir.as_ref().expect("linked").join(&item.name))),
+        for (agent, dir) in dirs.each() {
+            match self.link(dir, agent, item, &skill_dir) {
+                None => made.push((agent, dir.expect("linked").join(&item.name))),
                 Some(failure) => failures.push(failure),
             }
         }
@@ -427,15 +464,15 @@ impl Store {
             }
             let mut ok = true;
             let mut made = Vec::new();
-            for (agent, agent_dir) in [(CLAUDE, &dirs.claude), (CODEX, &dirs.codex)] {
-                let path = agent_dir.as_ref().map(|agent_dir| agent_dir.join(&item.name));
+            for (agent, agent_dir) in dirs.each() {
+                let path = agent_dir.map(|agent_dir| agent_dir.join(&item.name));
                 let intact = path
                     .as_ref()
                     .is_some_and(|link| self.is_ours(link) && std::fs::read_link(link).is_ok_and(|t| t == target));
                 let failure = if intact {
                     None
                 } else {
-                    self.link(agent_dir.as_deref(), agent, &item, &target)
+                    self.link(agent_dir, agent, &item, &target)
                 };
                 match failure {
                     None => made.extend(path.map(|path| (agent, path))),
@@ -590,6 +627,30 @@ mod tests {
         let store_dir = env.store.root.join(format!("s1.{}", &it.content_hash[..12]));
         assert_eq!(mode(store_dir.clone()), 0o755);
         assert_eq!(mode(store_dir.join("pdf")), 0o755);
+    }
+
+    /// Redesign 2026-12 §9.1: a host with a `~/.grok` gets the link there
+    /// too; one without reports nothing of Grok.
+    #[test]
+    fn grok_is_linked_only_where_its_home_exists() {
+        let env = Env::both();
+        assert_eq!(env.dirs.grok, None);
+        let archive = pdf();
+        let it = item("s1", "pdf", &archive);
+        assert_eq!(env.store.install(&it, &archive, &env.dirs), vec![]);
+        assert_eq!(env.rows("links"), 2);
+        let env = Env::new(&[".claude", ".codex", ".grok"]);
+        assert_eq!(
+            env.dirs.grok,
+            Some(
+                std::fs::canonicalize(env.tmp.path().join("home/.grok"))
+                    .unwrap()
+                    .join("skills")
+            )
+        );
+        assert_eq!(env.store.install(&it, &archive, &env.dirs), vec![]);
+        assert!(env.tmp.path().join("home/.grok/skills/pdf/SKILL.md").is_file());
+        assert_eq!(env.rows("links"), 3);
     }
 
     #[test]

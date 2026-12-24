@@ -1493,8 +1493,8 @@ impl Harness {
             } else {
                 (fake(&cwd, runtime, s), parent_profile)
             };
-            cfg.agents.insert(runtime.into(), command);
-            cfg.profiles.insert(runtime.into(), profile);
+            cfg.roster.add(runtime.into(), command);
+            cfg.roster.set_profile(runtime.into(), profile);
         }
         let (shutdown, signal) = tokio::sync::oneshot::channel();
         let host_task = tokio::spawn(hennery_host::run_until(cfg, async {

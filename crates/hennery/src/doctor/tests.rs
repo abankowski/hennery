@@ -2287,7 +2287,7 @@ fn the_collector_is_reached_step_by_step_and_its_hello_judged() {
         paired.key.clone(),
         dir.path().join("elsewhere"),
     );
-    cfg.agents = Default::default();
+    cfg.roster = Default::default();
     let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
     let elsewhere = rt.spawn(hennery_host::run_until(cfg, async {
         let _ = stopped.await;

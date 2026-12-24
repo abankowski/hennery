@@ -80,7 +80,7 @@ impl Harness {
             key,
             dir.path().join("host"),
         );
-        cfg.agents.insert("fake".into(), fake);
+        cfg.roster = hennery_host::roster::Roster::fixed([("fake".to_string(), fake)].into(), Default::default(), None);
         cfg.workspace_roots = vec![PathBuf::from(&root)];
         cfg.home = Some(dir.path().join("home"));
         std::fs::create_dir(cfg.home.as_ref().unwrap()).unwrap();
@@ -1316,7 +1316,7 @@ async fn one_mcp_connection_controls_two_hats_on_two_real_hosts() {
         })
         .unwrap(),
     ));
-    cfg.agents.insert("fake".into(), fake);
+    cfg.roster = hennery_host::roster::Roster::fixed([("fake".to_string(), fake)].into(), Default::default(), None);
     cfg.workspace_roots = vec![PathBuf::from(&h.root)];
     cfg.home = Some(h.dir.path().join("home2"));
     std::fs::create_dir(cfg.home.as_ref().unwrap()).unwrap();

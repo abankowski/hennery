@@ -4,11 +4,9 @@
 
 use anyhow::{Context, Result};
 use clap::{Args, Subcommand};
-use hennery_host::AgentCommand;
 use hennery_host::runtime::agents::{self, UseCli};
 use hennery_host::runtime::download::Sources;
 use hennery_host::runtime::install::{self, Installed, InstalledSet, Layout, Selection};
-use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 #[derive(Subcommand)]
@@ -196,17 +194,14 @@ pub async fn after_join(data_dir: &Path, host_id: &str, choices: &[UseCli], mirr
 
 /// `host run`'s agents with no `--agent`: from the installed set, after
 /// installing the pinned one if it is not current, with their profiles and
-/// the Codex CLI a forget runs `app-server` from (plan 9d decision 9). The
-/// file returned holds that set in use for as long as it is kept.
+/// the Codex CLI a forget runs `app-server` from (plan 9d decision 9), as
+/// a roster the owner switches while the host runs (redesign 2026-12
+/// §9.1). The file returned holds that set in use for as long as it is
+/// kept.
 pub async fn default_agents(
     data_dir: &Path,
     mirrors: &MirrorArgs,
-) -> (
-    HashMap<String, AgentCommand>,
-    HashMap<String, hennery_host::profile::Profile>,
-    Option<AgentCommand>,
-    Option<std::fs::File>,
-) {
+) -> (hennery_host::roster::Roster, Option<std::fs::File>) {
     // A bad mirror skips the install, and never falls back to the public
     // registry; it does not stop the host either.
     let sources = mirrors
@@ -221,12 +216,16 @@ pub async fn default_agents(
     if let Some(set) = &prepared.set {
         tracing::info!(set = %set.id, "agents from the adapter set: {}", versions(set));
     }
-    (
-        prepared.agents.agents,
-        prepared.agents.profiles,
-        prepared.agents.codex_app_server,
-        prepared.in_use,
-    )
+    let roster = hennery_host::roster::Roster::managed(
+        prepared.agents,
+        hennery_host::roster::Managed {
+            data_dir: data_dir.to_path_buf(),
+            set: prepared.set,
+            sources,
+            manifest: hennery_host::runtime::manifest::Manifest::embedded(),
+        },
+    );
+    (roster, prepared.in_use)
 }
 
 fn versions(set: &InstalledSet) -> String {

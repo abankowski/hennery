@@ -481,13 +481,13 @@ pub async fn prepare(
     });
     let mut prepared = prepare_set(data_dir, selection, sources, progress, &overrides, notes).await;
     prepared.agents.add_standalone(&overrides);
-    finish(data_dir, &mut prepared);
+    finish(data_dir, &mut prepared, &Manifest::embedded());
     prepared
 }
 
 /// What every assembly of the agents ends with: the switches of
-/// `host.toml` and the manifest's programs (redesign 2026-12 §9.1).
-pub fn finish(data_dir: &Path, prepared: &mut Prepared) {
+/// `host.toml` and `manifest`'s programs (redesign 2026-12 §9.1).
+pub fn finish(data_dir: &Path, prepared: &mut Prepared, manifest: &Manifest) {
     let switches = switches(data_dir).unwrap_or_else(|err| {
         prepared
             .agents
@@ -499,12 +499,12 @@ pub fn finish(data_dir: &Path, prepared: &mut Prepared) {
     let layout = Layout::new(data_dir).ok();
     prepared
         .agents
-        .add_programs(layout.as_ref(), &Manifest::embedded(), Platform::current(), &switches);
+        .add_programs(layout.as_ref(), manifest, Platform::current(), &switches);
 }
 
 /// The agents again, from the set a host runs and what `host.toml` and
 /// `programs/` hold now: what a switch changes without a restart.
-pub fn assemble(data_dir: &Path, set: Option<&InstalledSet>) -> Agents {
+pub fn assemble(data_dir: &Path, set: Option<&InstalledSet>, manifest: &Manifest) -> Agents {
     let mut notes = Vec::new();
     let overrides = cli_overrides(data_dir).unwrap_or_else(|err| {
         notes.push(format!("host.toml's CLI overrides are ignored: {err:#}"));
@@ -526,7 +526,7 @@ pub fn assemble(data_dir: &Path, set: Option<&InstalledSet>) -> Agents {
         in_use: None,
         set: set.cloned(),
     };
-    finish(data_dir, &mut prepared);
+    finish(data_dir, &mut prepared, manifest);
     prepared.agents
 }
 

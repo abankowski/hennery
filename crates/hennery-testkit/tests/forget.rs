@@ -127,10 +127,10 @@ fn host_config(collector: SocketAddr, roots: &Roots, script: &FakeScript) -> Hos
     );
     cfg.reconnect_min = Duration::from_millis(100);
     cfg.reconnect_max = Duration::from_millis(300);
-    cfg.agents
-        .insert("claude".into(), fake(script, &[("CLAUDE_CONFIG_DIR", &roots.claude())]));
-    cfg.agents
-        .insert("codex".into(), fake(script, &[("CODEX_HOME", &roots.codex())]));
+    cfg.roster
+        .add("claude".into(), fake(script, &[("CLAUDE_CONFIG_DIR", &roots.claude())]));
+    cfg.roster
+        .add("codex".into(), fake(script, &[("CODEX_HOME", &roots.codex())]));
     cfg
 }
 
@@ -298,8 +298,8 @@ async fn a_delete_over_http_deletes_the_codex_thread_through_the_app_server() {
     let db = roots.base.join("hennery.db");
     let collector = Collector::start(&db).await;
     let log = roots.base.join("codex.log");
-    let mut cfg = host_config(collector.addr, &roots, &answering(AGENT_SESSION));
-    cfg.codex_app_server = Some(fake_codex(&log));
+    let cfg = host_config(collector.addr, &roots, &answering(AGENT_SESSION));
+    cfg.roster.set_codex_app_server(Some(fake_codex(&log)));
     start_host(cfg);
     connected(&collector, true).await;
     let session = start_session(&collector, "codex", &roots).await;
@@ -372,8 +372,8 @@ async fn a_codex_home_mismatched_or_absent_spawns_nothing() {
         codex_archive_log: Some(archive_log.to_str().unwrap().into()),
         ..answering(AGENT_SESSION)
     };
-    let mut cfg = host_config(collector.addr, &roots, &script);
-    cfg.codex_app_server = Some(fake_codex(&log));
+    let cfg = host_config(collector.addr, &roots, &script);
+    cfg.roster.set_codex_app_server(Some(fake_codex(&log)));
     start_host(cfg);
     connected(&collector, true).await;
     // Mismatched: the stored home rewritten to another root.
@@ -437,8 +437,8 @@ async fn a_record_past_the_app_server_timeouts_is_forgotten_by_the_fallback_alon
         codex_archive_log: Some(archive_log.to_str().unwrap().into()),
         ..answering(AGENT_SESSION)
     };
-    let mut cfg = host_config(collector.addr, &roots, &script);
-    cfg.codex_app_server = Some(fake_codex(&log));
+    let cfg = host_config(collector.addr, &roots, &script);
+    cfg.roster.set_codex_app_server(Some(fake_codex(&log)));
     let host = start_host(cfg.clone());
     connected(&collector, true).await;
     let session = start_session(&collector, "codex", &roots).await;

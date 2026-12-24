@@ -80,6 +80,9 @@ pub enum Capability {
     /// A kept worktree whose preparation failed can be prepared again: the
     /// `prepare` workspace operation (redesign 2026-12 §6).
     WorkspacePrepare,
+    /// The owner turns agents on and off per host (redesign 2026-12 §9.1):
+    /// `list_agents` and `set_agent` in, `agents` out.
+    AgentSwitch,
 }
 
 /// The longest agent data root a host may report (plan 9d, O12's shape
@@ -968,6 +971,76 @@ pub enum SkillFailure {
     Invalid,
 }
 
+/// Where one agent of a host stands (redesign 2026-12 §9.1), as the host
+/// reports it in `agents`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct AgentReport {
+    pub agent: String,
+    /// Its switch on this host.
+    pub enabled: bool,
+    pub state: AgentState,
+    /// Bytes of the download while `downloading`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub progress: Option<AgentProgress>,
+    /// The version it runs or would run; none for an operator's own CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub version: Option<String>,
+    /// Bytes to download before it can be turned on; none once installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | undefined", optional)]
+    pub download_size: Option<u64>,
+    /// Whether it is signed in, as far as the host saw.
+    pub auth: AgentAuth,
+    /// It runs the operator's own program (`--use-cli`), not the pinned one.
+    #[serde(default)]
+    pub own_cli: bool,
+    /// How it isolates MCP servers, as `hello.mcp_isolation` would say.
+    pub mcp_isolation: McpIsolation,
+    pub runtime_profile: crate::delegation_host::RuntimeProfile,
+    /// Why it failed or cannot be launched, in the host's words.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub note: Option<String>,
+}
+
+/// An agent's state on a host (redesign 2026-12 §9.1). Lenient: a state
+/// this build does not know reads as `failed`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentState {
+    /// Switched off.
+    Off,
+    /// Being downloaded and checked, after a switch on.
+    Downloading,
+    /// On and launchable.
+    Ready,
+    /// On, but not launchable (`note` says why), or a download failed.
+    #[serde(other)]
+    Failed,
+}
+
+/// Whether an agent is signed in on its host: `unknown` until the host
+/// saw it answer or refuse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum AgentAuth {
+    Ok,
+    Missing,
+    #[serde(other)]
+    Unknown,
+}
+
+/// How far an agent's download is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct AgentProgress {
+    #[ts(type = "number")]
+    pub done: u64,
+    #[ts(type = "number")]
+    pub total: u64,
+}
+
 /// One skill a host could not apply, in `skill_state`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct SkillFailed {
@@ -1070,6 +1143,19 @@ pub enum HostFrame {
         applied: Vec<String>,
         failed: Vec<SkillFailed>,
     },
+    /// Where every agent of this host stands (redesign 2026-12 §9.1): the
+    /// answer to `list_agents` or `set_agent` (`request_id`), and unasked
+    /// whenever something changes on a connection where the collector
+    /// asked once. Never sent to a collector that did not ask: an older one
+    /// would not know it. Not outboxed: the current state is sent again.
+    Agents {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(type = "string | undefined", optional)]
+        request_id: Option<String>,
+        /// The list is fixed: the host was started with `--agent` commands.
+        fixed: bool,
+        agents: Vec<AgentReport>,
+    },
     /// The answer to `list_projects` (ACP core §3.3, §7): the git
     /// repositories under the workspace roots. A probe reply: not outboxed,
     /// it answers only the connection it was asked on.
@@ -1143,6 +1229,7 @@ impl CollectorFrame {
             Self::ProbeCatalog { .. } => Ok(Some(Capability::CatalogProbe)),
             // Not a probe of state, but carried as one (`session_forgotten`).
             Self::ForgetSession { .. } => Ok(Some(Capability::ForgetSession)),
+            Self::ListAgents { .. } | Self::SetAgent { .. } => Ok(Some(Capability::AgentSwitch)),
             Self::HelloAck { .. }
             | Self::CancelCatalogProbe { .. }
             | Self::HelloError { .. }
@@ -1202,6 +1289,8 @@ impl CollectorFrame {
             | Self::SkillSync { .. }
             | Self::SkillArchive { .. }
             | Self::ForgetHat { .. }
+            | Self::ListAgents { .. }
+            | Self::SetAgent { .. }
             | Self::ForgetSession { .. } => None,
         }
     }
@@ -1240,6 +1329,8 @@ impl CollectorFrame {
             | Self::SkillSync { .. }
             | Self::SkillArchive { .. }
             | Self::ForgetHat { .. }
+            | Self::ListAgents { .. }
+            | Self::SetAgent { .. }
             | Self::ForgetSession { .. } => None,
         }
     }
@@ -1270,6 +1361,7 @@ impl HostFrame {
             | Self::FilesForgotten { request_id }
             | Self::ResolvedPath { request_id, .. }
             | Self::SessionForgotten { request_id, .. } => Some(request_id),
+            Self::Agents { request_id, .. } => request_id.as_deref(),
             Self::Authenticate { .. }
             | Self::Hello { .. }
             | Self::Session { .. }
@@ -1570,5 +1662,21 @@ pub enum CollectorFrame {
         id: String,
         content_hash: String,
         data: String,
+    },
+    /// Where every agent of the host stands (redesign 2026-12 §9.1);
+    /// answered by `agents`. Only to a host with `agent_switch`.
+    ListAgents {
+        request_id: String,
+    },
+    /// Turn an agent on or off for this host (redesign 2026-12 §9.1): the
+    /// agent's name and the switch, nothing else; the host takes the
+    /// program, its version, source and digest from its own manifest and
+    /// refuses a name it does not pin. Answered by `agents` (the switch
+    /// taken, a download perhaps still running) or `error`
+    /// (`fixed_agents`, `unknown_agent`, `switch_failed`).
+    SetAgent {
+        request_id: String,
+        agent: String,
+        enabled: bool,
     },
 }

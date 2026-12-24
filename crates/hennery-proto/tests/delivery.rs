@@ -132,6 +132,9 @@ fn a_host_without_a_recorded_delivery_leaves_it_out() {
         last_seen_at: None,
         revoked_at: None,
         mcp_delivery: None,
+        agents: None,
+        agents_fixed: None,
+        agents_reported_at: None,
     };
     let value = serde_json::to_value(&item).unwrap();
     assert!(value.get("mcp_delivery").is_none(), "{value}");

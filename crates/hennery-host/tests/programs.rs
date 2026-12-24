@@ -220,7 +220,7 @@ async fn a_switched_on_program_is_launched_and_a_switched_off_adapter_is_not() {
     assert!(prepared.agents.standings["claude"].enabled);
     // The set's assembly again, as a switch change does it, agrees.
     agents::set_switch(&host, "codex", true).unwrap();
-    let again = agents::assemble(&host, prepared.set.as_ref());
+    let again = agents::assemble(&host, prepared.set.as_ref(), &fixture.manifest);
     assert!(again.agents.contains_key("codex"));
     assert!(again.standings["codex"].enabled);
     let switches = agents::switches(&host).unwrap();

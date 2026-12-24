@@ -430,7 +430,7 @@ export type AcpProtocolPreference = "v1" | "v2" | "v2-v1";
  * collector never sends a frame that needs a capability to a host that
  * lacks it.
  */
-export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "work_github_read" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets" | "unstable_quota" | "workspace_prepare";
+export type Capability = "workspaces" | "operator_workspaces" | "plugin_context" | "projects" | "work_github_read" | "images" | "files" | "park" | "idle_hold" | "cache_retention" | "idle_timeout" | "resolve_path" | "forget_session" | "mcp_servers" | "mcp_source_policy" | "mcp_native_sources" | "catalog_probe" | "catalog_probe_cancel" | "delegation_config" | "operator_resume" | "prompt_mailbox_snapshot" | "steering" | "skills" | "hook_sets" | "unstable_quota" | "workspace_prepare" | "agent_switch";
 
 /**
  * `hello.capabilities`. Deserialized leniently: a capability this build
@@ -853,7 +853,11 @@ runtime_profiles: { [key in string]: RuntimeProfile },
  * The workspace roots from the host's config (ACP core §7), as
  * configured. Absent means none (an older host).
  */
-workspace_roots: Array<string>, attached_sessions: Array<AttachedSession>, } | { "type": "session", session_id: string, seq: number, body: SessionBody, } | { "type": "error", request_id: string, code: string, message: string, } | { "type": "resolved_path", request_id: string, canonical: string, exists: boolean, is_dir: boolean, } | { "type": "resend_complete" } | { "type": "skill_fetch", id: string, content_hash: string, } | { "type": "skill_state", revision: number, applied: Array<string>, failed: Array<SkillFailed>, } | { "type": "projects", request_id: string, items: Array<Project>,
+workspace_roots: Array<string>, attached_sessions: Array<AttachedSession>, } | { "type": "session", session_id: string, seq: number, body: SessionBody, } | { "type": "error", request_id: string, code: string, message: string, } | { "type": "resolved_path", request_id: string, canonical: string, exists: boolean, is_dir: boolean, } | { "type": "resend_complete" } | { "type": "skill_fetch", id: string, content_hash: string, } | { "type": "skill_state", revision: number, applied: Array<string>, failed: Array<SkillFailed>, } | { "type": "agents", request_id?: string | undefined,
+/**
+ * The list is fixed: the host was started with `--agent` commands.
+ */
+fixed: boolean, agents: Array<AgentReport>, } | { "type": "projects", request_id: string, items: Array<Project>,
 /**
  * A bound cut the enumeration short: there may be more.
  */
@@ -981,7 +985,7 @@ content: unknown[], } | { "type": "cancel_turn", request_id: string, session_id:
  * downgrade of this session's own removal; other agents ignore it.
  * Absent when false.
  */
-fallback?: boolean, } | { "type": "skill_sync", revision: number, items: Array<SkillSyncItem>, } | { "type": "skill_archive", id: string, content_hash: string, data: string, };
+fallback?: boolean, } | { "type": "skill_sync", revision: number, items: Array<SkillSyncItem>, } | { "type": "skill_archive", id: string, content_hash: string, data: string, } | { "type": "list_agents", request_id: string, } | { "type": "set_agent", request_id: string, agent: string, enabled: boolean, };
 
 /**
  * `POST /api/sessions` (ACP core §9): `{host_id, agent, cwd, model?, mode?, axes?}`.
@@ -1411,7 +1415,21 @@ created_at: string, last_seen_at?: string | undefined, revoked_at?: string | und
  * such `hello` was recorded yet. Only for a host whose `capabilities`
  * include `mcp_servers`; one without receives no servers at all.
  */
-mcp_delivery?: Record<string, McpAgentDelivery> | undefined, };
+mcp_delivery?: Record<string, McpAgentDelivery> | undefined,
+/**
+ * Where each of its agents stands, from its latest `agents` report
+ * (redesign 2026-12 §9.1). Absent: the host never sent one (an older
+ * host, or one not connected since this was added).
+ */
+agents?: Array<AgentReport>,
+/**
+ * Its list is fixed (`--agent` commands): the switches do nothing.
+ */
+agents_fixed?: boolean | undefined,
+/**
+ * RFC 3339, when the report arrived.
+ */
+agents_reported_at?: string | undefined, };
 
 /**
  * A directory a session started or resumed in on the host (kernel spec

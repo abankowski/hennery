@@ -305,9 +305,9 @@ fn start_host(collector: SocketAddr, data_dir: &Path, log: &Path) -> tokio::task
     );
     cfg.reconnect_min = Duration::from_millis(100);
     cfg.reconnect_max = Duration::from_millis(500);
-    cfg.agents.insert("claude".into(), fake.clone());
-    cfg.agents.insert("codex".into(), fake);
-    cfg.profiles.insert("claude".into(), Profile::Claude);
+    cfg.roster.add("claude".into(), fake.clone());
+    cfg.roster.add("codex".into(), fake);
+    cfg.roster.set_profile("claude".into(), Profile::Claude);
     tokio::spawn(async move {
         hennery_host::run(cfg).await.unwrap();
     })

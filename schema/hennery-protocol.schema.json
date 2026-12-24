@@ -101,6 +101,15 @@
       ],
       "type": "object"
     },
+    "AgentAuth": {
+      "description": "Whether an agent is signed in on its host: `unknown` until the host\nsaw it answer or refuse.",
+      "enum": [
+        "ok",
+        "missing",
+        "unknown"
+      ],
+      "type": "string"
+    },
     "AgentHome": {
       "description": "Where an agent keeps its own data for a session, as its host resolved\nit from the adapter's environment (plan 9d decision 1): `root` is\nClaude's `CLAUDE_CONFIG_DIR` or `~/.claude`, Codex's `CODEX_HOME` or\n`~/.codex`; `sqlite_root` is Codex's `CODEX_SQLITE_HOME` if set.\nCanonical, its bytes as the filesystem gave them (O11). A host's report\nis not verified by the collector beyond its shape (`is_well_formed`).",
       "properties": {
@@ -125,6 +134,125 @@
       },
       "description": "`hello.mcp_isolation`: per agent id, how the host isolates its MCP\nservers. An agent left out is not isolated. Deserialized leniently, like\n`Capabilities`: an unknown mechanism counts as `none`, never as isolated\nand never a reason to refuse the `hello`.",
       "type": "object"
+    },
+    "AgentProgress": {
+      "description": "How far an agent's download is.",
+      "properties": {
+        "done": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "done",
+        "total"
+      ],
+      "type": "object"
+    },
+    "AgentReport": {
+      "description": "Where one agent of a host stands (redesign 2026-12 §9.1), as the host\nreports it in `agents`.",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "auth": {
+          "$ref": "#/$defs/AgentAuth",
+          "description": "Whether it is signed in, as far as the host saw."
+        },
+        "download_size": {
+          "description": "Bytes to download before it can be turned on; none once installed.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "Its switch on this host.",
+          "type": "boolean"
+        },
+        "mcp_isolation": {
+          "$ref": "#/$defs/McpIsolation",
+          "description": "How it isolates MCP servers, as `hello.mcp_isolation` would say."
+        },
+        "note": {
+          "description": "Why it failed or cannot be launched, in the host's words.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "own_cli": {
+          "default": false,
+          "description": "It runs the operator's own program (`--use-cli`), not the pinned one.",
+          "type": "boolean"
+        },
+        "progress": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AgentProgress"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Bytes of the download while `downloading`."
+        },
+        "runtime_profile": {
+          "$ref": "#/$defs/RuntimeProfile"
+        },
+        "state": {
+          "$ref": "#/$defs/AgentState"
+        },
+        "version": {
+          "description": "The version it runs or would run; none for an operator's own CLI.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "agent",
+        "enabled",
+        "state",
+        "auth",
+        "mcp_isolation",
+        "runtime_profile"
+      ],
+      "type": "object"
+    },
+    "AgentState": {
+      "description": "An agent's state on a host (redesign 2026-12 §9.1). Lenient: a state\nthis build does not know reads as `failed`.",
+      "oneOf": [
+        {
+          "const": "off",
+          "description": "Switched off.",
+          "type": "string"
+        },
+        {
+          "const": "downloading",
+          "description": "Being downloaded and checked, after a switch on.",
+          "type": "string"
+        },
+        {
+          "const": "ready",
+          "description": "On and launchable.",
+          "type": "string"
+        },
+        {
+          "const": "failed",
+          "description": "On, but not launchable (`note` says why), or a download failed.",
+          "type": "string"
+        }
+      ]
     },
     "AnswerArgs": {
       "additionalProperties": false,
@@ -704,6 +832,11 @@
         {
           "const": "workspace_prepare",
           "description": "A kept worktree whose preparation failed can be prepared again: the\n`prepare` workspace operation (redesign 2026-12 §6).",
+          "type": "string"
+        },
+        {
+          "const": "agent_switch",
+          "description": "The owner turns agents on and off per host (redesign 2026-12 §9.1):\n`list_agents` and `set_agent` in, `agents` out.",
           "type": "string"
         }
       ]
@@ -1913,6 +2046,48 @@
             "id",
             "content_hash",
             "data"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Where every agent of the host stands (redesign 2026-12 §9.1);\nanswered by `agents`. Only to a host with `agent_switch`.",
+          "properties": {
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "list_agents",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "Turn an agent on or off for this host (redesign 2026-12 §9.1): the\nagent's name and the switch, nothing else; the host takes the\nprogram, its version, source and digest from its own manifest and\nrefuses a name it does not pin. Answered by `agents` (the switch\ntaken, a download perhaps still running) or `error`\n(`fixed_agents`, `unknown_agent`, `switch_failed`).",
+          "properties": {
+            "agent": {
+              "type": "string"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "request_id": {
+              "type": "string"
+            },
+            "type": {
+              "const": "set_agent",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "request_id",
+            "agent",
+            "enabled"
           ],
           "type": "object"
         }
@@ -3504,6 +3679,37 @@
           "type": "object"
         },
         {
+          "description": "Where every agent of this host stands (redesign 2026-12 §9.1): the\nanswer to `list_agents` or `set_agent` (`request_id`), and unasked\nwhenever something changes on a connection where the collector\nasked once. Never sent to a collector that did not ask: an older one\nwould not know it. Not outboxed: the current state is sent again.",
+          "properties": {
+            "agents": {
+              "items": {
+                "$ref": "#/$defs/AgentReport"
+              },
+              "type": "array"
+            },
+            "fixed": {
+              "description": "The list is fixed: the host was started with `--agent` commands.",
+              "type": "boolean"
+            },
+            "request_id": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "const": "agents",
+              "type": "string"
+            }
+          },
+          "required": [
+            "type",
+            "fixed",
+            "agents"
+          ],
+          "type": "object"
+        },
+        {
           "description": "The answer to `list_projects` (ACP core §3.3, §7): the git\nrepositories under the workspace roots. A probe reply: not outboxed,\nit answers only the connection it was asked on.",
           "properties": {
             "home": {
@@ -3679,6 +3885,30 @@
     "HostItem": {
       "description": "One entry of `GET /api/hosts` (kernel spec §8): a paired host, revoked\nones included.",
       "properties": {
+        "agents": {
+          "description": "Where each of its agents stands, from its latest `agents` report\n(redesign 2026-12 §9.1). Absent: the host never sent one (an older\nhost, or one not connected since this was added).",
+          "items": {
+            "$ref": "#/$defs/AgentReport"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "agents_fixed": {
+          "description": "Its list is fixed (`--agent` commands): the switches do nothing.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "agents_reported_at": {
+          "description": "RFC 3339, when the report arrived.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "capabilities": {
           "$ref": "#/$defs/Capabilities",
           "description": "From its latest accepted `hello`."

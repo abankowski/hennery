@@ -93,10 +93,17 @@ fn host_config(collector: SocketAddr, data_dir: &Path, fake: AgentCommand) -> Ho
     );
     cfg.reconnect_min = Duration::from_millis(100);
     cfg.reconnect_max = Duration::from_millis(500);
-    cfg.agents.insert("fake".into(), fake);
-    cfg.agents.insert(
-        "broken".into(),
-        AgentCommand::parse("/nonexistent/hennery-test-adapter").unwrap(),
+    cfg.roster = hennery_host::roster::Roster::fixed(
+        [
+            ("fake".to_string(), fake),
+            (
+                "broken".to_string(),
+                AgentCommand::parse("/nonexistent/hennery-test-adapter").unwrap(),
+            ),
+        ]
+        .into(),
+        Default::default(),
+        None,
     );
     cfg
 }

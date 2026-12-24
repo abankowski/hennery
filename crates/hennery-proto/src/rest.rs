@@ -659,6 +659,29 @@ pub struct HostItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "Record<string, McpAgentDelivery> | undefined", optional)]
     pub mcp_delivery: Option<std::collections::BTreeMap<String, McpAgentDelivery>>,
+    /// Where each of its agents stands, from its latest `agents` report
+    /// (redesign 2026-12 §9.1). Absent: the host never sent one (an older
+    /// host, or one not connected since this was added).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub agents: Option<Vec<crate::frames::AgentReport>>,
+    /// Its list is fixed (`--agent` commands): the switches do nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "boolean | undefined", optional)]
+    pub agents_fixed: Option<bool>,
+    /// RFC 3339, when the report arrived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub agents_reported_at: Option<String>,
+}
+
+/// `PUT /api/hosts/{id}/agents/{agent}` (redesign 2026-12 §9.1): the switch
+/// alone. The host takes the program, its version and source from its own
+/// manifest; nothing else is sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(deny_unknown_fields)]
+pub struct SetHostAgentRequest {
+    pub enabled: bool,
 }
 
 /// A directory a session started or resumed in on the host (kernel spec
