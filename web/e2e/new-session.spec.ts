@@ -72,9 +72,13 @@ for (const width of [390, 1280]) for (const appearance of ['light', 'dark'] as c
       await form.getByRole('button', { name: 'Browse', exact: true }).click()
       await browse.getByRole('button', { name: 'nested', exact: true }).click()
       await expect(browse.getByText(nested, { exact: true })).toBeVisible()
+      // Start in the browser goes only under the hat shown for the field's
+      // folder: the folder chosen here must resolve before the next Start.
+      const resolvedNested = page.waitForResponse(response => response.url().endsWith('/api/hats/resolve') && response.request().postDataJSON().path === nested)
       await form.getByRole('textbox', { name: /^First message/ }).click()
       await expect(field).toHaveValue(nested)
       await expect(browse).toHaveCount(0)
+      await resolvedNested
       await form.getByRole('button', { name: 'Browse', exact: true }).click()
       await expect(use).toBeVisible()
       await field.press('Escape')
@@ -144,10 +148,14 @@ test('touch scrolling outside the picker does not choose; tapping and Start do',
     await expect(browse).toBeVisible()
     await expect(field).toHaveValue(project)
     const prompt = form.getByRole('textbox', { name: /^First message/ })
+    // Start in the browser goes only under the hat shown for the field's
+    // folder: the folder chosen by the tap must resolve before it.
+    const resolvedChild = page.waitForResponse(response => response.url().endsWith('/api/hats/resolve') && response.request().postDataJSON().path === child)
     await prompt.tap()
     await expect(prompt).toBeFocused()
     await expect(field).toHaveValue(child)
     await expect(browse).toHaveCount(0)
+    await resolvedChild
     await form.getByRole('button', { name: 'Browse', exact: true }).tap()
     await browse.getByRole('button', { name: 'nested', exact: true }).tap()
     await expect(browse.getByRole('button', { name: 'Use this directory', exact: true })).toHaveAccessibleDescription(nested)

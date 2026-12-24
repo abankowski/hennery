@@ -3,23 +3,24 @@
 // starts with. Tabs for all hats, each hat and a comparison; a chain that
 // says what wins; what every host uses on its own, read in its home folder.
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { sessionDefaults } from '../../api/defaults'
+import { allHatsDefaults, sessionDefaults } from '../../api/defaults'
 import { runtimeCatalog } from '../../api/delegation'
 import { ApiFailure, messageOf } from '../../api/errors'
 import { hats as listHats, hosts as listHosts } from '../../api/manage'
 import { useClient } from '../../app-client'
 import { Button, Icon } from '../../components/ui'
-import type { HatItem, HatSessionDefaults, HostProjects } from '../../generated/protocol'
+import type { HatItem, HatSessionDefaults, HostProjects, OwnerSessionDefaults } from '../../generated/protocol'
 import { useMediaQuery } from '../../hooks/useMediaQuery'
 import { useResource } from '../../hooks/useResource'
 import { agentLabel } from '../../lib/agent'
-import { cellLabel, choiceName, hostValue, lastRead, MCP_KEY, mcpName, mcpOf, ownCount, PROTOCOL_KEY, readable, rowWords, settingRows, type HostReading } from '../../lib/agentSettings'
+import { allCount, cellLabel, choiceName, hostValue, lastRead, MCP_KEY, mcpName, mcpOf, ownCount, PROTOCOL_KEY, readable, rowWords, settingRows, type HostReading } from '../../lib/agentSettings'
 import { flatConfig } from '../../lib/defaults'
 import { safeColour } from '../../lib/manage'
 import { Text, visible } from '../../lib/text'
 import { Link, navigate, useLocation } from '../../router'
+import AgentAll from './AgentAll'
 import AgentHat from './AgentHat'
-import { Callout, HatDot, Outcome, SettingsPage } from './shared'
+import { HatDot, Outcome, SettingsPage } from './shared'
 import '../../styles/agents.css'
 
 const DESKTOP = '(min-width: 768px)'
@@ -28,6 +29,13 @@ const DESKTOP = '(min-width: 768px)'
 async function recordOf(client: ReturnType<typeof useClient>, hat: HatItem, agent: string): Promise<HatSessionDefaults> {
   try { return await sessionDefaults(client, hat.id, agent) }
   catch (err) { if (err instanceof ApiFailure && err.status === 404) return { hat_id: hat.id, agent, revision: 0, config: {} }; throw err }
+}
+
+/** The owner's values for all hats of the agent; a collector without the
+ *  route (an older one, a gateway) gives an empty record. */
+async function allRecordOf(client: ReturnType<typeof useClient>, agent: string): Promise<OwnerSessionDefaults> {
+  try { return await allHatsDefaults(client, agent) }
+  catch (err) { if (err instanceof ApiFailure && err.status === 404) return { agent, revision: 0, config: {} }; throw err }
 }
 
 export default function AgentPage({ agent }: { agent: string }) {
@@ -44,6 +52,7 @@ export default function AgentPage({ agent }: { agent: string }) {
     await Promise.all((hats.data ?? []).map(async hat => { out[hat.id] = await recordOf(client, hat, agent) }))
     return out
   }, [client, agent, hats.data])
+  const all = useResource(() => allRecordOf(client, agent), [client, agent])
   // Each live host, read in its home folder; an offline host stays unread.
   const [readings, setReadings] = useState<Record<string, HostReading>>({})
   const [reading, setReading] = useState(false)
@@ -74,14 +83,15 @@ export default function AgentPage({ agent }: { agent: string }) {
   const tab: 'all' | 'compare' | 'hat' = compare ? 'compare' : hat ? 'hat' : 'all'
   const base = `/settings/agents/${encodeURIComponent(agent)}`
   const desktop = useMediaQuery(DESKTOP)
-  const error = hats.error ?? hosts.error ?? records.error
-  const loading = !hatList || !hosts.data || !records.data
+  const error = hats.error ?? hosts.error ?? records.error ?? all.error
+  const loading = !hatList || !hosts.data || !records.data || !all.data
   const hatRecord = hat && records.data ? records.data[hat.id] : undefined
-  const onSaved = (saved: HatSessionDefaults) => records.set(all => all ? { ...all, [saved.hat_id]: saved } : all)
+  const onSaved = (saved: HatSessionDefaults) => records.set(every => every ? { ...every, [saved.hat_id]: saved } : every)
+  const onAllSaved = (saved: OwnerSessionDefaults) => all.set(() => saved)
   const onHatSaved = (saved: HatItem) => setHatList(all => all ? all.map(h => h.id === saved.id ? saved : h) : all)
 
   const tabs = <>
-    <Link to={base} className="ui-tab" aria-current={tab === 'all' ? 'page' : undefined}>All hats</Link>
+    <Link to={base} className="ui-tab" aria-current={tab === 'all' ? 'page' : undefined}>All hats{allCount(all.data) > 0 && <> <span className="ui-count" aria-label={`${allCount(all.data)} ${allCount(all.data) === 1 ? 'value' : 'values'} for all hats`}>{allCount(all.data)}</span></>}</Link>
     {(hatList ?? []).map(h => {
       const n = ownCount(records.data?.[h.id], h, agent)
       return <Link key={h.id} to={`${base}?hat=${encodeURIComponent(h.id)}`} className="ui-tab" aria-current={tab === 'hat' && hat?.id === h.id ? 'page' : undefined}><HatDot colour={safeColour(h.colour)} /><Text>{h.name}</Text>{n > 0 && <> <span className="ui-count" aria-label={`${n} own ${n === 1 ? 'value' : 'values'}`}>{n}</span></>}</Link>
@@ -102,11 +112,11 @@ export default function AgentPage({ agent }: { agent: string }) {
       <p>{tab === 'all' ? 'You are setting the starting point for every hat. Whatever is set further right wins.' : `You are setting what is different in ${visible(hat!.name)}. Whatever is set further right wins.`}</p>
     </section>}
     {tab === 'all' && <>
-      <Callout kind="info">Values for all hats cannot be set in Hennery yet. Every hat follows the host it runs on, unless you set a value for that hat.</Callout>
+      {all.data ? <AgentAll key={`all:${agent}`} agent={agent} readings={list} record={all.data} onSaved={onAllSaved} onReload={async () => { const fresh = await allRecordOf(client, agent); onAllSaved(fresh); return fresh }} /> : !error && <p role="status">Loading…</p>}
       <HostsTable agent={agent} readings={list} pending={pending} />
     </>}
-    {tab === 'hat' && hat && (hatRecord ? <AgentHat key={`${hat.id}:${agent}`} agent={agent} hat={hat} readings={list} record={hatRecord} onSaved={onSaved} onHatSaved={onHatSaved} onReload={async () => { const fresh = await recordOf(client, hat, agent); onSaved(fresh); return fresh }} /> : !error && <p role="status">Loading…</p>)}
-    {tab === 'compare' && (loading ? !error && <p role="status">Loading…</p> : <CompareTable agent={agent} hats={hatList ?? []} records={records.data ?? {}} readings={list} />)}
+    {tab === 'hat' && hat && (hatRecord && all.data ? <AgentHat key={`${hat.id}:${agent}`} agent={agent} hat={hat} readings={list} record={hatRecord} shared={all.data} onSaved={onSaved} onHatSaved={onHatSaved} onReload={async () => { const fresh = await recordOf(client, hat, agent); onSaved(fresh); return fresh }} /> : !error && <p role="status">Loading…</p>)}
+    {tab === 'compare' && (loading ? !error && <p role="status">Loading…</p> : <CompareTable agent={agent} hats={hatList ?? []} records={records.data ?? {}} shared={all.data ?? null} readings={list} />)}
   </SettingsPage>
 }
 
@@ -132,9 +142,10 @@ function HostsTable({ agent, readings, pending }: { agent: string; readings: Hos
 }
 
 /** Every value side by side: the hosts, all hats, each hat. */
-function CompareTable({ agent, hats, records, readings }: { agent: string; hats: HatItem[]; records: Record<string, HatSessionDefaults>; readings: HostReading[] }) {
+function CompareTable({ agent, hats, records, shared, readings }: { agent: string; hats: HatItem[]; records: Record<string, HatSessionDefaults>; shared: OwnerSessionDefaults | null; readings: HostReading[] }) {
   const hostCols = readable(readings)
-  const saved = Object.assign({}, ...hats.map(h => flatConfig(records[h.id]?.config ?? {})))
+  const all = flatConfig(shared?.config ?? {})
+  const saved = Object.assign({}, all, ...hats.map(h => flatConfig(records[h.id]?.config ?? {})))
   const rows = settingRows(agent, readings, saved)
   const base = `/settings/agents/${encodeURIComponent(agent)}`
   const own = (value: ReactNode) => <strong>{value}</strong>
@@ -144,10 +155,11 @@ function CompareTable({ agent, hats, records, readings }: { agent: string; hats:
     <tbody>
       {rows.map(row => {
         const hostNames = [...new Set(hostCols.map(r => hostValue(r, row.key)).filter(v => v !== undefined).map(v => choiceName(row, v)))]
-        const inherited = hostNames.length === 1 ? hostNames[0] : hostNames.length === 0 ? 'Same as the host' : 'Per host'
+        const fromHosts = hostNames.length === 1 ? hostNames[0] : hostNames.length === 0 ? 'Same as the host' : 'Per host'
+        const inherited = all[row.key] === undefined ? fromHosts : choiceName(row, all[row.key]) || String(all[row.key])
         return <tr key={row.key}><th scope="row">{row.title}</th>
           {hostCols.map(r => <td key={r.host.host_id}>{cellLabel(r, row.key, hostValue(r, row.key))}</td>)}
-          <td>{dim('—')}</td>
+          <td>{all[row.key] === undefined ? dim(fromHosts) : own(inherited)}</td>
           {hats.map(h => { const value = flatConfig(records[h.id]?.config ?? {})[row.key]; return <td key={h.id}>{value === undefined ? dim(inherited) : own(choiceName(row, value) || String(value))}</td> })}
         </tr>
       })}

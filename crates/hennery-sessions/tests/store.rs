@@ -3383,6 +3383,12 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
         conn.execute("INSERT INTO external_event_subscriptions(owner_id,id,grant_id,grant_revision,identity_hash,session_id,name,key_version,destination,secret,generation,expires_at,state,activation_watermark,scan_watermark) SELECT owner_id,?2,'delete-external',1,?2,id,'hennery.turn.ended',1,?3,?4,1,9999999999,'active',0,0 FROM sessions WHERE id=?1",rusqlite::params![session,subscription,destination,secret]).unwrap();
         assert_eq!(conn.execute("INSERT INTO external_event_deliveries(owner_id,subscription_id,event_sequence,generation,next_attempt_at) SELECT owner_id,?2,sequence,1,0 FROM external_event_facts WHERE session_id=?1 AND name='hennery.turn.ended'",rusqlite::params![session,subscription]).unwrap(),1);
     }
+    // The transcript index (redesign 2026-12, slice 9) is derived from the
+    // events: fill it for both sessions so the delete has index rows to
+    // remove for s1 and to keep for s2.
+    for session in ["s1", "s2"] {
+        assert!(store.catch_up(session).unwrap().done, "{session} not indexed whole");
+    }
     store.close_now("s1").unwrap();
     let s1_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s1");
     let s2_uploads = ids("SELECT id FROM external_uploads WHERE session_id=?1", "s2");
@@ -3434,10 +3440,15 @@ fn a_deleted_session_leaves_only_its_tombstone_row_and_one_event() {
     }
     // `host_forgets` and `deleted_workspaces` are written by the delete
     // itself (plan 9d decision 2; redesign 2026-12 §11.5): empty before it.
+    // `view_entry_events` holds the events that changed an entry from a
+    // later turn (redesign 2026-12, slice 9), of which these sessions have
+    // none.
     assert!(
-        before
-            .iter()
-            .all(|(t, n)| *n > 0 || t == "host_forgets" || t == "file_cache_cleanup" || t == "deleted_workspaces"),
+        before.iter().all(|(t, n)| *n > 0
+            || t == "host_forgets"
+            || t == "file_cache_cleanup"
+            || t == "deleted_workspaces"
+            || t == "view_entry_events"),
         "nothing to delete somewhere: {before:?}"
     );
     let s2_before = {

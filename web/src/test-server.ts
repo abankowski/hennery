@@ -2,7 +2,8 @@
 // and records what was sent.
 import { vi } from 'vitest'
 
-export type Answer = Response | (() => Response | Promise<Response>)
+/** An answer, or a function of the request's parsed JSON body. */
+export type Answer = Response | ((body: unknown) => Response | Promise<Response>)
 
 export interface Sent {
   method: string
@@ -30,7 +31,7 @@ export function stubServer(routes: Record<string, Answer | Answer[]>) {
     const route = routes[key]
     if (route === undefined) return json(404, { code: 'not_found', message: key })
     const answer = Array.isArray(route) ? (route.length > 1 ? route.shift()! : route[0]) : route
-    return typeof answer === 'function' ? answer() : answer.clone()
+    return typeof answer === 'function' ? answer(body) : answer.clone()
   })
   return { fetch: fetch as unknown as typeof globalThis.fetch, sent }
 }

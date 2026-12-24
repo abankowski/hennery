@@ -12,7 +12,7 @@ for (const width of [1280, 390]) test(`question previews, closed child attention
   const closed: SessionSummary = { ...base, session_id: 'child', title: 'Closed worker', lifecycle: 'closed', question_waits: false, family: { revision: 1, parent: { session_id: 'parent', title: 'Coordinator', agent: 'claude' }, children: [], child_counts: { total: 0, active: 0, waiting: 0 }, attention: 1 } }
   let pending = 'one', acknowledged = false
   const streams: Route[] = [], held: Route[] = [], mutations: string[] = [], unmatched: string[] = []
-  const question = (): Item => ({ id: `question:${pending}`, version: 1, ts, kind: 'question', pending_id: pending, question_kind: 'elicitation', request: { type: 'elicitation', message: 'Which parser should handle the input? '.repeat(15), form_supported: true, fields: [{ key: 'parser', label: 'Parser', field_kind: 'single', options: [{ value: 'strict', label: 'Strict' }] }, { key: 'other', label: 'Other', field_kind: 'text' }] }, state: 'open', answerable: true, answered: false })
+  const question = (): Item => ({ id: `question:${pending}`, version: 1, first_event_id: 1, ts, kind: 'question', pending_id: pending, question_kind: 'elicitation', request: { type: 'elicitation', message: 'Which parser should handle the input? '.repeat(15), form_supported: true, fields: [{ key: 'parser', label: 'Parser', field_kind: 'single', options: [{ value: 'strict', label: 'Strict' }] }, { key: 'other', label: 'Other', field_kind: 'text' }] }, state: 'open', answerable: true, answered: false })
   await context.route('**/api/**', route => {
     const url = new URL(route.request().url()), path = url.pathname
     const json = (value: unknown) => route.fulfill({ contentType: 'application/json', body: JSON.stringify(value) })
@@ -119,7 +119,7 @@ for (const width of [1280, 390]) for (const theme of ['light', 'dark'] as const)
     if (row) return json({ ...row, pending: [{ pending_id: row.session_id, state: 'open', answered: false }] })
     if (path.includes('/questions/')) {
       const permission = path.endsWith('/permission')
-      const item: Item = { id: `question:${permission ? 'permission' : 'question'}`, kind: 'question', version: 11, ts, pending_id: permission ? 'permission' : 'question', question_kind: permission ? 'permission' : 'elicitation', request: permission ? { type: 'permission', title: longText, options: [{ option_id: 'once', name: 'Allow once', option_kind: 'allow_once' }, { option_id: 'reject', name: 'Reject', option_kind: 'reject_once' }] } : { type: 'elicitation', message: longText, form_supported: true, fields: [] }, state: 'open', answered: false, answerable: true }
+      const item: Item = { id: `question:${permission ? 'permission' : 'question'}`, kind: 'question', version: 11, first_event_id: 11, ts, pending_id: permission ? 'permission' : 'question', question_kind: permission ? 'permission' : 'elicitation', request: permission ? { type: 'permission', title: longText, options: [{ option_id: 'once', name: 'Allow once', option_kind: 'allow_once' }, { option_id: 'reject', name: 'Reject', option_kind: 'reject_once' }] } : { type: 'elicitation', message: longText, form_supported: true, fields: [] }, state: 'open', answered: false, answerable: true }
       return json(item)
     }
     return route.fulfill({ status: 404, body: '{}' })

@@ -3,16 +3,35 @@ import '../styles/launch.css'
 import LaunchConfig, { requestFor } from '../components/LaunchConfig'
 import { SourcePolicyPrediction } from '../components/McpSourcePolicy'
 import { sourcePolicyFor } from '../lib/mcpSourcePolicy'
-import { useLaunchContext } from '../components/CatalogContext'
-import { sessionDefaults } from '../api/defaults'
+import { useLaunchContext, type LaunchContext } from '../components/CatalogContext'
+import { allHatsDefaults, sessionDefaults } from '../api/defaults'
 import { runtimeCatalog } from '../api/delegation'
 import { useAccentStyle } from '../lib/theme'
 import { useRegisterContext } from '../app-actions'
 import { confirmStart, rememberConfigurationReview } from '../lib/start'
-import { fieldsOf, flatConfig, securityKeys, supports, type Picks } from '../lib/defaults'
+import { fieldsOf, flatConfig, resolveDefaults, securityKeys, securityWarnings, supports, type Picks } from '../lib/defaults'
 // New session (frontend spec §7, redesign §6): a first message, a project
 // and its host, the hat the project resolves to, where the session works
 // (the folder, or a new worktree), the agent and its settings, then Start.
+/** The security values the request composed from `context` and `picks`
+ *  carries: the mode and the security axes when the catalogue is known,
+ *  the agent's own defaults among them only `withAgentDefaults`; every
+ *  value but the model and the protocol when it is not. */
+function securityValues(context: LaunchContext, picks: Picks, withAgentDefaults: boolean): Record<string, ConfigValue> {
+  const flat = flatConfig(requestFor(context, picks) ?? {}), values: Record<string, ConfigValue> = {}
+  if (!context.catalog) {
+    for (const [key, value] of Object.entries(flat)) if (key !== 'model' && key !== 'protocol') values[key] = value
+    return values
+  }
+  const { sources } = resolveDefaults(context.catalog, context.defaults?.config ?? {}, picks, context.shared?.config ?? {})
+  for (const key of securityKeys(context.catalog)) if (flat[key] !== undefined && (withAgentDefaults || sources[key] !== 'Agent default')) values[key] = flat[key]
+  return values
+}
+/** The keys whose value differs between two requests, by their flat form. */
+function changedKeys(shown: SessionConfig | null, fresh: SessionConfig): string[] {
+  const a = flatConfig(shown ?? {}), b = flatConfig(fresh)
+  return [...new Set([...Object.keys(a), ...Object.keys(b)])].filter(key => a[key] !== b[key]).sort()
+}
 // The footer says in one sentence what Start does.
 //
 // - A worktree whose preparation failed is kept (409 `workspace_prep_failed`):
@@ -40,11 +59,13 @@ import ProjectPicker, { type ProjectPickerHandle } from '../components/ProjectPi
 import { useSessionScope } from '../components/SessionScope'
 import { HatChip, Icon } from '../components/ui'
 import type {
+  ConfigValue,
   HatItem,
   HatResolution,
   HostItem,
   HostProjects,
   SessionCatalog,
+  SessionConfig,
   SessionItem,
   StartSessionRequest,
   StartSessionResponse,
@@ -54,6 +75,7 @@ import { agentLabel } from '../lib/agent'
 import { agentOptions, agentsFor, type HostAgentChoices } from '../lib/agents'
 import { saveDraft } from '../lib/drafts'
 import { isLiteralPath, projectEntries } from '../lib/projects'
+import { LAUNCH_DRAFT, heldLauncherDraft, type LauncherDraft } from '../lib/launcherDraft'
 import { readNewSessionPrefill, sessionHref, startRefusal } from '../lib/start'
 import { Link, launcherReturn, navigate, useLocation } from '../router'
 
@@ -130,7 +152,12 @@ export default function NewSession() {
   const [recovery, setRecovery] = useState<{ context: string; sessionId: string; choices: { key: string; label: string }[] } | null>(null)
   const picker = useRef<ProjectPickerHandle>(null)
   const [browsePath, setBrowsePath] = useState<string | null>(null)
-  type PendingStart = { hostId: string; path: string; agent: string }
+  /** A start from the folder browser, waiting for the folder to resolve:
+   *  with the hat and the security values (the mode and the security
+   *  axes) shown when Start was pressed. `full` when the catalogue was
+   *  known then, so the agent's own defaults were among them; else the
+   *  saved values alone were shown, and only they are compared. */
+  type PendingStart = { hostId: string; path: string; agent: string; shown: { hat: string; security: Record<string, ConfigValue>; full: boolean } }
   const [pendingStart, setPendingStart] = useState<PendingStart | null>(null)
   const pendingStartRef = useRef<PendingStart | null>(null)
   const [startHeight, setStartHeight] = useState<number>()
@@ -332,6 +359,10 @@ export default function NewSession() {
   useRegisterContext({ hostId, cwd: current?.canonical, hatId: current?.hat_id })
   useEffect(() => {
     if (!hostId || !sameLogin()) return
+    // A form with no message yet writes over no message of another's: the
+    // one held for another project stays until something is typed here. A
+    // message of this form's own is written over, cleared on purpose too.
+    if (prompt.trim() === '') { const held = heldLauncherDraft(); if (held && held.owner !== draftOwner) return }
     try { sessionStorage.setItem(LAUNCH_DRAFT, JSON.stringify({ owner: draftOwner, host: hostId, cwd, prompt, agent, otherName, picks })) } catch { /* Current form remains usable. */ }
   }, [hostId, cwd, prompt, agent, otherName, picks, draftOwner, sameLogin])
   function chooseAgent(next: string) { if (next !== agent) { setAgent(next); setPicks({}); setNotice('Agent changed. Session setting choices were reset.') } }
@@ -339,7 +370,10 @@ export default function NewSession() {
   // goes with the agent, host, project, message and ways as they were chosen.
   const locked = busy || keptBusy
   const ready = !busy && !keptBusy && host?.connected === true && agentName !== '' && current?.exists === true && current.is_dir
-  const canStart = ready && kept === null && (workspace === null || (COMMIT.test(workspace.base) && previewState.profileRead))
+  // Nothing starts before both saved values were read: what the settings
+  // show is what the start composes.
+  const canStart = ready && kept === null && context.read && (workspace === null || (COMMIT.test(workspace.base) && previewState.profileRead))
+  const readError = context.defaultsError ?? context.sharedError ?? null
   const canRequestStart = canStart || pendingStart !== null || (!busy && kept === null && host?.connected === true && agentName !== '' && browsePath !== null)
   const form = useRef<HTMLFormElement>(null)
   function retainClosedStart(sessionId: string) {
@@ -357,7 +391,7 @@ export default function NewSession() {
       const height = e.currentTarget.getBoundingClientRect().height
       const path = picker.current.chooseShownDirectory()
       if (path === null || host?.connected !== true || !agentName) return
-      const pending = { hostId, path, agent: agentName }
+      const pending: PendingStart = { hostId, path, agent: agentName, shown: { hat: current?.hat_id ?? '', security: securityValues(context, picks, context.catalog !== null), full: context.catalog !== null } }
       setStartHeight(height)
       pendingStartRef.current = pending
       setPendingStart(pending)
@@ -380,13 +414,25 @@ export default function NewSession() {
     let launchConfig = config
     let sessionId: string
     try {
-      // Read hat defaults independently of preview availability before resolving
-      // supported nonsecurity fallbacks and strict security requirements.
-      const defaults = context.defaults ?? await sessionDefaults(client, current!.hat_id, agentName)
-      const requested = requestFor({ ...context, defaults }, launchPicks)
+      // The start reads both saved values fresh: a start goes with the
+      // settings shown, so when the fresh values compose something else, the
+      // new settings are shown instead and the start waits for another Start.
+      const [defaults, shared] = await Promise.all([
+        sessionDefaults(client, current!.hat_id, agentName).catch(err => { throw new Error(`The hat's values could not be read: ${messageOf(err)}`) }),
+        allHatsDefaults(client, agentName).catch(err => { throw new Error(`The values for all hats could not be read: ${messageOf(err)}`) }),
+      ])
+      const requested = requestFor({ ...context, defaults, shared }, launchPicks)
       if (requested === null) throw new Error('Choose an available session setting before starting.')
+      const changed = changedKeys(config, requested)
+      if (changed.length) {
+        context.adopt?.(defaults, shared)
+        throw new Error(`The saved values changed since they were shown: ${changed.map(key => fieldsOf(context.catalog).find(field => field.key === key)?.option.name ?? key).join(', ')}. Check them and start again.`)
+      }
       launchConfig = requested
       if (!sameLogin()) return
+      // The kept worktree goes with this start; till here it stays kept, so
+      // a start held back (values changed, a read failed) can use it next.
+      if (existing) setKept(null)
       try { localStorage.setItem('hennery.new-session-worktree', String(workspace !== null)) } catch { /* optional preference */ }
       const request: StartSessionRequest = { host_id: hostId, agent: agentName, cwd: current!.canonical, ...launchConfig }
       const where = existing ? { workspace: { existing } } : workspace ? { workspace } : {}
@@ -487,7 +533,6 @@ export default function NewSession() {
       const again = await prepareAgain(client, kept, workspace)
       if (!liveRef.current) return
       if (again) { setKept(again); return }
-      setKept(null)
       await launch(form.current, picks, kept.workspace_id)
     } catch (err) {
       if (liveRef.current) setError(startRefusal(err))
@@ -495,9 +540,7 @@ export default function NewSession() {
   }
   async function startWithoutPreparation() {
     if (!kept || !form.current) return
-    const id = kept.workspace_id
-    setKept(null)
-    await launch(form.current, picks, id)
+    await launch(form.current, picks, kept.workspace_id)
   }
   // Asked and confirmed in the panel; a refusal shows there.
   async function removeKept() {
@@ -523,8 +566,25 @@ export default function NewSession() {
       cancelPendingStart()
       return
     }
-    if (canStart && form.current) {
+    // The folder and its hat are settled only now: the start goes only with
+    // the hat and the security values that were shown when Start was
+    // pressed. Decided once the folder's catalogue is known (or known to be
+    // unavailable); otherwise the settings open as they are now, and the
+    // start waits for another Start.
+    if (canStart && form.current && current && context.state !== 'loading') {
       clearPendingStart()
+      const { shown } = pendingStart
+      const now = securityValues(context, picks, shown.full)
+      const keys = new Set([...Object.keys(shown.security), ...Object.keys(now)])
+      // Pressed before the catalogue was known, the agent's own defaults were
+      // not shown either: the start stops when they take the agent outside
+      // its permission baseline, or when that baseline is not known.
+      const unseen = !shown.full && context.catalog && config ? (!context.catalog.security.known ? 'The agent’s permission baseline for this folder is not known: check the settings and start again.' : securityWarnings(context.catalog, config).length ? 'The settings for this folder give the agent more permission than was shown: check them and start again.' : null) : null
+      const held = shown.hat === '' ? 'No hat was shown when Start was pressed: check the settings and start again.'
+        : current.hat_id !== shown.hat ? 'The folder is under another hat than was shown: check the settings and start again.'
+        : [...keys].some(key => now[key] !== shown.security[key]) ? 'The session settings for this folder differ from those shown: check them and start again.'
+        : unseen
+      if (held !== null) { setError(held); setExpanded(true); return }
       void launch(form.current)
     }
   })
@@ -646,12 +706,13 @@ export default function NewSession() {
         </div>}
       </div>
       <footer className="ns-foot">
-        {pendingStart !== null ? <p role="status">Preparing session…</p> : <p>{sentence}</p>}
+        {pendingStart !== null ? <p role="status">Preparing session…</p> : <p><span>{sentence}</span></p>}
         {error !== null && recovery?.context !== context.key && (
           <p className="form-error" role="alert">
             <bdi>{error}</bdi>
           </p>
         )}
+        {readError !== null && !busy && <p className="form-error" role="alert"><bdi>{readError}</bdi> {context.readAgain && <button type="button" className="btn btn-ghost btn-sm" onClick={context.readAgain}>Try again</button>}</p>}
         {startCancelled && <p className="hint" role="status">Start cancelled. Review your choices, then start again.</p>}
         <div>
           <button type="button" className="btn btn-ghost" disabled={busy} onClick={() => navigate(launcherReturn(), { replace: true })}>Cancel</button>
@@ -734,7 +795,6 @@ function keepDraft(sessionId: string, prompt: string): boolean {
   return true
 }
 
-const LAUNCH_DRAFT = 'hennery.draft.__launcher__'
 const LAUNCH_LOGIN = 'hennery.draft.__launcher_login__'
 /** Existing logout cleanup removes this marker along with every draft.
  * Reopening a launcher shares it; signing in again creates a new lifetime.
@@ -750,7 +810,6 @@ function launcherLogin(live: () => boolean): () => boolean {
     return () => live() && location.pathname !== '/login' && location.pathname !== '/setup'
   }
 }
-interface LauncherDraft { host: string; cwd: string; agent: string; otherName: string; prompt: string; picks: Picks }
 function readLauncherDraft(): LauncherDraft | null {
   try {
     const value = JSON.parse(sessionStorage.getItem(LAUNCH_DRAFT) ?? 'null') as unknown

@@ -616,6 +616,18 @@ for its purge takes no new logo (409 `hat_purging`) but can lose its own; the
 purge takes the logo with the hat's row. The frontend renders them only as
 `<img>`, never inline.
 
+**History limit.** `hat_history(owner_id, hat_id, entries_per_turn)` (schema
+component `history`, with the transcript index) holds, per hat, how many
+entries of one turn the transcript loads by itself in the hat's sessions: a
+whole number from 100 to 100,000, checked by the table and by `PUT
+/api/hats/{id}/history` (400 `invalid_limit`); no row is no limit, the
+default, and `null` clears it. `HatItem.history_limit` tells it with the hat,
+and an entry page of a session in the hat tells it as `limit`. The limit is
+the client's alone: the collector keeps every entry and serves any page
+asked for, so neither the index nor the agent sees it. `PUT` needs step-up
+(§3.4) and a hat frozen for its purge takes none (409 `hat_purging`); the row
+goes with the hat's (`ON DELETE CASCADE`).
+
 ### 5.2 Resolution
 
 Given `(host_id, path)`:
@@ -946,8 +958,9 @@ learns no hennery path (the API design of plans 8e and 8f, S6).
 | `GET /api/hosts/ws` | Host WebSocket (ACP core) |
 | `GET/POST /api/hats`, `PATCH /api/hats/{id}` | Hats |
 | `GET/PUT/DELETE /api/hats/{id}/logo` | The hat's logo: served as a re-encoded PNG; set from a PNG `{data}` in base64; removed (§5.1; PUT and DELETE: step-up) |
+| `GET/PUT /api/hats/{id}/history` | The hat's history limit `{entries_per_turn}`: how many entries of one turn the transcript loads by itself in its sessions, 100 to 100,000, or `null` for none (§5.1; PUT: step-up) |
 | `POST /api/hats/{id}/purge` | Purge a hat (step-up, §5.5) |
-| `GET/PUT /api/hosts/{id}/path-rules` | Path rules (full set) |
+| `GET/PUT /api/hosts/{id}/path-rules` | Path rules (full set), with the set's `revision`: `GET` answers `{rules, revision}` (a digest of the stored set); `PUT` names the `revision` it read and is refused with 409 `rules_changed` when the set changed meanwhile (redesign 2026-12, plan 9 B); without it the set is replaced regardless, for one release |
 | `POST /api/hats/resolve` | `{host_id, path}` → `{canonical, exists, is_dir, hat_id, rule_id?}` |
 | `GET /api/push/vapid` | The VAPID public key a browser subscribes with |
 | `GET/POST/DELETE /api/push/subscriptions` | List (no endpoints), subscribe (step-up), unsubscribe this browser `{endpoint}` |

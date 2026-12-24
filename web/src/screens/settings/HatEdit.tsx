@@ -71,9 +71,13 @@ interface Rule { host: HostItem; rule: PathRuleItem }
 
 function Folders({ hat, hats, hosts, version, onSaved }: { hat: HatItem; hats: HatItem[]; hosts: HostItem[]; version: number; onSaved: () => void }) {
   const client = useClient()
-  const rules = useResource(async () => Promise.all(hosts.map(async host => ({ host, rules: await pathRules(client, host.host_id) }))), [client, hosts.map(h => h.host_id).join(','), version])
+  // Each host's set with its revision: a save replaces the set as read here,
+  // and one changed from another page meanwhile is refused, not overwritten.
+  const rules = useResource(async () => Promise.all(hosts.map(async host => { const read = await pathRules(client, host.host_id); return { host, rules: read.rules, revision: read.revision } })), [client, hosts.map(h => h.host_id).join(','), version])
   const [path, setPath] = useState(''), [hostId, setHostId] = useState(hosts[0]?.host_id ?? '')
   const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null)
+  /** The host whose folders changed elsewhere since they were read. */
+  const [changed, setChanged] = useState<HostItem | null>(null)
   const mine: Rule[] = (rules.data ?? []).flatMap(row => row.rules.filter(r => r.hat_id === hat.id).map(rule => ({ host: row.host, rule })))
   // After a folder goes, the focus moves to the next one's Remove, or to
   // the Folder field after the last.
@@ -90,12 +94,21 @@ function Folders({ hat, hats, hosts, version, onSaved }: { hat: HatItem; hats: H
   const replace = async (host: HostItem, next: PathRuleItem[]) => {
     setBusy(true); setError(null)
     try {
-      const stored = await replacePathRules(client, host.host_id, next.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })))
-      rules.set(rows => (rows ?? []).map(row => row.host.host_id === host.host_id ? { ...row, rules: stored } : row))
+      const read = rules.data?.find(r => r.host.host_id === host.host_id)?.revision
+      const stored = await replacePathRules(client, host.host_id, next.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })), read)
+      rules.set(rows => (rows ?? []).map(row => row.host.host_id === host.host_id ? { ...row, rules: stored.rules, revision: stored.revision } : row))
       onSaved()
       return true
-    } catch (err) { setError(messageOf(err)); return false } finally { setBusy(false) }
+    } catch (err) {
+      // Changed from another page since this one read them: the change made
+      // here is not saved over it. The dialog says so; the folder typed stays
+      // in its field, and a fresh read shows what is there now.
+      if (err instanceof ApiFailure && err.code === 'rules_changed') setChanged(host)
+      else setError(messageOf(err))
+      return false
+    } finally { setBusy(false) }
   }
+  const readAgain = () => { setChanged(null); rules.reload() }
   const add = async (e: FormEvent) => {
     e.preventDefault()
     const host = hosts.find(h => h.host_id === hostId), row = rules.data?.find(r => r.host.host_id === hostId)
@@ -127,6 +140,9 @@ function Folders({ hat, hats, hosts, version, onSaved }: { hat: HatItem; hats: H
     </form>}
     {hosts.some(h => !h.connected) && <div className="ui-row"><p className="sp-outcome">Folders on an offline host can be changed only once it is connected: it resolves each path.</p></div>}
     {error && <div className="ui-row"><Outcome error={error} /></div>}
+    {changed && <Dialog title="These folders changed meanwhile" onClose={readAgain} footer={<Button variant="primary" onClick={readAgain}>Read them again</Button>}>
+      <p>The folders of <Text>{changed.name}</Text> were changed from another page since this one read them. Your change was not saved, so nothing of theirs is lost. Read them again, then make your change once more if it still applies.</p>
+    </Dialog>}
     {rules.data && rules.data.some(row => row.rules.some(r => r.hat_id !== hat.id)) && <div className="ui-row"><p className="sp-outcome">Other hats' folders: {rules.data.flatMap(row => row.rules.filter(r => r.hat_id !== hat.id).map(r => `${r.prefix} (${visible(hatName(r.hat_id))}, ${visible(row.host.name)})`)).join('; ')}.</p></div>}
   </Group>
 }

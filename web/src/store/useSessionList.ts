@@ -50,6 +50,8 @@ const DEFAULT_TIMING: Timing = {
   retryMs: (attempt) => Math.min(1000 * 2 ** attempt, 30000),
   resyncedMs: 3000,
   settleMs: 30000,
+  // The list has no index to wait for.
+  probeMs: () => undefined,
 }
 
 export interface SessionListSnapshot {

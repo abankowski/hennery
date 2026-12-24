@@ -40,8 +40,8 @@ export default function NewHatDialog({ hosts, onCreated, onClose }: { hosts: Hos
       const prefix = folder.trim()
       if (prefix && hostId) {
         try {
-          const rules = await pathRules(client, hostId)
-          await replacePathRules(client, hostId, [...rules.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })), { prefix, hat_id: hat.id }])
+          const read = await pathRules(client, hostId)
+          await replacePathRules(client, hostId, [...read.rules.map(r => ({ prefix: r.prefix, hat_id: r.hat_id })), { prefix, hat_id: hat.id }], read.revision)
         } catch (err) {
           setError(`The hat was created, but the folder was not saved. ${messageOf(err)}`)
           setMade(hat)

@@ -101,3 +101,18 @@
 .wk-dlg .auth-b { width:100%; justify-content:center; }
 .wk-dlg .auth-or { display:flex; align-items:center; gap:12px; margin:14px 0; color:var(--hn-fg-3); font:400 13px/16px var(--font-body); }
 .wk-dlg .auth-or::before, .wk-dlg .auth-or::after { content:""; flex:1; height:1px; background:var(--hn-boundary); }
+
+/* The hat page's history limit (redesign §5.1): the presets, and the
+   number of one's own under them. */
+.sp-history-choice { display:flex; flex-direction:column; align-items:flex-end; gap:8px; }
+.sp-history-custom { display:flex; flex-direction:column; align-items:flex-end; gap:4px; }
+.sp-history-custom .text-input { width:9em; text-align:right; font-family:var(--font-data); }
+@media (max-width:767px) {
+  /* Stacked (board SettingsHatPhone): the text takes its own height, not
+     the row's share, and the choice spans the width. */
+  .sp-history-row { flex-direction:column; align-items:stretch; gap:10px; }
+  .sp-history-row .ui-row-text { flex:0 0 auto; }
+  .sp-history-row .ui-row-end { margin-left:0; flex-basis:auto; width:100%; }
+  .sp-history-choice,.sp-history-custom { align-items:stretch; }
+  .sp-history-custom .text-input { width:100%; }
+}

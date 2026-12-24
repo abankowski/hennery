@@ -11,10 +11,27 @@ import '../styles/session.css'
 //   is on its way, the header waits for it rather than fetching the detail.
 // - The transcript opens at its end and stays there while the reader is at
 //   the end. It opens with at most the newest `TAIL` items, and grows at the
-//   end while the reader is there: "Load earlier" (or
-//   scrolling to the top) first shows `TAIL` more of the items held, and
-//   only when none is held fetches the turns before. Either way what the
-//   reader sees stays where it was.
+//   end while the reader is there: "Load older entries" (or scrolling
+//   towards the top) first shows `TAIL` more of the items held, and only
+//   when none is held fetches the entries before (redesign 2026-12 §5.1:
+//   pages of 100 entries, whole turns while the session's index is
+//   built). Either way what the reader sees stays where it was: the row
+//   at the top of the view is the anchor, and whatever changes above it
+//   (rows added, a group opened, an image that finished loading) moves the
+//   scroll position by as much. A page that fails shows "Could not load
+//   older entries." and "Try again", and nothing retries by itself.
+// - The hat's limit (`s.limit`): once that many entries of the first
+//   loaded turn are held and more are above, the limit card stands in for
+//   the button, and new entries of a running turn push the oldest held
+//   ones behind it, never a row on screen. A page loaded by itself asks
+//   for no more than what is left to the limit, so the card comes at the
+//   limit, not a page past it. "Load them anyway" lifts it for that turn,
+//   in this view.
+// - The strip under the header names the turn at the top of the view
+//   when the message that started it is out of view; a click goes there,
+//   loading what lies between. A jump to an entry not loaded (a pinned
+//   question, the strip) loads pages until it is, with progress and a way
+//   to stop, so a very long turn never hangs the tab.
 // - The window's first row is pinned by item id: an upsert, or an item
 //   joining a turn above it or at the end, never moves it. A resync (the
 //   items replaced) goes back to the tail, and to the end.
@@ -58,7 +75,7 @@ import UsagePanel, { UsageMeter } from '../components/SessionUsage'
 import { useClient } from '../app-client'
 import { Composer, type ComposerHandle } from '../components/Composer'
 import { ANSWER_LABEL, answerAsMessage } from '../components/composerWords'
-import SessionFooter from '../components/SessionFooter'
+import SessionFooter, { type FirstMessageState } from '../components/SessionFooter'
 import WorkConfigProposals from '../components/WorkConfigProposals'
 import SessionHeader, { titleOf, type HeaderInfo } from '../components/SessionHeader'
 import UnseenObserver from '../components/UnseenObserver'
@@ -69,11 +86,13 @@ import { useSessionScope } from '../components/SessionScope'
 import { useRegisterAction, useRegisterContext } from '../app-actions'
 import { saveTheme, useAccentStyle } from '../lib/theme'
 import { themeOf } from '../lib/hats'
-import { sessionDetail, sessionLeftovers, takeOver } from '../api/view'
+import type { Client } from '../api/client'
+import { ENTRY_PAGE, entryPage, sessionDetail, sessionLeftovers, takeOver } from '../api/view'
 import { ApiFailure } from '../api/errors'
 import { GoneLeft, GoneLink, leftoversOf } from '../components/SessionGone'
 import { showToast } from '../lib/toasts'
 import { loadDraft } from '../lib/drafts'
+import { otherAgentsOf } from '../lib/agents'
 import { QuestionPresentationContext } from '../components/QuestionActions'
 import { Text } from '../lib/text'
 import { useMcpDelivery } from '../hooks/useMcpDelivery'
@@ -81,8 +100,11 @@ import { sourcePolicyFor } from '../lib/mcpSourcePolicy'
 import { useSessionConfig } from '../hooks/useSessionConfig'
 import SessionMenu from '../components/SessionMenu'
 import Transcript from '../components/Transcript'
+import { HistoryHead, LatestPill, TurnStrip, stripOf, type HistoryHeadState } from '../components/History'
+import { useNow } from '../hooks/useNow'
+import { groupKeyOf } from '../store/items'
 import type { ItemEnv } from '../components/items/types'
-import type { Capabilities, DeleteResult, HatItem, SessionDetail, SessionLeftovers } from '../generated/protocol'
+import type { Capabilities, DeleteResult, HatItem, HostItem, SessionDetail, SessionLeftovers } from '../generated/protocol'
 import type { FamilyPage, SessionSummary } from '../generated/view'
 import type { Item } from '../generated/view'
 import { useAnnouncement } from '../hooks/useAnnouncement'
@@ -91,14 +113,14 @@ import { useMediaQuery } from '../hooks/useMediaQuery'
 import { agentLabel } from '../lib/agent'
 import { forgetAttachments } from '../lib/attachments'
 import { newSessionHref, readStartNotice, startNoticeText } from '../lib/start'
-import { Icon } from '../lib/ui'
 import { Link, navigate, useLocation } from '../router'
 import { useAnswering, useHostAway } from '../store/useAnswer'
-import { useSessionItems, type Timing } from '../store/useSessionItems'
+import { useSessionItems, type SessionItems, type Timing } from '../store/useSessionItems'
 
 /** Within this many pixels of the end, the reader is at the end. */
 const STICK_PX = 80
-/** Within this many pixels of the top, older turns are fetched. */
+/** Within this many pixels of the top (at least; a view's height when it
+ *  is more), older entries are fetched: before the reader reaches it. */
 const TOP_PX = 120
 /** The most items the transcript renders until the reader asks for more
  *  (the windowing measurement: a first render under load stays within
@@ -180,6 +202,18 @@ function capabilitiesOf(hosts: unknown, hostId: string | undefined): Capabilitie
   return null
 }
 
+/** The host `GET /api/hosts` lists as `hostId`, as far as "Use <agent>
+ *  instead" needs it; undefined while unknown. */
+function hostOf(hosts: unknown, hostId: string | undefined): Pick<HostItem, 'mcp_delivery'> | undefined {
+  if (hostId === undefined || !Array.isArray(hosts)) return undefined
+  for (const entry of hosts as unknown[]) {
+    if (!entry || typeof entry !== 'object') continue
+    const host = entry as Record<string, unknown>
+    if (host.host_id === hostId) return host.mcp_delivery && typeof host.mcp_delivery === 'object' ? { mcp_delivery: host.mcp_delivery as HostItem['mcp_delivery'] } : {}
+  }
+  return undefined
+}
+
 /** Whether `connected` is what `GET /api/hosts` reports for host `hostId`;
  *  undefined while unknown. */
 function connectedOf(hosts: unknown, hostId: string | undefined): boolean | undefined {
@@ -248,13 +282,68 @@ function useTailWindow(items: Item[], loads: number, size: number, pending?: str
     if (pin === null || prepended || items[start]?.id !== pin) setPinned({ id: items[next].id, loads })
   }, [items, loads, pin, start, size])
 
-  /** Show `size` more of the held items; `false` when none is held. */
-  const reveal = (): boolean => {
-    if (start === 0) return false
-    setPinned({ id: items[Math.max(0, start - size)].id, loads })
+  /** Show `size` more of the held items, down to `floor` (rows behind the
+   *  limit card); `false` when none is held above it. */
+  const reveal = (floor = 0): boolean => {
+    if (start <= floor) return false
+    setPinned({ id: items[Math.max(floor, start - size)].id, loads })
     return true
   }
-  return { visible, held: start, reveal }
+  /** Show the held items down to the one with `id`, when it is held. */
+  const revealTo = (id: string): boolean => {
+    const at = items.findIndex(item => item.id === id)
+    if (at < 0) return false
+    if (at < start) setPinned({ id: items[at].id, loads })
+    return true
+  }
+  /** Back to the tail once more than twice `size` rows are shown (the
+   *  reader came back to the end after a jump or a long way up): the rows
+   *  above stay held, so the way up is a reveal, not a load. `false` when
+   *  the window is small enough as it is. */
+  const collapse = (): boolean => {
+    const tail = Math.max(0, items.length - size)
+    if (start >= tail || items.length - start <= 2 * size) return false
+    setPinned({ id: items[tail].id, loads })
+    return true
+  }
+  return { visible, held: start, reveal, revealTo, collapse }
+}
+
+/** The hat's limit over a turn (redesign 2026-12 §5.1): reached when that
+ *  many entries of one loaded turn are held and there is something to
+ *  keep behind the card (entries above the first loaded turn not loaded,
+ *  or held rows above the window), unless lifted for the turn. The turn
+ *  is the newest one over the limit: the first loaded, or one that began
+ *  in the open view and grew past it. `behind` is where the rows hidden
+ *  behind the card end: the turn's excess over the limit, and every row
+ *  of earlier turns above it, but never a row at or below the window's
+ *  first (`held`), so nothing on screen moves. `remaining` is what a page
+ *  loaded by itself may still ask for before the first loaded turn
+ *  reaches the limit, at most a page (`ENTRY_PAGE`); none when the limit
+ *  does not apply. */
+function useHistoryLimit(s: Pick<SessionItems, 'mode' | 'turn' | 'limit' | 'items' | 'older'>, held: number) {
+  const [lifted, setLifted] = useState<string[]>([])
+  const limit = s.mode === 'entries' ? s.limit : undefined
+  // Each loaded turn in order: where it starts and how many of its rows are held.
+  const groups: { group: string; start: number; loaded: number }[] = []
+  if (limit !== undefined) for (const [index, item] of s.items.entries()) {
+    const group = groupKeyOf(item), last = groups[groups.length - 1]
+    if (last && last.group === group) last.loaded++
+    else groups.push({ group, start: index, loaded: 1 })
+  }
+  const first = groups[0]
+  const firstTurn = first !== undefined && s.turn?.group_id === first.group && !lifted.includes(first.group) ? first : undefined
+  // Of the turns over the limit, the newest: its rows hidden behind the card
+  // reach the furthest down, so no turn over the limit stands in front of it.
+  const over = limit !== undefined ? groups.filter(g => g.loaded >= limit && !lifted.includes(g.group)).at(-1) : undefined
+  const group = over?.group ?? firstTurn?.group
+  const behind = over !== undefined && limit !== undefined ? Math.max(0, Math.min(over.start + over.loaded - limit, held)) : 0
+  const reached = over !== undefined && ((s.turn?.entries_before ?? 0) > 0 || behind > 0)
+  const remaining = limit !== undefined && firstTurn !== undefined && firstTurn.loaded < limit ? Math.min(ENTRY_PAGE, limit - firstTurn.loaded) : undefined
+  // The rows behind the card are all of the turn when it is the first loaded.
+  const ofTurn = over !== undefined && over.start === 0
+  const lift = useCallback(() => { if (group) setLifted(list => [...list, group]) }, [group])
+  return { reached, behind, remaining, group, ofTurn, lift }
 }
 
 export default function SessionView(props: Props) {
@@ -336,6 +425,65 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   }, [id, targetQuestion, s.items, s.pinned])
   const win = useTailWindow(s.items, s.loads, tail, targetQuestion)
   const turnEnds = useTurnEnds(id, win.visible, info?.activity, s.loads)
+  const limit = useHistoryLimit(s, win.held)
+  // The page by entries came while the session is read by turns: switch
+  // once the first shown row stays (nothing moves), at once with none.
+  const firstShown = win.visible[0]?.id
+  useEffect(() => { if (s.ready) s.switchTo(firstShown) }, [s.ready, firstShown, s.switchTo])
+  // The row at the top of the view (the Scroller tells), and the turn it
+  // is in: its start message, when out of view, goes in the strip.
+  const [topId, setTopId] = useState<string | null>(null)
+  const now = useNow(60_000)
+  const strip = useMemo(() => {
+    const at = topId === null ? -1 : s.items.findIndex(item => item.id === topId)
+    if (at < 0) return null
+    const group = groupKeyOf(s.items[at])
+    let start: Item | undefined
+    for (let i = at; i >= 0 && groupKeyOf(s.items[i]) === group; i--) if (s.items[i].kind === 'user_turn') start = s.items[i]
+    // The start is in view (the top row itself) or a later row: no strip.
+    if (start && s.items.indexOf(start) >= at) return null
+    const turn = s.turn?.group_id === group ? s.turn : undefined
+    if (!start && !(turn && (turn.entries_before ?? 0) > 0)) return null
+    const ended = turnEnds.get(group) ?? (info && info.lifecycle !== 'active' ? info.last_event_at : undefined)
+    const made = stripOf(start, turn, ended)
+    return made ? { ...made, start, turn } : null
+  }, [topId, s.items, s.turn, turnEnds, info])
+  // A jump to an item: load what lies between when it is not held, then
+  // show it, and scroll to it once it is rendered.
+  const [scrollTarget, setScrollTarget] = useState<string | null>(null)
+  const [jumpTarget, setJumpTarget] = useState<string | null>(null)
+  const jumpTo = useCallback(async (itemId: string | undefined, entry?: number) => {
+    let id = itemId !== undefined && s.items.some(item => item.id === itemId) ? itemId : undefined
+    if (id === undefined && entry !== undefined) id = (await s.loadUntil(entry))?.id
+    if (id !== undefined) setJumpTarget(id)
+  }, [s])
+  // Once the item is held (this render's items and window, not the ones
+  // the jump started from), show it and scroll to it.
+  useEffect(() => {
+    if (!jumpTarget || !s.items.some(item => item.id === jumpTarget)) return
+    win.revealTo(jumpTarget)
+    setScrollTarget(jumpTarget)
+    setJumpTarget(null)
+  }, [jumpTarget, s.items, win])
+  const scrolled = useCallback(() => setScrollTarget(null), [])
+  // Back at the end with a window grown by a jump or a long way up: the
+  // window goes back to the tail (the rows stay held), unless a jump's
+  // row is still on its way.
+  const backAtEnd = useCallback(() => { if (!scrollTarget && !jumpTarget) win.collapse() }, [scrollTarget, jumpTarget, win])
+  const loadEarlier = useCallback(() => {
+    if (win.reveal(limit.behind)) return
+    if (limit.reached || s.olderError || s.loadingOlder || s.jump) return
+    if (s.older) void s.loadOlder(limit.remaining)
+  }, [win, limit.behind, limit.reached, limit.remaining, s])
+  const retryEarlier = useCallback(() => { void s.retryOlder(limit.remaining) }, [limit.remaining, s])
+  // "Load them anyway": the limit lifted for this turn, and the first
+  // page of them at once (the rows behind the card first).
+  const loadAnyway = useCallback(() => {
+    limit.lift()
+    if (win.reveal(0)) return
+    if (s.olderError || s.loadingOlder || s.jump) return
+    if (s.older) void s.loadOlder()
+  }, [win, limit, s])
   const openPending = legacy ?? selectedQuestion ?? [...s.pinned, ...s.items].filter(item => item.kind === 'question').find(item => item.state === 'open' && !item.answered)?.pending_id
   useLayoutEffect(() => {
     if (!jumpPending) return
@@ -494,6 +642,17 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     }),
     [id, info?.agent, hats, answers, family?.questions, continuation, onSendAgain, onAnswerAsMessage, composerEmpty],
   )
+  // What stands above the oldest row shown. The limit card and the error
+  // show only once the rows held above the window (down to those behind
+  // the card) are revealed: the way up is the same button till then.
+  const headHeld = win.held > limit.behind
+  const head: HistoryHeadState = s.loading ? { kind: 'none' }
+    : s.jump ? { kind: 'jump', jump: s.jump }
+    : limit.reached && !headHeld ? { kind: 'limit', card: { limit: s.limit ?? 0, hidden: (s.turn?.entries_before ?? 0) + limit.behind, hatName: actualHat?.name ?? (info?.hat_id ? hats.get(info.hat_id) : undefined) ?? 'this hat', hatId: info?.hat_id, ofTurn: limit.ofTurn, running: !!limit.group && groupKeyOf(s.items[s.items.length - 1]) === limit.group && !(s.turn?.group_id === limit.group && s.turn.ended_at) && !turnEnds.has(limit.group) && info?.lifecycle === 'active' && info.activity !== 'idle', onLoadAnyway: loadAnyway } }
+    : s.olderError && !headHeld ? { kind: 'error' }
+    : headHeld || s.older ? { kind: 'older', loading: s.loadingOlder }
+    : s.items.length > 0 ? { kind: 'start', startedAt: s.items[0].ts }
+    : { kind: 'none' }
 
   // A gone session's images can never be sent: drop them, and the session
   // leaves the list. Its draft is kept: "What is left" shows it.
@@ -544,6 +703,21 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     requestAnimationFrame(() => document.querySelector<HTMLElement>('.phone-head h1[tabindex]')?.focus())
   }, [s.removed, gone, left, known, id])
 
+  // For "Use <agent> instead" on a failed session: what it was asked, as the
+  // draft of the new start. The unsent draft, else the session's first
+  // message: the first loaded when the store holds the session's start,
+  // read from the transcript's first entries when it does not (a session
+  // that failed long after it began); else the first message queued.
+  const failed = info?.lifecycle === 'failed'
+  const holdsStart = !s.loading && !s.older
+  const unsent = failed ? loadDraft(id) : ''
+  const needsRead = failed && unsent === '' && !holdsStart
+  const first = useFirstMessage(client, id, needsRead && !s.loading)
+  const firstMessageState: FirstMessageState = !needsRead ? 'ready' : s.loading ? 'reading' : first.state
+  const firstMessage = !failed || firstMessageState === 'failed' ? '' : unsent
+    || (holdsStart ? textOf(s.items.find(item => item.kind === 'user_turn')?.content) : first.text)
+    || textOf(s.queue[0]?.content)
+
   if (s.removed) {
     if (gone === null || (gone.own && left.length === 0)) return <div className="session" />
     return (
@@ -555,7 +729,8 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     )
   }
 
-  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} scheduled={s.queue.some(item => item.state === 'queued' && !!item.reason)} queuedCount={s.queue.filter(item => item.state === 'queued').length} onResume={onResume} />
+  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} scheduled={s.queue.some(item => item.state === 'queued' && !!item.reason)} queuedCount={s.queue.filter(item => item.state === 'queued').length}
+    otherAgents={info.lifecycle === 'failed' ? otherAgentsOf(hostOf(hostItems, info.host_id), info.agent) : []} firstMessage={firstMessage} firstMessageState={firstMessageState} onResume={onResume} />
 
   return (
     <QuestionPresentationContext.Provider value={presentation}>
@@ -614,15 +789,23 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
       {s.questionError && <p className="form-error" role="status">{s.questionError}</p>}
       <Scroller
         items={win.visible}
+        top={strip && <TurnStrip strip={strip} now={now} onJump={() => void jumpTo(strip.start?.id, strip.start ? undefined : strip.turn?.entry)} />}
         loads={s.loads}
-        earlier={win.held > 0 || s.older}
-        loadingOlder={s.loadingOlder}
-        loadEarlier={() => {
-          if (!win.reveal() && s.older && !s.loadingOlder) void s.loadOlder()
-        }}
+        autoLoad={head.kind === 'older' && !s.loadingOlder}
+        loadEarlier={loadEarlier}
+        onTop={setTopId}
+        onEnd={backAtEnd}
+        head={<HistoryHead state={head} onLoadOlder={loadEarlier} onRetry={retryEarlier} onStopJump={s.cancelJump} />}
+        scrollTo={scrollTarget}
+        onScrolled={scrolled}
       >
         {s.loading ? <p className="transcript-empty">Loading…</p> : <>
-          {s.pinned.length > 0 && <div className="pinned-questions" aria-label="Earlier questions"><Transcript items={s.pinned} env={env} /></div>}
+          {s.pinned.length > 0 && <div className="pinned-questions" aria-label="Earlier questions">
+            {s.pinned.map(item => <div key={item.id} className="pinned-question">
+              <Transcript items={[item]} env={env} />
+              {item.entry !== undefined && s.mode === 'entries' && <button type="button" className="btn btn-ghost btn-sm pinned-show" onClick={() => void jumpTo(item.id, item.entry)}>Show in the transcript</button>}
+            </div>)}
+          </div>}
           <Transcript items={win.visible} env={env} review={info?.review} turnEnds={turnEnds} waiting={info?.lifecycle === 'active' && info.activity === 'idle' && !info.question_waits && !info.family?.child_counts.active} />
           {unseen && <UnseenObserver id={id} eventId={unseen.event_id} revision={s.revision} />}
         </>}
@@ -676,60 +859,203 @@ interface ScrollerProps {
   items: Item[]
   /** The item store's first pages taken: a new one (a resync) goes to the end. */
   loads: number
-  /** Rows are held above the window, or turns before the first loaded. */
-  earlier: boolean
-  loadingOlder: boolean
+  /** Scrolling towards the top may load more (nothing failed, nothing is
+   *  loading, no limit reached). */
+  autoLoad: boolean
   loadEarlier: () => void
+  /** The row at the top of the view changed: its item's id, or none. */
+  onTop?: (id: string | null) => void
+  /** The reader came back to the end (by scrolling, or by the pill). */
+  onEnd?: () => void
+  /** What stands above the oldest row (`HistoryHead`). */
+  head?: React.ReactNode
+  /** What lies over the top of the view (the turn's strip). Over it, not
+   *  above it, on purpose: above the transcript, its coming and going
+   *  changed the view's height, so the row at the top, so the strip, for
+   *  ever. Over it, the view's padding grows instead, which the end pin
+   *  and the anchor absorb, and at the very top nothing is under it. */
+  top?: React.ReactNode
+  /** A row to put at the top of the view and focus, once rendered (a jump). */
+  scrollTo?: string | null
+  /** The jump's row was shown. */
+  onScrolled?: () => void
   children: React.ReactNode
 }
 
+/** The row holding the item `id`: its own, or the run of tool calls it is in. */
+export function rowOf(root: ParentNode | null, id: string): HTMLElement | null {
+  if (!root) return null
+  for (const row of root.querySelectorAll<HTMLElement>('.entry[data-item-id]')) {
+    if (row.dataset.itemId === id || row.dataset.items?.split(' ').includes(id)) return row
+  }
+  return null
+}
+
+/** The first row whose bottom is below the top edge of `el`: the anchor
+ *  the reader's place is kept by. Rows are in order: a binary search over
+ *  their boxes. None when nothing is laid out (jsdom). */
+function topRow(el: HTMLElement): { row: HTMLElement; top: number } | null {
+  const rows = el.querySelectorAll<HTMLElement>('.entry[data-item-id]')
+  if (rows.length === 0) return null
+  const edge = el.getBoundingClientRect().top
+  let lo = 0, hi = rows.length - 1
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1
+    if (rows[mid].getBoundingClientRect().bottom > edge) hi = mid
+    else lo = mid + 1
+  }
+  const box = rows[lo].getBoundingClientRect()
+  if (box.height === 0 && box.top === 0) return null
+  return { row: rows[lo], top: box.top - edge }
+}
+
 /** The transcript's scrolling box: opens at the end, follows the end while
- *  the reader is there, and keeps the reader's place when rows go in above
- *  (held rows revealed, or older turns prepended). */
-function Scroller({ items, loads, earlier, loadingOlder, loadEarlier, children }: ScrollerProps) {
+ *  the reader is there, and keeps the reader's place when what is above the
+ *  view changes: rows going in (held rows revealed, older entries loaded),
+ *  the head changing shape, a group opened, an image that finished loading.
+ *  The row at the top of the view is the anchor: after each render, and
+ *  after each change of the content's size, the scroll position moves by
+ *  as much as the anchor did. Where nothing is laid out (jsdom), the
+ *  content's height stands in for rows going in above. The browser's own
+ *  anchoring is off (`overflow-anchor: none`): it would move twice. */
+function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top, scrollTo, onScrolled, children }: ScrollerProps) {
   const ref = useRef<HTMLDivElement>(null)
+  const inner = useRef<HTMLDivElement>(null)
   const atEnd = useRef(true)
-  const before = useRef<{ first?: string; height: number; loads: number }>({ height: 0, loads })
+  const before = useRef<{ first?: string; last?: string; count: number; height: number; loads: number }>({ count: 0, height: 0, loads })
+  const anchor = useRef<{ id: string; top: number } | null>(null)
+  const topReported = useRef<string | null>(null)
+  const [fresh, setFresh] = useState(0)
+
+  /** Remember the anchor: the row at the top of the view, and where it is. */
+  const remember = useCallback(() => {
+    const el = ref.current
+    if (!el) return
+    const top = topRow(el)
+    anchor.current = top ? { id: top.row.dataset.itemId!, top: top.top } : null
+    const id = top?.row.dataset.itemId ?? null
+    if (id !== topReported.current) { topReported.current = id; onTop?.(id) }
+  }, [onTop])
+
+  /** Put the anchor back where it was; `true` when it could be. */
+  const restore = useCallback((): boolean => {
+    const el = ref.current
+    const a = anchor.current
+    if (!el || !a) return false
+    const row = rowOf(el, a.id)
+    if (!row) return false
+    const box = row.getBoundingClientRect()
+    if (box.height === 0 && box.top === 0) return false
+    const delta = box.top - el.getBoundingClientRect().top - a.top
+    if (delta !== 0) el.scrollTop += delta
+    return true
+  }, [])
 
   useLayoutEffect(() => {
     const el = ref.current
     if (!el) return
     const first = items[0]?.id
+    const last = items[items.length - 1]?.id
     const was = before.current
     // A resync replaced the items: the window went back to the tail.
-    if (loads !== was.loads) atEnd.current = true
-    const prepended =
-      loads === was.loads && was.first !== undefined && first !== was.first && items.some((i) => i.id === was.first)
-    if (prepended) el.scrollTop += el.scrollHeight - was.height
-    else if (atEnd.current) el.scrollTop = el.scrollHeight
-    before.current = { first, height: el.scrollHeight, loads }
-  }, [items, loads])
+    if (loads !== was.loads) { atEnd.current = true; setFresh(0) }
+    if (atEnd.current) el.scrollTop = el.scrollHeight
+    else if (!restore()) {
+      // Nothing laid out, or the anchor row is gone: rows went in above
+      // when the old first row is still here, below the new ones.
+      const prepended = loads === was.loads && was.first !== undefined && first !== was.first && items.some((i) => i.id === was.first)
+      if (prepended) el.scrollTop += el.scrollHeight - was.height
+    }
+    // New rows at the end while the reader is elsewhere: the pill counts them.
+    if (!atEnd.current && loads === was.loads && last !== was.last && first === was.first && items.length > was.count) setFresh(n => n + items.length - was.count)
+    // A jump: the row asked for goes to the top of the view and takes the
+    // focus, and becomes the anchor (so a later change of size keeps it,
+    // not the end or the row before the jump).
+    if (scrollTo) {
+      const row = rowOf(el, scrollTo)
+      if (row) {
+        atEnd.current = false
+        // Below the strip over the top, when there is one.
+        const over = el.parentElement?.querySelector<HTMLElement>('.turn-strip')?.getBoundingClientRect().height ?? 0
+        el.scrollTop += row.getBoundingClientRect().top - el.getBoundingClientRect().top - over
+        row.tabIndex = -1
+        row.focus({ preventScroll: true })
+        onScrolled?.()
+      }
+    }
+    before.current = { first, last, count: items.length, height: el.scrollHeight, loads }
+    remember()
+  })
+
+  // The content's size changed without a render of this view (an image
+  // loaded, a group opened): keep the end, or the anchor.
+  useEffect(() => {
+    const el = ref.current, box = inner.current
+    if (!el || !box || typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(() => {
+      if (atEnd.current) el.scrollTop = el.scrollHeight
+      else restore()
+      remember()
+    })
+    observer.observe(box)
+    return () => observer.disconnect()
+  }, [restore, remember])
 
   const onScroll = () => {
     const el = ref.current
     if (!el) return
+    const wasEnd = atEnd.current
     atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - STICK_PX
-    if (el.scrollTop < TOP_PX && earlier && !loadingOlder) loadEarlier()
+    if (atEnd.current && fresh) setFresh(0)
+    if (atEnd.current && !wasEnd) onEnd?.()
+    remember()
+    if (el.scrollTop < Math.max(TOP_PX, el.clientHeight) && autoLoad) loadEarlier()
+  }
+
+  const toEnd = () => {
+    const el = ref.current
+    if (!el) return
+    atEnd.current = true
+    setFresh(0)
+    onEnd?.()
+    if (typeof el.scrollTo === 'function') el.scrollTo({ top: el.scrollHeight, behavior: 'smooth' })
+    else el.scrollTop = el.scrollHeight
   }
 
   return (
-    <div className="transcript" ref={ref} onScroll={onScroll}>
-      <div className="transcript-inner">
-        {earlier && (
-          <div className="load-earlier">
-            <button type="button" className="btn btn-ghost btn-sm" disabled={loadingOlder} onClick={loadEarlier}>
-              {loadingOlder ? (
-                'Loading…'
-              ) : (
-                <>
-                  <Icon.ArrowUp size={14} /> Load earlier
-                </>
-              )}
-            </button>
-          </div>
-        )}
-        {children}
+    <div className={top ? 'transcript-wrap with-strip' : 'transcript-wrap'}>
+      {top}
+      <div className="transcript" ref={ref} onScroll={onScroll} tabIndex={-1}>
+        <div className="transcript-inner" ref={inner}>
+          {head}
+          {children}
+        </div>
       </div>
+      {fresh > 0 && <LatestPill fresh={fresh} onClick={toEnd} />}
     </div>
   )
+}
+
+/** The text of a message's blocks, joined; empty when there is none. */
+function textOf(content: { type: string; text?: string }[] | undefined): string {
+  return (content ?? []).flatMap(block => block.type === 'text' && typeof block.text === 'string' ? [block.text] : []).join('\n').trim()
+}
+
+/** The session's first message, read once from the first entries of its
+ *  transcript (`?from=1`) when `wanted`: the first prompt among them, or
+ *  the first turn's text. `reading` till it is read; `failed` when it
+ *  cannot be (no index): no message is carried over then, rather than a
+ *  wrong one. */
+function useFirstMessage(client: Client, id: string, wanted: boolean): { text: string; state: FirstMessageState } {
+  const [first, setFirst] = useState<{ text: string; state: FirstMessageState }>({ text: '', state: 'reading' })
+  const asked = useRef(false)
+  useEffect(() => {
+    if (!wanted || asked.current) return
+    asked.current = true
+    entryPage(client, id, { entries: ENTRY_PAGE, from: 1 }).then(page => {
+      const prompt = page.items.find(item => item.kind === 'user_turn')
+      setFirst({ text: prompt ? textOf(prompt.content) : (page.turn?.text ?? ''), state: 'ready' })
+    }, () => setFirst({ text: '', state: 'failed' }))
+  }, [client, id, wanted])
+  return first
 }

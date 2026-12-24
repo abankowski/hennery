@@ -58,7 +58,7 @@ async function fixtures(context: BrowserContext, screen: Screen, origin: string)
     if (path.startsWith('/api/stream/')) { held.push(() => route.abort().catch(() => {})); return }
     if (path === '/api/capabilities') return json({ mode: 'full', features: ['sessions', 'hats', 'hosts', 'mcp_connections', 'session_defaults'] })
     if (path === '/api/hats') return json([{ id: 'acme', name: 'Acme', colour: '#3b6fd4', created_at: ts, default_for_new_hosts: true }, { id: 'private', name: 'Private', colour: '#2b9a7a', created_at: ts, default_for_new_hosts: false }])
-    if (path === '/api/hosts') return json([{ host_id: 'dev', name: screen === 'offline' || screen === 'failed' ? 'studio' : 'dev-box', platform: 'linux', host_version: '0.17.0', capabilities: ['images', 'files', 'park', 'steering'], default_hat_id: 'acme', workspace_roots: ['/home/dev'], connected: screen !== 'offline' }])
+    if (path === '/api/hosts') return json([{ host_id: 'dev', name: screen === 'offline' || screen === 'failed' ? 'studio' : 'dev-box', platform: 'linux', host_version: '0.17.0', capabilities: ['images', 'files', 'park', 'steering'], default_hat_id: 'acme', workspace_roots: ['/home/dev'], connected: screen !== 'offline', mcp_delivery: { codex: 'isolated', claude: 'isolated' } }])
     if (path === '/api/view/sessions') return json({ sessions: deleted || screen.startsWith('gone') ? [] : [summary], epoch: 'fixture', revision: 1, waiting: screen === 'ask' ? 1 : 0, counts: { all: 1, waiting: screen === 'ask' ? 1 : 0, running: screen === 'open' ? 1 : 0, hats: {} } })
     if (path === '/api/sessions/s1' && method === 'DELETE') { deleted = true; return json({ host_transcript: { state: 'removed', remaining: [], notes: [] } }) }
     if (path === '/api/sessions/s1') {
@@ -75,7 +75,8 @@ async function fixtures(context: BrowserContext, screen: Screen, origin: string)
     if (path === '/api/sessions/s1/pending/p1') return json({ pending_id: 'p1', request_id: 'r1', state: 'open' })
     if (path === '/api/settings') return json({ public_url: origin })
     if (path === '/api/hosts/dev/agents') return json([{ agent: 'claude', available: true }, { agent: 'codex', available: true }])
-    if (path === '/api/mcp/connections' || path === '/api/auth/sessions' || path.endsWith('/path-rules') || path.endsWith('/artifacts') || path === '/api/delegation/attention') return json([])
+    if (path.endsWith('/path-rules')) return json({ rules: [], revision: 'rev-0' })
+    if (path === '/api/mcp/connections' || path === '/api/auth/sessions' || path.endsWith('/artifacts') || path === '/api/delegation/attention') return json([])
     if (path.endsWith('/session-tools')) return json({ delegation_enabled: false, revision: 1 })
     return json({ code: 'not_found', message: 'Unavailable in capture fixture' }, 404)
   })
@@ -109,6 +110,7 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
       await expect(page.locator('.transcript .msg').first()).toBeVisible()
       if (screen === 'ask') await expect(page.getByRole('button', { name: 'Allow once', exact: true })).toBeVisible()
       if (screen === 'offline') await expect(page.getByRole('region', { name: 'Queued messages', exact: true })).toBeVisible()
+      if (screen === 'failed') await expect(page.getByRole('button', { name: 'Use Claude instead', exact: true })).toBeVisible()
       if (screen === 'details') {
         const toggle = page.getByRole('button', { name: 'Session details', exact: true })
         if (await toggle.getAttribute('aria-pressed') !== 'true') await toggle.click()

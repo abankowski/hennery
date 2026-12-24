@@ -94,6 +94,8 @@ function server({ list = hatPage }: { list?: (params: URLSearchParams) => Respon
     }
     const view = /^\/api\/view\/sessions\/([^/]+)$/.exec(path)
     if (view) {
+      // The page by entries (the first try) has no index here: by turns.
+      if (url.searchParams.has('entries')) return json({ code: 'index_unavailable', message: 'no index' }, 503)
       const id = decodeURIComponent(view[1])
       return json({ items: [item(`${id} says hello`, 't1')], older: false, epoch: 'e1', revision: 1 })
     }
@@ -293,8 +295,10 @@ describe('a session’s link (F-11, F-19)', () => {
     render(<App fetchImpl={s.fetch} />)
     await rail()
     expect(await within(main()).findByText('b says hello')).toBeInTheDocument()
-    // A phone's first page: 8 groups.
-    expect(s.of('/api/view/sessions/b')[0].searchParams.get('limit')).toBe('8')
+    // The newest 100 entries first, on a phone too (redesign §5.1); with no
+    // index, a phone's first page by turns: 8 groups.
+    expect(s.of('/api/view/sessions/b')[0].searchParams.get('entries')).toBe('100')
+    expect(s.of('/api/view/sessions/b')[1].searchParams.get('limit')).toBe('8')
     expect(screen.queryByRole('region', { name: 'Session list' })).toBeNull()
     const back = within(main()).getByRole('link', { name: 'Back to sessions' })
     expect(back).toHaveAttribute('href', '/sessions')

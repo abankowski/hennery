@@ -3,12 +3,13 @@
 // opens the dialog on 403 `step_up_required` and retries once.
 import type {
   CreateHatRequest,
+  HatHistory,
   HatItem,
   HatResolution,
   HostItem,
   PairingCodeResponse,
   PathRuleInput,
-  PathRuleItem,
+  PathRules,
   PurgePreview,
   PurgeResult,
   SettingsResponse,
@@ -55,14 +56,30 @@ export function updateHat(client: Client, hatId: string, change: UpdateHatReques
   return client.request('PATCH', `/api/hats/${id(hatId)}`, change)
 }
 
-export function pathRules(client: Client, hostId: string): Promise<PathRuleItem[]> {
+/** `GET /api/hats/{id}/history` (redesign 2026-12 §5.1, §9): how many
+ *  entries of one turn the transcript loads by itself in the hat's
+ *  sessions; `null` without a limit. */
+export function hatHistory(client: Client, hatId: string): Promise<HatHistory> {
+  return client.request('GET', `/api/hats/${id(hatId)}/history`)
+}
+
+/** `PUT /api/hats/{id}/history`: the limit, 100 to 100,000, or `null` for
+ *  none; answers it as stored. Step-up. 400 `invalid_limit`, 409
+ *  `hat_purging`. */
+export function setHatHistory(client: Client, hatId: string, entriesPerTurn: number | null): Promise<HatHistory> {
+  return client.request('PUT', `/api/hats/${id(hatId)}/history`, { entries_per_turn: entriesPerTurn })
+}
+
+/** The host's rules and the set's revision, for `replacePathRules`. */
+export function pathRules(client: Client, hostId: string): Promise<PathRules> {
   return client.request('GET', `/api/hosts/${id(hostId)}/path-rules`)
 }
 
-/** The host's whole set, replacing the one before; the answer is the set as
- *  stored. Step-up, and the host must be connected. */
-export function replacePathRules(client: Client, hostId: string, rules: PathRuleInput[]): Promise<PathRuleItem[]> {
-  return client.request('PUT', `/api/hosts/${id(hostId)}/path-rules`, { rules })
+/** The host's whole set, replacing the one read as `revision`; the answer is
+ *  the set as stored. A set that changed meanwhile is refused (409
+ *  `rules_changed`). Step-up, and the host must be connected. */
+export function replacePathRules(client: Client, hostId: string, rules: PathRuleInput[], revision?: string): Promise<PathRules> {
+  return client.request('PUT', `/api/hosts/${id(hostId)}/path-rules`, { rules, ...(revision === undefined ? {} : { revision }) })
 }
 
 /** Which hat `path` resolves to on the host, under the saved rules. */

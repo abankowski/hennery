@@ -236,6 +236,11 @@ pub struct FakeScript {
     /// like `replay`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prompt_updates: Vec<serde_json::Value>,
+    /// Send `prompt_updates` this many times over (once when 0 or 1), the
+    /// text `{n}` in any string of them replaced by the round, from 1: a
+    /// turn of thousands of tool calls from a script of one.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub prompt_updates_repeat: usize,
     /// The agent session id `session/new` answers with, instead of
     /// `fake-session-1`: a lowercase UUID, as Claude's SDK makes (plan 9d).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -483,6 +488,7 @@ impl Default for FakeScript {
             withdraw_asks: false,
             no_images: false,
             prompt_updates: Vec::new(),
+            prompt_updates_repeat: 0,
             session_id: None,
             delete_log: None,
             delete_waits_for_file: None,
@@ -728,4 +734,25 @@ pub fn sample_config_options() -> Vec<serde_json::Value> {
         serde_json::json!({ "id": "fast", "name": "fast", "type": "boolean", "currentValue": false }),
         select("mode", "mode", "default", &["default", "plan", "bypass"]),
     ]
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// `value` with `{n}` in every string replaced by `round`.
+pub fn numbered(value: &serde_json::Value, round: usize) -> serde_json::Value {
+    match value {
+        serde_json::Value::String(text) => serde_json::Value::String(text.replace("{n}", &round.to_string())),
+        serde_json::Value::Array(items) => {
+            serde_json::Value::Array(items.iter().map(|item| numbered(item, round)).collect())
+        }
+        serde_json::Value::Object(fields) => serde_json::Value::Object(
+            fields
+                .iter()
+                .map(|(key, item)| (key.clone(), numbered(item, round)))
+                .collect(),
+        ),
+        other => other.clone(),
+    }
 }

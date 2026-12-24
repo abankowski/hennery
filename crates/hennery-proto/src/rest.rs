@@ -874,6 +874,22 @@ pub struct HatItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "string | undefined", optional)]
     pub logo: Option<String>,
+    /// How many entries of one turn the transcript loads by itself in the
+    /// hat's sessions (`PUT /api/hats/{id}/history`); absent without a
+    /// limit, the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number | undefined", optional)]
+    pub history_limit: Option<i64>,
+}
+
+/// `GET/PUT /api/hats/{id}/history`: how many entries of one turn the
+/// transcript loads by itself in the hat's sessions, a whole number from
+/// 100 to 100,000, or `null` for no limit. The limit is the client's: the
+/// collector keeps every entry and serves any page asked for.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct HatHistory {
+    #[ts(type = "number | null")]
+    pub entries_per_turn: Option<i64>,
 }
 
 /// `PUT /api/hats/{id}/logo` (kernel spec §5.1, §8; plan 4d-B2): a PNG, at
@@ -1226,6 +1242,22 @@ pub struct PathRuleInput {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct PathRulesRequest {
     pub rules: Vec<PathRuleInput>,
+    /// The `revision` of the set this one replaces, as read. A set that
+    /// changed meanwhile is left as it is (409 `rules_changed`): a change
+    /// made from another page is not lost. Without it the set is replaced
+    /// whatever it holds (kept for one release).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "string | undefined", optional)]
+    pub revision: Option<String>,
+}
+
+/// `GET /api/hosts/{id}/path-rules` and the answer of a `PUT`: a host's
+/// rules, longest prefix first, and the set's `revision`, a digest of the
+/// set as stored.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct PathRules {
+    pub rules: Vec<PathRuleItem>,
+    pub revision: String,
 }
 
 /// `POST /api/hats/resolve` (kernel spec §8): which hat `path` resolves to

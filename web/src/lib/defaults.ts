@@ -3,7 +3,7 @@ import { protocolValue } from './protocol'
 import { catalogFields, configOptions, type ConfigOption } from './catalog'
 
 export type Picks = Record<string, ConfigValue | null>
-export type Source = 'Agent default' | 'Hat override' | 'Your choice'
+export type Source = 'Agent default' | 'All hats' | 'Hat override' | 'Your choice'
 export interface ResolvedDefaults {
   config: SessionConfig
   sources: Record<string, Source>
@@ -42,10 +42,15 @@ export function securityWarnings(catalog: HostCatalog, config: SessionConfig): s
   return Object.entries(catalog.security.axes).filter(([key, allowed]) => Object.hasOwn(flat, key) && !allowed.includes(flat[key])).map(([key]) =>
     `${fieldsOf(catalog).find(f => f.key === key)?.option.name ?? key} is outside the agent’s permission baseline. The agent may act with fewer prompts.`)
 }
-/** Only inherited, nonsecurity probe axes are pruned on a model change. */
-export function resolveDefaults(catalog: HostCatalog, stored: SessionConfig, picks: Picks = {}): ResolvedDefaults {
+/** What a session would start with: the host's values, the owner's values
+ *  for all hats (`shared`) over them, the hat's (`stored`) over those, the
+ *  picks over all (Host > All hats > hat > session). Only inherited,
+ *  nonsecurity probe axes are pruned on a model change. */
+export function resolveDefaults(catalog: HostCatalog, stored: SessionConfig, picks: Picks = {}, shared: SessionConfig = {}): ResolvedDefaults {
   const fields = fieldsOf(catalog), offered = new Map(fields.map(field => [field.key, field.option]))
-  const baseline = flatConfig(catalog.defaults), saved = flatConfig(stored)
+  const baseline = flatConfig(catalog.defaults), own = flatConfig(stored), all = flatConfig(shared)
+  const saved: Record<string, ConfigValue> = { ...all, ...own }
+  const savedSource = (key: string): Source => Object.hasOwn(own, key) ? 'Hat override' : 'All hats'
   const flat: Record<string, ConfigValue> = Object.create(null), sources: Record<string, Source> = Object.create(null), notices: string[] = []
   let blocked = false
   const security = securityKeys(catalog)
@@ -63,7 +68,7 @@ export function resolveDefaults(catalog: HostCatalog, stored: SessionConfig, pic
   const overlay = (key: string) => {
     if (key === 'protocol') {
       const value = Object.hasOwn(picks, key) ? picks[key] : saved[key]
-      if (protocolValue(value)) { flat[key] = value as string; sources[key] = Object.hasOwn(picks, key) ? 'Your choice' : 'Hat override' }
+      if (protocolValue(value)) { flat[key] = value as string; sources[key] = Object.hasOwn(picks, key) ? 'Your choice' : savedSource(key) }
       return
     }
     const explicit = Object.hasOwn(picks, key), value = explicit ? picks[key] : saved[key]
@@ -74,11 +79,11 @@ export function resolveDefaults(catalog: HostCatalog, stored: SessionConfig, pic
       const fallback = Object.hasOwn(flat, key) ? valueLabel(catalog, key, flat[key]) : 'agent default'
       notices.push(`${explicit ? 'Chosen' : 'Saved'} ${option?.name ?? key} “${String(value)}” is unavailable on this host; ${explicit ? 'choose another value before starting.' : strict ? 'it will still be requested and must be confirmed before the first prompt.' : `using ${fallback}.`}`)
       if (explicit) blocked = true
-      else if (strict) { flat[key] = value; sources[key] = 'Hat override' }
+      else if (strict) { flat[key] = value; sources[key] = savedSource(key) }
       return
     }
     flat[key] = value
-    sources[key] = explicit ? 'Your choice' : 'Hat override'
+    sources[key] = explicit ? 'Your choice' : savedSource(key)
   }
   overlay('model')
   if (flat.model !== baseline.model) {

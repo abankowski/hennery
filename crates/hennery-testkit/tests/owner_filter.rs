@@ -397,6 +397,11 @@ const SOURCES: &[(&str, &str, usize)] = &[
         21,
     ),
     (
+        "hennery-sessions/src/history.rs",
+        include_str!("../../hennery-sessions/src/history.rs"),
+        28,
+    ),
+    (
         "hennery-sessions/src/store.rs",
         include_str!("../../hennery-sessions/src/store.rs"),
         159,

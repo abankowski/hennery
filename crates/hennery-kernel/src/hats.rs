@@ -17,6 +17,7 @@ use crate::secret::random_bytes;
 use anyhow::Result;
 use hennery_proto::mcp_source::{McpSourceOverride, McpSourcePolicy, source_policy_for};
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The colour a hat gets when none is given: slate, neither a warning nor
@@ -161,6 +162,9 @@ pub enum RulesChange {
     Done(Vec<PathRule>),
     HostNotFound,
     Invalid(String),
+    /// The set changed since the one the caller read (its `revision` is not
+    /// the stored set's): nothing was written. Carries the set as stored.
+    Changed(Vec<PathRule>),
 }
 
 /// The outcome of `Hosts::update_host`.
@@ -290,6 +294,22 @@ pub(crate) fn rules_of(conn: &rusqlite::Connection, owner: &str, host_id: &str) 
     )?;
     let rows = stmt.query_map([host_id, owner], read_rule)?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// The revision of a host's set of rules: a digest of the set as stored,
+/// so two reads of the same set agree, across restarts and rebuilds. A
+/// client that read the set sends it back with its replacement; a set that
+/// changed meanwhile is not overwritten (`RulesChange::Changed`).
+pub fn rules_revision(rules: &[PathRule]) -> String {
+    let mut hash = Sha256::new();
+    for rule in rules {
+        for field in [rule.id.as_str(), rule.prefix.as_str(), rule.hat_id.as_str()] {
+            hash.update(field.as_bytes());
+            hash.update([0]);
+        }
+        hash.update([u8::from(rule.verified), b'\n']);
+    }
+    hex::encode(&hash.finalize()[..16])
 }
 
 /// Whether `hat_id` is one of `owner`'s hats and not frozen for its purge:
@@ -582,6 +602,19 @@ impl Hosts {
     /// prefix with an invisible format character, which could display as
     /// another path (O6). A rule whose prefix was there before keeps its id.
     pub fn replace_path_rules(&self, host_id: &str, rules: &[NewRule]) -> Result<RulesChange> {
+        self.replace_path_rules_if(host_id, rules, None)
+    }
+
+    /// `replace_path_rules`, only if the stored set still has `expected` as
+    /// its revision (`rules_revision`): the set the caller read is the one
+    /// replaced, and a change made meanwhile is reported, not lost. `None`
+    /// replaces whatever is there.
+    pub fn replace_path_rules_if(
+        &self,
+        host_id: &str,
+        rules: &[NewRule],
+        expected: Option<&str>,
+    ) -> Result<RulesChange> {
         if rules.len() > MAX_RULES {
             return Ok(RulesChange::Invalid(format!(
                 "a host has at most {MAX_RULES} path rules"
@@ -620,10 +653,13 @@ impl Hosts {
                 return Ok(RulesChange::Invalid(format!("no hat {:?}", rule.hat_id)));
             }
         }
-        let kept: HashMap<String, String> = rules_of(&tx, self.owner_id(), host_id)?
-            .into_iter()
-            .map(|rule| (rule.prefix, rule.id))
-            .collect();
+        let current = rules_of(&tx, self.owner_id(), host_id)?;
+        if let Some(expected) = expected
+            && rules_revision(&current) != expected
+        {
+            return Ok(RulesChange::Changed(current));
+        }
+        let kept: HashMap<String, String> = current.into_iter().map(|rule| (rule.prefix, rule.id)).collect();
         tx.execute(
             "DELETE FROM hat_path_rules WHERE host_id = ?1 AND owner_id = ?2",
             [host_id, self.owner_id()],

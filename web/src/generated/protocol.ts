@@ -146,6 +146,18 @@ hosts_without_quota: Array<string>, generated_at: string, };
 
 export type HatSessionDefaults = { hat_id: string, agent: string, revision: number, config: SessionConfig, };
 
+/**
+ * The owner's launcher preferences for an agent in every hat ("All hats",
+ * redesign 2026-12 §9): what a new session gets where neither the hat nor
+ * the request names a value. `GET/PUT /api/session-defaults?agent=`.
+ * `revision` 0: nothing saved yet.
+ */
+export type OwnerSessionDefaults = { agent: string, revision: number, config: SessionConfig, };
+
+/**
+ * The body of a `PUT` of a hat's or the owner's session defaults: the
+ * revision read, and the whole sparse record that replaces it.
+ */
 export type PutHatSessionDefaults = { revision: number, config: SessionConfig, };
 
 /**
@@ -1579,7 +1591,21 @@ purging: boolean,
  * serves it; a client may add `?v=<logo>` to that URL so a new logo is
  * a new URL to its cache.
  */
-logo?: string | undefined, };
+logo?: string | undefined,
+/**
+ * How many entries of one turn the transcript loads by itself in the
+ * hat's sessions (`PUT /api/hats/{id}/history`); absent without a
+ * limit, the default.
+ */
+history_limit?: number | undefined, };
+
+/**
+ * `GET/PUT /api/hats/{id}/history`: how many entries of one turn the
+ * transcript loads by itself in the hat's sessions, a whole number from
+ * 100 to 100,000, or `null` for no limit. The limit is the client's: the
+ * collector keeps every entry and serves any page asked for.
+ */
+export type HatHistory = { entries_per_turn: number | null, };
 
 /**
  * `GET /api/hats/{id}/purge` (kernel spec §5.5; plan 9c decision 11, A13):
@@ -1835,7 +1861,21 @@ export type PathRuleInput = { prefix: string, hat_id: string, };
  * of rules, replacing the one before. The answer is the stored set,
  * longest prefix first.
  */
-export type PathRulesRequest = { rules: Array<PathRuleInput>, };
+export type PathRulesRequest = { rules: Array<PathRuleInput>,
+/**
+ * The `revision` of the set this one replaces, as read. A set that
+ * changed meanwhile is left as it is (409 `rules_changed`): a change
+ * made from another page is not lost. Without it the set is replaced
+ * whatever it holds (kept for one release).
+ */
+revision?: string | undefined, };
+
+/**
+ * `GET /api/hosts/{id}/path-rules` and the answer of a `PUT`: a host's
+ * rules, longest prefix first, and the set's `revision`, a digest of the
+ * set as stored.
+ */
+export type PathRules = { rules: Array<PathRuleItem>, revision: string, };
 
 /**
  * `POST /api/hats/resolve` (kernel spec §8): which hat `path` resolves to

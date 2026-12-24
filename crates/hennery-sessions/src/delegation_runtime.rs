@@ -369,24 +369,32 @@ pub fn config_offered(catalog: &HostCatalog, requested: &SessionConfig) -> bool 
     if catalog.freshness != CatalogFreshness::Fresh {
         return false;
     }
-    let has = |key: &str, value: &ConfigValue| {
-        catalog.config_options.iter().any(|option| {
+    requested
+        .model
+        .as_ref()
+        .is_none_or(|v| catalog.offers("model", &ConfigValue::Id(v.clone())))
+        && requested
+            .mode
+            .as_ref()
+            .is_none_or(|v| catalog.offers("mode", &ConfigValue::Id(v.clone())))
+        && requested.axes.iter().all(|(key, value)| catalog.offers(key, value))
+}
+
+/// Whether a catalogue's options have `value` for `key` (an option's id or
+/// category), whatever the catalogue's freshness.
+pub trait Offers {
+    fn offers(&self, key: &str, value: &ConfigValue) -> bool;
+}
+impl Offers for HostCatalog {
+    fn offers(&self, key: &str, value: &ConfigValue) -> bool {
+        self.config_options.iter().any(|option| {
             (option.get("id").and_then(Value::as_str) == Some(key)
                 || option.get("category").and_then(Value::as_str) == Some(key))
                 && (option.get("options").is_some_and(|o| options_contain(o, value))
                     || (option.get("type").and_then(Value::as_str) == Some("boolean")
                         && matches!(value, ConfigValue::Bool(_))))
         })
-    };
-    requested
-        .model
-        .as_ref()
-        .is_none_or(|v| has("model", &ConfigValue::Id(v.clone())))
-        && requested
-            .mode
-            .as_ref()
-            .is_none_or(|v| has("mode", &ConfigValue::Id(v.clone())))
-        && requested.axes.iter().all(|(key, value)| has(key, value))
+    }
 }
 
 /// Only verified installed profiles map the two modes that never ask.

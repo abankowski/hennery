@@ -46,6 +46,79 @@ pub struct ItemPage {
     pub older: bool,
 }
 
+/// `GET /api/view/sessions/{id}?entries=N[&before=<cursor>]`: a page of a
+/// session's transcript by entries (the redesign's dynamic history): the
+/// last `N` items the session's events ever made, in the order each first
+/// appeared, as each last stood, or the `N` before `before`'s. Whole
+/// turns are not the unit: a turn of any length pages like any other.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct EntryPage {
+    /// Oldest first, each with its `entry`.
+    pub items: Vec<Item>,
+    /// The session's open questions that are not among `items`, so the
+    /// operator sees what is asked wherever the page is; at most
+    /// `cap::GROUP_MAX_QUESTIONS`.
+    pub pinned: Vec<Item>,
+    /// The turn the page's first item is in, for the strip above the
+    /// transcript: even when that turn's own prompt is not among `items`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub turn: Option<PageTurn>,
+    /// The session's greatest event id folded into the page: no item here
+    /// is from a later event. The item stream resumes after it.
+    #[ts(type = "number")]
+    pub revision: i64,
+    /// The collector's epoch: `?after=<epoch>:<revision>` on the item stream.
+    pub epoch: String,
+    /// Entries exist before the page's first: `before` gets them.
+    pub older: bool,
+    /// The cursor of the page before this one, when `older`. Bound to the
+    /// session and its index's generation: after the index renumbers
+    /// (a late steering admission, a new fold), the server answers 400
+    /// `stale_cursor` and the client reads the last page afresh.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub before: Option<String>,
+    /// How many entries the session has, so far.
+    #[ts(type = "number")]
+    pub entries: i64,
+    /// The index's generation the page and its cursor are of: pages of
+    /// one generation number the same items the same.
+    #[ts(type = "number")]
+    pub generation: i64,
+    /// How many entries of one turn the transcript loads by itself, when
+    /// the session's hat has a limit (`HatItem.history_limit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub limit: Option<i64>,
+}
+
+/// The turn an entry page starts in (`EntryPage::turn`): what the strip
+/// above the transcript shows of it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct PageTurn {
+    /// Its group's key: the turn id, or `start` for the preamble.
+    pub group_id: String,
+    /// The entry of the prompt that started it; none for the preamble.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(type = "number", optional)]
+    pub entry: Option<i64>,
+    /// The start of the prompt's text, clipped.
+    pub text: String,
+    /// When the turn started (its first item's time, RFC 3339, UTC).
+    pub started_at: String,
+    /// When it ended, if it has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub ended_at: Option<String>,
+    /// How many of the turn's entries come before the page's first.
+    #[ts(type = "number")]
+    pub entries_before: i64,
+    /// How many entries the turn has, so far.
+    #[ts(type = "number")]
+    pub entries: i64,
+}
+
 /// One session in the view's list: the list item, bounded, and whether a
 /// question waits for the operator.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]

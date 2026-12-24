@@ -258,7 +258,6 @@
 .transcript-empty { color:var(--fg-quiet); padding:20px 0; }
 .result-review-footer { margin:4px 0 16px; }
 .result-review-actions { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
-.load-earlier { display:flex; justify-content:center; margin:0 0 18px; }
 .item-note { font-size:12.5px; color:var(--fg-muted); margin:6px 0 0; }
 .item-failed { color:var(--st-attn); }
 .user-text { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 8px; }
@@ -857,4 +856,58 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
   .session .composer { padding-bottom:4px; }
   .session .composer-inner { padding:4px; }
   .session .composer-inner:has(.att-strip) .composer-box textarea { min-height:32px; max-height:32px; }
+}
+
+/* ── Conversation history (redesign 2026-12 §5.1) ──
+   What stands above the oldest row: the button (the keyboard's way up),
+   the skeleton while a page loads, the error, the limit card, a jump's
+   progress, the session's start. The strip under the header names the
+   turn at the top of the view; the pill goes back to the end. */
+.transcript-wrap { position:relative; display:flex; flex-direction:column; flex:1; min-height:0; min-width:0; }
+.transcript-wrap > .transcript { flex:1; }
+.session .transcript:focus { outline:none; }
+.session .transcript:focus-visible { box-shadow:inset var(--hn-focus); }
+.history-head { min-height:44px; margin:0 0 18px; }
+.load-older { display:flex; justify-content:center; }
+.load-older .btn { color:var(--hn-fg-2); }
+.history-skeleton { display:flex; flex-direction:column; gap:10px; margin:14px 0 0; }
+.history-skeleton i,.history-skeleton b { display:block; height:12px; border-radius:var(--radius-full); background:var(--hn-sunken); animation:history-pulse 1.4s ease-in-out infinite; }
+.history-skeleton b { width:100%; height:36px; border-radius:var(--radius-md); }
+@keyframes history-pulse { 0%,100% { opacity:1; } 50% { opacity:.55; } }
+@media (prefers-reduced-motion:reduce) { .history-skeleton i,.history-skeleton b { animation:none; } }
+.history-error,.history-jump { display:flex; align-items:center; justify-content:center; flex-wrap:wrap; gap:8px 14px; min-height:44px; padding:6px 12px; border-radius:var(--radius-md); font:400 13px/18px var(--font-body); color:var(--hn-fg-2); }
+.history-error { background:var(--st-fail-bg); color:var(--st-fail-fg); }
+.history-error > span,.history-jump > span { display:inline-flex; align-items:center; gap:6px; }
+.history-start { margin:0; padding:12px 0; text-align:center; font:400 13px/18px var(--font-body); color:var(--hn-fg-3); }
+.history-limit { display:flex; gap:12px; padding:14px 16px; border:1px solid var(--hn-line); border-radius:var(--radius-lg); background:var(--hn-surface); box-shadow:var(--shadow-low); color:var(--hn-fg-1); }
+.history-limit > .ui-icon { flex:none; margin-top:2px; color:var(--hn-fg-3); }
+.history-limit > div { display:flex; flex-direction:column; gap:6px; min-width:0; }
+.history-limit strong { font:600 14px/20px var(--font-display); overflow-wrap:anywhere; }
+.history-limit p { margin:0; font:400 13px/19px var(--font-body); color:var(--hn-fg-2); }
+.history-limit-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:4px; }
+/* Over the top of the transcript, out of the flow (see Scroller's `top`);
+   the transcript's padding makes room for it, so nothing starts under it. */
+.turn-strip { position:absolute; top:0; left:0; right:0; z-index:2; border-bottom:1px solid var(--hn-line); background:var(--hn-panel); }
+.transcript-wrap.with-strip > .transcript { padding-top:65px; }
+/* The same column as the transcript's rows: its width plus the transcript's
+   side padding, so the icon and the chevron meet the rows' edges (board History). */
+.turn-strip-button { display:flex; align-items:center; gap:10px; width:100%; max-width:792px; margin:0 auto; min-height:40px; padding:6px 16px; border:0; background:transparent; color:var(--hn-fg-2); font:400 13px/18px var(--font-body); text-align:left; cursor:pointer; }
+.turn-strip-button:hover { color:var(--hn-fg-1); }
+.turn-strip-button:focus-visible { outline:none; box-shadow:inset var(--hn-focus); }
+.turn-strip-button > .ui-icon { flex:none; color:var(--hn-fg-3); }
+.turn-strip-text { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.turn-strip-when { flex:none; color:var(--hn-fg-3); font-family:var(--font-data); white-space:nowrap; }
+.latest-pill { position:absolute; left:50%; bottom:14px; transform:translateX(-50%); display:inline-flex; align-items:center; gap:6px; min-height:34px; padding:0 14px 0 10px; border:1px solid var(--hn-line); border-radius:var(--radius-full); background:var(--hn-surface); color:var(--hn-fg-1); font:500 13px/18px var(--font-display); box-shadow:var(--shadow-card); cursor:pointer; }
+.latest-pill span { color:var(--hn-fg-3); font-weight:400; }
+.latest-pill:hover { background:var(--hn-hover); }
+.pinned-question { position:relative; }
+.pinned-show { display:block; margin:-10px 0 18px auto; }
+@media (max-width:767px) {
+  .turn-strip-button { padding:6px 10px; }
+  .transcript-wrap.with-strip > .transcript { padding-top:53px; }
+  .turn-strip-when { display:none; }
+  .history-limit { padding:12px; }
+  .latest-pill { bottom:10px; }
+  /* The board's phone pill: "Latest 6 new". */
+  .latest-pill-word { display:none; }
 }

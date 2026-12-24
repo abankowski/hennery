@@ -14,10 +14,20 @@
 //! `apply` changes the state; `take` hands out what changed since the last
 //! `take`, each item once and whole, so a page or a resume writes each item
 //! out once, not once per chunk (the review's A-6).
+//!
+//! A fold made with `new` holds a whole group and elides it past the
+//! group's budget (`cap::GROUP_MAX_ITEMS`, `cap::GROUP_MAX_BYTES`). One
+//! made with `windowed` holds only a window of the group's newest items
+//! and never elides for size: an item the window let go is read back
+//! through its `Hydrate` when an event changes it, so its owner (the
+//! transcript index) keeps every item the fold ever handed out. Both make
+//! the same items, with the same ids and versions, up to the point where
+//! the first elides.
 
 use crate::cap::{
     CODE_MAX_BYTES, GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES,
-    NOTE_MAX_BYTES, PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES, append, clip, cut, json_text,
+    NOTE_MAX_BYTES, PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES, WINDOW_MAX_BYTES, WINDOW_MAX_ITEMS, append, clip,
+    cut, json_text,
 };
 use crate::item::{Body, Item, Marker, MarkerKind, PlanEntry, Question, Text, ToolCall, Unrecognised};
 use crate::{native, question, tool};
@@ -96,6 +106,78 @@ impl<F: Fn(&str) -> bool> Answerable for F {
     }
 }
 
+/// Where a windowed fold's owner keeps the items the fold handed out: an
+/// item the window let go comes back from here when an event changes it,
+/// as it last stood, with a terminal's retained output bytes (empty for
+/// any other item).
+pub trait Hydrate {
+    fn hydrate(&self, id: &str) -> Option<(Item, Vec<u8>)>;
+}
+
+impl<F: Fn(&str) -> Option<(Item, Vec<u8>)>> Hydrate for F {
+    fn hydrate(&self, id: &str) -> Option<(Item, Vec<u8>)> {
+        self(id)
+    }
+}
+
+/// A whole-group fold's `Hydrate`: it holds its group, and reads nothing
+/// back.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoHydrate;
+
+impl Hydrate for NoHydrate {
+    fn hydrate(&self, _: &str) -> Option<(Item, Vec<u8>)> {
+        None
+    }
+}
+
+/// How many of a group's items a windowed fold holds, and what they may
+/// weigh together (`weight`). Past either, the oldest go, but the item a
+/// chunk run is merging into and those the event at hand changed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub items: usize,
+    pub bytes: usize,
+}
+
+impl Window {
+    /// The window the transcript index folds with.
+    pub const DEFAULT: Window = Window {
+        items: WINDOW_MAX_ITEMS,
+        bytes: WINDOW_MAX_BYTES,
+    };
+    /// Holds everything: a whole session's items, never elided, for
+    /// checking a bounded fold against.
+    pub const UNBOUNDED: Window = Window {
+        items: usize::MAX,
+        bytes: usize::MAX,
+    };
+}
+
+/// Where a windowed fold stands in its group, without its window: enough
+/// to go on from after a restart, every item it handed out kept by its
+/// owner. `Fold::state` gives it, `Fold::windowed_from` takes it up.
+#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub struct FoldState {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn: Option<String>,
+    pub group: String,
+    pub ordinal: u64,
+    pub questions: usize,
+    pub elided: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run: Option<String>,
+}
+
+/// What bounds a fold's group.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Limits {
+    /// The group's budget: past it, the group is elided.
+    Group,
+    /// A window of the newest items: past it, the oldest are let go.
+    Window(Window),
+}
+
 /// Items in the order they first appeared, each as it last stood.
 #[derive(Debug, Default)]
 pub struct Items {
@@ -133,6 +215,21 @@ impl Items {
 
     pub fn into_vec(self) -> Vec<Item> {
         self.items
+    }
+
+    /// Take out the items with these ids, keeping the others' order.
+    fn remove_all(&mut self, ids: &HashSet<String>) -> Vec<Item> {
+        let (gone, kept): (Vec<Item>, Vec<Item>) = std::mem::take(&mut self.items)
+            .into_iter()
+            .partition(|item| ids.contains(&item.id));
+        self.items = kept;
+        self.at = self
+            .items
+            .iter()
+            .enumerate()
+            .map(|(at, item)| (item.id.clone(), at))
+            .collect();
+        gone
     }
 }
 
@@ -194,8 +291,7 @@ pub fn weight(item: &Item) -> usize {
 
 /// The fold's state: the current group's items, and what changed since the
 /// last `take`.
-#[derive(Debug)]
-pub struct Fold {
+pub struct Fold<H: Hydrate = NoHydrate> {
     /// The current group's turn id; `None` in the preamble.
     turn: Option<String>,
     /// The current group's key in ids: its turn id, or `start`.
@@ -213,18 +309,53 @@ pub struct Fold {
     elided: bool,
     /// The chunk run being merged into: its item's id.
     run: Option<String>,
-    /// The group's tool calls: `toolCallId` to item id.
-    tools: HashMap<String, String>,
+    /// Each terminal's output as received, up to `TEXT_MAX_BYTES`: its
+    /// item shows them as text.
     terminal_bytes: HashMap<String, Vec<u8>>,
-    /// The group's plan's item id.
-    plan: Option<String>,
     /// Ids changed since the last `take`, in the order each first changed.
     dirty: Vec<String>,
     dirty_set: HashSet<String>,
-    /// What changed in groups that have ended since the last `take`.
-    flushed: Vec<Item>,
+    /// What changed in groups that have ended, or left the window, since
+    /// the last `take`.
+    flushed: Items,
+    /// The retained output bytes of terminals that left the window since
+    /// the last `take`.
+    flushed_bytes: HashMap<String, Vec<u8>>,
     /// Ids the event being applied changed.
     touched: Vec<String>,
+    /// Ids the event being applied is about (changed or not): an event
+    /// about another item than the run's breaks the run.
+    addressed: Vec<String>,
+    /// The event being applied (`apply`).
+    applying: i64,
+    /// Items read back from the owner at a version at or past the event
+    /// being applied: the owner (the index) is ahead of this fold. Each
+    /// goes on as the owner had it, and its events up to that version
+    /// change nothing here, as they are in it already.
+    ahead: HashMap<String, i64>,
+    limits: Limits,
+    /// Where a windowed fold reads back the items it let go.
+    hydrator: Option<H>,
+}
+
+impl<H: Hydrate> std::fmt::Debug for Fold<H> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Fold")
+            .field("turn", &self.turn)
+            .field("group", &self.group)
+            .field("ordinal", &self.ordinal)
+            .field("items", &self.items)
+            .field("bytes", &self.bytes)
+            .field("count", &self.count)
+            .field("questions", &self.questions)
+            .field("elided", &self.elided)
+            .field("run", &self.run)
+            .field("dirty", &self.dirty)
+            .field("flushed", &self.flushed)
+            .field("touched", &self.touched)
+            .field("limits", &self.limits)
+            .finish_non_exhaustive()
+    }
 }
 
 /// The session update inside an `acp_update`'s payload.
@@ -246,6 +377,12 @@ impl Fold {
     /// A fold at the start of a session, or of any group: the next event
     /// it gets is its first.
     pub fn new() -> Self {
+        Self::empty(Limits::Group, None)
+    }
+}
+
+impl<H: Hydrate> Fold<H> {
+    fn empty(limits: Limits, hydrator: Option<H>) -> Self {
         Self {
             turn: None,
             group: PREAMBLE.to_string(),
@@ -256,13 +393,56 @@ impl Fold {
             questions: 0,
             elided: false,
             run: None,
-            tools: HashMap::new(),
             terminal_bytes: HashMap::new(),
-            plan: None,
             dirty: Vec::new(),
             dirty_set: HashSet::new(),
-            flushed: Vec::new(),
+            flushed: Items::default(),
+            flushed_bytes: HashMap::new(),
             touched: Vec::new(),
+            addressed: Vec::new(),
+            applying: 0,
+            ahead: HashMap::new(),
+            limits,
+            hydrator,
+        }
+    }
+
+    /// A fold that holds a window of its group's newest items and never
+    /// elides, for size or for questions: what `take` hands out must be
+    /// kept by the caller, who gives it back through
+    /// `hydrate` when an event changes an item the window let go. The
+    /// items it holds (`current`) stand in no particular order.
+    pub fn windowed(window: Window, hydrate: H) -> Self {
+        Self::empty(Limits::Window(window), Some(hydrate))
+    }
+
+    /// A windowed fold going on from `state`, its window empty: the next
+    /// event it gets follows the last one the fold that gave the state
+    /// got, and everything that fold handed out is behind `hydrate`.
+    pub fn windowed_from(window: Window, hydrate: H, state: FoldState) -> Self {
+        Self {
+            turn: state.turn,
+            group: state.group,
+            ordinal: state.ordinal,
+            questions: state.questions,
+            // A windowed fold elides nothing, whatever a state from
+            // before that rule says.
+            elided: false,
+            run: state.run,
+            ..Self::windowed(window, hydrate)
+        }
+    }
+
+    /// Where the fold stands in its group (`windowed_from`). Take it after
+    /// `take` or `drain`: what they hand out is not in it.
+    pub fn state(&self) -> FoldState {
+        FoldState {
+            turn: self.turn.clone(),
+            group: self.group.clone(),
+            ordinal: self.ordinal,
+            questions: self.questions,
+            elided: self.elided,
+            run: self.run.clone(),
         }
     }
 
@@ -276,24 +456,54 @@ impl Fold {
         &self.items
     }
 
+    /// How many items the fold holds: its window's, and those that left
+    /// it changed and wait for the next `take`.
+    pub fn held(&self) -> usize {
+        self.items.len() + self.flushed.len()
+    }
+
     /// Apply one stored event, in `event_id` order. Whether it made or
     /// changed any item.
     pub fn apply(&mut self, event: &EventDto, answerable: &dyn Answerable) -> bool {
         self.touched.clear();
+        self.addressed.clear();
+        self.applying = event.event_id;
         self.hydrate(event);
         self.event(event, answerable);
-        // Only an event that makes or changes an item breaks a run: one
-        // that changes the run's own item continues it.
-        if self.touched.iter().any(|id| Some(id) != self.run.as_ref()) {
+        // An event that makes an item, or is about one (changed by it or
+        // not), breaks a run of text; one about the run's own item
+        // continues it. Whether the event changed the item plays no part,
+        // so a fold behind its index, which skips what the index applied
+        // already (`skips`), breaks the same runs.
+        if self
+            .touched
+            .iter()
+            .chain(&self.addressed)
+            .any(|id| Some(id) != self.run.as_ref())
+        {
             self.run = None;
         }
+        if let Limits::Window(window) = self.limits {
+            self.evict(window);
+        }
         !self.touched.is_empty()
+    }
+
+    /// The ids of the items the last `apply` made or changed, each once.
+    pub fn touched(&self) -> &[String] {
+        &self.touched
     }
 
     /// Every item made or changed since the last `take`, each once, as it
     /// stands, in the order each first changed.
     pub fn take(&mut self) -> Vec<Item> {
-        let mut out = std::mem::take(&mut self.flushed);
+        self.drain().into_iter().map(|(item, _)| item).collect()
+    }
+
+    /// `take`, with each terminal's retained output bytes (empty for any
+    /// other item): what a `Hydrate` gives back.
+    pub fn drain(&mut self) -> Vec<(Item, Vec<u8>)> {
+        let mut out = std::mem::take(&mut self.flushed).into_vec();
         for id in self.dirty.drain(..) {
             if let Some(item) = self.items.get(&id) {
                 out.push(item.clone());
@@ -306,7 +516,90 @@ impl Fold {
                 merged.upsert(item);
             }
         }
-        merged.into_vec()
+        let mut flushed_bytes = std::mem::take(&mut self.flushed_bytes);
+        merged
+            .into_vec()
+            .into_iter()
+            .map(|item| {
+                let bytes = match self.terminal_bytes.get(&item.id) {
+                    Some(bytes) if self.items.get(&item.id).is_some() => bytes.clone(),
+                    _ => flushed_bytes.remove(&item.id).unwrap_or_default(),
+                };
+                (item, bytes)
+            })
+            .collect()
+    }
+
+    /// Let the window's oldest items go until it is within `window`,
+    /// keeping the run's item and those the event at hand changed; what
+    /// goes and had changed since the last `take` waits there.
+    fn evict(&mut self, window: Window) {
+        if self.items.len() <= window.items && self.bytes <= window.bytes {
+            return;
+        }
+        let mut gone = HashSet::new();
+        let mut items = self.items.len();
+        let mut bytes = self.bytes;
+        for item in &self.items.items {
+            if items <= window.items && bytes <= window.bytes {
+                break;
+            }
+            if self.run.as_deref() == Some(&item.id) || self.touched.contains(&item.id) {
+                continue;
+            }
+            gone.insert(item.id.clone());
+            items -= 1;
+            bytes = bytes.saturating_sub(weight(item));
+        }
+        if gone.is_empty() {
+            return;
+        }
+        for item in self.items.remove_all(&gone) {
+            self.ahead.remove(&item.id);
+            if let Some(bytes) = self.terminal_bytes.remove(&item.id) {
+                self.flushed_bytes.insert(item.id.clone(), bytes);
+            }
+            if self.dirty_set.remove(&item.id) {
+                self.flushed.upsert(item);
+            }
+        }
+        self.dirty.retain(|id| !gone.contains(id));
+        self.bytes = bytes;
+    }
+
+    /// Whether the item is at hand: in the window, or read back into it,
+    /// from what left the window since the last `take` (as it stood then,
+    /// the latest) or else from where the fold's owner keeps what it
+    /// handed out. Only a windowed fold reads back; a whole-group fold
+    /// holds its group.
+    fn present(&mut self, id: &str) -> bool {
+        if self.items.get(id).is_some() {
+            return true;
+        }
+        let kept = match self.flushed.get(id) {
+            Some(item) => Some((item.clone(), self.flushed_bytes.remove(id).unwrap_or_default())),
+            None => self.hydrator.as_ref().and_then(|hydrate| hydrate.hydrate(id)),
+        };
+        let Some((item, bytes)) = kept else {
+            return false;
+        };
+        if item.id != id {
+            return false;
+        }
+        // Read back at or past the event at hand: the owner is ahead of
+        // this fold. The item is sent as the owner has it (the reader
+        // takes the newer version), and its events up to that version
+        // are skipped (`skips`) rather than applied twice.
+        if item.version >= self.applying {
+            self.ahead.insert(id.to_string(), item.version);
+            self.touch(id.to_string());
+        }
+        self.bytes += weight(&item);
+        if !bytes.is_empty() {
+            self.terminal_bytes.insert(id.to_string(), bytes);
+        }
+        self.items.upsert(item);
+        true
     }
 
     fn event(&mut self, event: &EventDto, answerable: &dyn Answerable) {
@@ -382,10 +675,11 @@ impl Fold {
     fn user_turn(&mut self, event: &EventDto) {
         for id in self.dirty.drain(..) {
             if let Some(item) = self.items.get(&id) {
-                self.flushed.push(item.clone());
+                self.flushed.upsert(item.clone());
             }
         }
         self.dirty_set.clear();
+        self.ahead.clear();
         self.group = group_key(event.event_id, str_at(&event.body, "turn_id"));
         self.turn = Some(self.group.clone());
         self.ordinal = 0;
@@ -395,9 +689,7 @@ impl Fold {
         self.questions = 0;
         self.elided = false;
         self.run = None;
-        self.tools.clear();
         self.terminal_bytes.clear();
-        self.plan = None;
         self.user_content(event);
     }
 
@@ -607,22 +899,16 @@ impl Fold {
                 else {
                     return self.unrecognised(event, &label);
                 };
-                let tool_key = self.entity_id(event, "tool", call_id);
-                let id = match self.tools.get(&tool_key) {
-                    Some(id) => id.clone(),
-                    None => {
-                        let id = self.entity_id(event, "tool", call_id);
-                        let body = Body::ToolCall(ToolCall {
-                            tool_call_id: call_id.to_string(),
-                            ..ToolCall::default()
-                        });
-                        if !self.create(event, id.clone(), body, false) {
-                            return;
-                        }
-                        self.tools.insert(tool_key, id.clone());
-                        id
+                let id = self.entity_id(event, "tool", call_id);
+                if !self.present(&id) {
+                    let body = Body::ToolCall(ToolCall {
+                        tool_call_id: call_id.to_string(),
+                        ..ToolCall::default()
+                    });
+                    if !self.create(event, id.clone(), body, false) {
+                        return;
                     }
-                };
+                }
                 self.change(event, &id, |body| match body {
                     Body::ToolCall(call) => {
                         if kind == "tool_call_content_chunk" {
@@ -664,26 +950,12 @@ impl Fold {
                         }
                     })
                     .collect();
-                let explicit_id = str_at(plan, "planId")
-                    .filter(|id| !id.is_empty() && id.len() <= ID_MAX_BYTES)
-                    .map(|id| format!("{}:plan:{id}", self.group));
-                let id = match explicit_id.as_ref().or(self.plan.as_ref()) {
-                    Some(id) => id.clone(),
-                    None => {
-                        let id = format!("{}:plan", self.group);
-                        let body = Body::Plan {
-                            entries: Vec::new(),
-                            truncated: false,
-                        };
-                        if !self.create(event, id.clone(), body, false) {
-                            return;
-                        }
-                        self.plan = Some(id.clone());
-                        id
-                    }
+                let id = match str_at(plan, "planId").filter(|id| !id.is_empty() && id.len() <= ID_MAX_BYTES) {
+                    Some(plan_id) => format!("{}:plan:{plan_id}", self.group),
+                    None => format!("{}:plan", self.group),
                 };
-                if self.items.get(&id).is_none() {
-                    self.create(
+                if !self.present(&id)
+                    && !self.create(
                         event,
                         id.clone(),
                         Body::Plan {
@@ -691,7 +963,9 @@ impl Fold {
                             truncated: false,
                         },
                         false,
-                    );
+                    )
+                {
+                    return;
                 }
                 self.change(event, &id, |body| {
                     let new = Body::Plan { entries, truncated };
@@ -708,16 +982,15 @@ impl Fold {
     /// Merge a chunk into the run of its kind, or start one. A chunk past
     /// the cap changes nothing: no new version, no upsert.
     fn chunk(&mut self, event: &EventDto, thinking: bool, text: &str) {
-        let same_run = self
-            .run
-            .as_deref()
-            .and_then(|id| self.items.get(id))
-            .is_some_and(|item| {
+        let same_run = match self.run.clone() {
+            Some(id) if self.present(&id) => self.items.get(&id).is_some_and(|item| {
                 matches!(
                     (&item.body, thinking),
                     (Body::Thinking(_), true) | (Body::Message(_), false)
                 )
-            });
+            }),
+            _ => false,
+        };
         if same_run {
             let id = self.run.clone().expect("a run");
             self.change(event, &id, |body| match body {
@@ -782,18 +1055,19 @@ impl Fold {
         let Ok(item) = serde_json::from_value::<Item>(seed.clone()) else {
             return;
         };
-        if self.items.get(&item.id).is_some() {
+        if self.present(&item.id) {
             return;
         }
         let id = item.id.clone();
-        if let Body::ToolCall(_) = &item.body {
-            self.tools.insert(id.clone(), id.clone());
-        }
         if !self.create(event, id.clone(), item.body.clone(), false) {
             return;
         }
         if let Some(stored) = self.items.get_mut(&id) {
             *stored = item;
+            // A seed from before items carried their first event.
+            if stored.first_event_id == 0 {
+                stored.first_event_id = event.event_id;
+            }
         }
         if let Some(raw) = event.body.get("_view_terminal_bytes").and_then(Value::as_str)
             && raw.len() <= TEXT_MAX_BYTES * 2
@@ -834,7 +1108,7 @@ impl Fold {
             return self.unrecognised(event, kind);
         }
         let id = self.entity_id(event, kind, wire_id);
-        if self.items.get(&id).is_none() {
+        if !self.present(&id) {
             let body = if child {
                 Body::Subagent(crate::item::NativeSubagent {
                     session_id: wire_id.into(),
@@ -864,7 +1138,7 @@ impl Fold {
             return self.unrecognised(event, "terminal");
         };
         let id = self.entity_id(event, "terminal", terminal);
-        if self.items.get(&id).is_none()
+        if !self.present(&id)
             && !self.create(
                 event,
                 id.clone(),
@@ -879,6 +1153,10 @@ impl Fold {
                 false,
             )
         {
+            return;
+        }
+        self.addressed.push(id.clone());
+        if self.skips(&id, event) {
             return;
         }
         let bytes = update
@@ -946,7 +1224,7 @@ impl Fold {
 
     fn identified_text(&mut self, event: &EventDto, message_id: &str, thinking: bool, text: &str, replace: bool) {
         let id = self.entity_id(event, if thinking { "thought" } else { "message" }, message_id);
-        if self.items.get(&id).is_some() {
+        if self.present(&id) {
             self.change(event, &id, |body| match body {
                 Body::Message(value) | Body::Thinking(value) => {
                     let old = value.clone();
@@ -989,7 +1267,7 @@ impl Fold {
         let id = question_id(pending_id);
         // Asked again in its group (a resent fact): nothing changes, so the
         // verdict never goes back to open (the re-confirmation's N-2).
-        if self.items.get(&id).is_some() {
+        if self.present(&id) {
             return;
         }
         let option_ids: Option<Vec<String>> = pending
@@ -1079,15 +1357,24 @@ impl Fold {
         let item = Item {
             id: id.clone(),
             version: event.event_id,
+            first_event_id: event.event_id,
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
+            entry: None,
             body,
         };
         let weight = weight(&item);
         // A question is made past the byte budget, and after the group is
         // elided, up to its own count: the operator must see what is asked.
         // Each weighs at most `QUESTION_MAX_BYTES`.
-        let over = if question {
+        let over = if self.limits != Limits::Group {
+            // A windowed fold elides nothing: its window bounds what it
+            // holds and its owner keeps the rest (the index; a page pins
+            // the open questions it does not hold up to its own cap). An
+            // elision would take the rest of the turn out of the index,
+            // the stream and every read of them.
+            None
+        } else if question {
             (self.questions >= GROUP_MAX_QUESTIONS).then_some("questions")
         } else if self.elided {
             return false;
@@ -1114,6 +1401,14 @@ impl Fold {
     /// Change an item of the group with `f`, which says whether it changed
     /// anything; only a change raises its version.
     fn change(&mut self, event: &EventDto, id: &str, f: impl FnOnce(&mut Body) -> bool) {
+        if !self.present(id) {
+            return;
+        }
+        self.addressed.push(id.to_string());
+        if self.skips(id, event) {
+            // The content is in the item already (`ahead`).
+            return;
+        }
         let Some(item) = self.items.get_mut(id) else {
             return;
         };
@@ -1125,7 +1420,7 @@ impl Fold {
         let after = weight(item);
         self.bytes = self.bytes.saturating_sub(before) + after;
         self.touch(id.to_string());
-        if self.bytes > GROUP_MAX_BYTES {
+        if self.limits == Limits::Group && self.bytes > GROUP_MAX_BYTES {
             self.elide(event, "bytes");
         }
     }
@@ -1151,11 +1446,19 @@ impl Fold {
         self.items.upsert(Item {
             id: id.clone(),
             version: event.event_id,
+            first_event_id: event.event_id,
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
+            entry: None,
             body: Body::Marker(marker),
         });
         self.touch(id);
+    }
+
+    /// Whether `event` is in the item already: read back from an owner
+    /// that had applied it (`ahead`).
+    fn skips(&self, id: &str, event: &EventDto) -> bool {
+        self.ahead.get(id).is_some_and(|&version| event.event_id <= version)
     }
 
     fn touch(&mut self, id: String) {

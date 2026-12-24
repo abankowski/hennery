@@ -16,7 +16,7 @@ use crate::{
 };
 use anyhow::Result;
 use hennery_kernel::secret::unix_now;
-use hennery_proto::{frames::SessionConfig, plugin::InputOrigin, rest::StoredBlock};
+use hennery_proto::{plugin::InputOrigin, rest::StoredBlock};
 use rusqlite::{OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::time::Duration;
@@ -350,14 +350,11 @@ impl Store {
             ticket_id: id.into(),
             generation,
         })?;
-        let config = tx
-            .query_row(
-                "SELECT config_json FROM hat_session_defaults WHERE owner_id=?1 AND hat_id=?2 AND agent=?3",
-                params![owner, hat, r.agent],
-                |row| row.get::<_, String>(0),
-            )
-            .optional()?
-            .unwrap_or(serde_json::to_string(&SessionConfig::default())?);
+        // The hat's saved values over the owner's (redesign 2026-12 §9), as a
+        // launcher's start gets them.
+        let config = serde_json::to_string(&hennery_kernel::session_defaults::effective_defaults_in(
+            &tx, owner, hat, &r.agent,
+        )?)?;
         tx.execute("INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state) VALUES(?1,?2,?2,?2,'','operator_prompt',?2,'queued')",params![owner,session])?;
         tx.execute("INSERT INTO session_dispatch_queue(owner_id,operation_id,source_id,target_id,accepted_revision,payload,required_config,origin,input_origin,image_bytes) VALUES(?1,?2,?2,?2,0,?3,?4,'operator',?5,0)",params![owner,session,content,config,origin])?;
         tx.execute("INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config) VALUES(?1,?2,1,?3)",params![owner,session,config])?;

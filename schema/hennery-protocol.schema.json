@@ -2773,6 +2773,19 @@
       ],
       "type": "object"
     },
+    "HatHistory": {
+      "description": "`GET/PUT /api/hats/{id}/history`: how many entries of one turn the\ntranscript loads by itself in the hat's sessions, a whole number from\n100 to 100,000, or `null` for no limit. The limit is the client's: the\ncollector keeps every entry and serves any page asked for.",
+      "properties": {
+        "entries_per_turn": {
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
     "HatHostsResponse": {
       "description": "`GET /api/skills/hat-hosts/{hat_id}`: the hosts that have sessions of the\nhat, the candidates for assigning a skill. 404 `not_found`.",
       "properties": {
@@ -2802,6 +2815,14 @@
         "default_for_new_hosts": {
           "description": "The hat newly paired hosts get as their default.",
           "type": "boolean"
+        },
+        "history_limit": {
+          "description": "How many entries of one turn the transcript loads by itself in the\nhat's sessions (`PUT /api/hats/{id}/history`); absent without a\nlimit, the default.",
+          "format": "int64",
+          "type": [
+            "integer",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
@@ -2897,7 +2918,6 @@
       "type": "object"
     },
     "HatSessionDefaults": {
-      "additionalProperties": false,
       "properties": {
         "agent": {
           "type": "string"
@@ -5332,6 +5352,27 @@
       ],
       "type": "object"
     },
+    "OwnerSessionDefaults": {
+      "description": "The owner's launcher preferences for an agent in every hat (\"All hats\",\nredesign 2026-12 §9): what a new session gets where neither the hat nor\nthe request names a value. `GET/PUT /api/session-defaults?agent=`.\n`revision` 0: nothing saved yet.",
+      "properties": {
+        "agent": {
+          "type": "string"
+        },
+        "config": {
+          "$ref": "#/$defs/SessionConfig"
+        },
+        "revision": {
+          "format": "int64",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "agent",
+        "revision",
+        "config"
+      ],
+      "type": "object"
+    },
     "PairingCodeResponse": {
       "description": "201 to `POST /api/hosts/pairing-codes` (kernel spec §4.1): a single-use\ncode for `hennery host join`, shown once.",
       "properties": {
@@ -5502,9 +5543,35 @@
       ],
       "type": "object"
     },
+    "PathRules": {
+      "description": "`GET /api/hosts/{id}/path-rules` and the answer of a `PUT`: a host's\nrules, longest prefix first, and the set's `revision`, a digest of the\nset as stored.",
+      "properties": {
+        "revision": {
+          "type": "string"
+        },
+        "rules": {
+          "items": {
+            "$ref": "#/$defs/PathRuleItem"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "rules",
+        "revision"
+      ],
+      "type": "object"
+    },
     "PathRulesRequest": {
       "description": "`PUT /api/hosts/{id}/path-rules` (kernel spec §8): the host's whole set\nof rules, replacing the one before. The answer is the stored set,\nlongest prefix first.",
       "properties": {
+        "revision": {
+          "description": "The `revision` of the set this one replaces, as read. A set that\nchanged meanwhile is left as it is (409 `rules_changed`): a change\nmade from another page is not lost. Without it the set is replaced\nwhatever it holds (kept for one release).",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "rules": {
           "items": {
             "$ref": "#/$defs/PathRuleInput"
@@ -6542,7 +6609,7 @@
       "type": "object"
     },
     "PutHatSessionDefaults": {
-      "additionalProperties": false,
+      "description": "The body of a `PUT` of a hat's or the owner's session defaults: the\nrevision read, and the whole sparse record that replaces it.",
       "properties": {
         "config": {
           "$ref": "#/$defs/SessionConfig"

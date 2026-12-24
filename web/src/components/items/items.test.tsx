@@ -9,8 +9,8 @@ import type { ItemEnv, ItemOf } from './types'
 const TS = '2026-10-02T10:00:00.000Z'
 const env: ItemEnv = { sessionId: 's/1', agent: 'Codex' }
 
-function item<K extends Item['kind']>(kind: K, body: Omit<ItemOf<K>, 'id' | 'version' | 'ts' | 'kind'>): ItemOf<K> {
-  return { id: `i-${kind}`, version: 1, ts: TS, turn_id: 't1', kind, ...body } as unknown as ItemOf<K>
+function item<K extends Item['kind']>(kind: K, body: Omit<ItemOf<K>, 'id' | 'version' | 'first_event_id' | 'ts' | 'kind'>): ItemOf<K> {
+  return { id: `i-${kind}`, version: 1, first_event_id: 1, ts: TS, turn_id: 't1', kind, ...body } as unknown as ItemOf<K>
 }
 
 function show(value: Item, e: ItemEnv = env) {
@@ -284,7 +284,7 @@ describe('plan', () => {
 })
 
 describe('question', () => {
-  type Q = Omit<ItemOf<'question'>, 'id' | 'version' | 'ts' | 'kind'>
+  type Q = Omit<ItemOf<'question'>, 'id' | 'version' | 'first_event_id' | 'ts' | 'kind'>
   const permission: Q = {
     pending_id: 'p1',
     question_kind: 'permission',
@@ -480,10 +480,11 @@ describe('marker', () => {
     expect(onSendAgain).toHaveBeenCalledWith(m)
   })
 
-  it('points an elided turn to the raw events', () => {
+  it('an elided turn says to scroll up for the rest, with no link to raw events (redesign §5.1)', () => {
     show(item('marker', { marker: 'elided', reason: 'items' }))
     expect(screen.getByText(/^This turn holds more than is shown here/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Raw events' })).toBeInTheDocument()
+    expect(screen.getByText('Scroll up to load the rest of this turn.')).toBeInTheDocument()
+    expect(screen.queryByRole('link', { name: 'Raw events' })).toBeNull()
   })
 
   it('shows a reason as sent for a kind named like a prototype key', () => {
@@ -537,7 +538,7 @@ describe('unrecognised', () => {
 
 describe('an item of a kind this client does not know', () => {
   it('is named, not dropped', () => {
-    const { container } = show({ id: 'x', version: 1, ts: TS, kind: 'hologram' } as unknown as Item)
+    const { container } = show({ id: 'x', version: 1, first_event_id: 1, ts: TS, kind: 'hologram' } as unknown as Item)
     expect(container.textContent).toContain('Unsupported item (hologram)')
   })
 })
