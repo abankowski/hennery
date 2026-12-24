@@ -411,6 +411,7 @@ describe('agents', () => {
         agent: 'grok', adapter_revision: 'test', freshness: 'fresh', config_options: [model],
         defaults: { model: 'grok-a' }, security: { known: false, axes: {} },
       }),
+      'GET /api/session-defaults?agent=grok': json(200, { agent: 'grok', revision: 0, config: {} }),
       'GET /api/hats/hat-a/session-defaults?agent=grok': json(200, { hat_id: 'hat-a', agent: 'grok', revision: 0, config: {} }),
       'GET /api/sessions/s-1/catalog': json(200, { session_id: 's-1', config_options: [{ ...model, currentValue: 'grok-b' }], commands: [], model: 'grok-b' }),
     })
