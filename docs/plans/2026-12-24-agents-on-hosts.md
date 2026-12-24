@@ -13,41 +13,76 @@ pages and places as Claude and Codex. Today Grok needs
 ## Stage 0: what Grok 1.0.116 really does
 
 Checked with `@xai-official/grok@1.0.116` installed into `/tmp/grok-probe`
-(`npm install --ignore-scripts`), its `bin/grok.br` decompressed by hand, and
-run with `HOME`/`GROK_HOME` under that directory. Nothing was signed in.
+(`npm install --ignore-scripts`), its `bin/grok.br` decompressed by hand and
+run with `HOME`/`GROK_HOME` under that directory (signed out), then on the
+operator's own login on this host (signed in, the user's home untouched).
+Test MCP servers were a 30-line stdio server in a temporary project folder.
+The public source (github.com/xai-org/grok-build, a monorepo sync whose
+crate versions say 1.0.45) is the same generation as the binary: its
+strings `x.ai/folder_trust/request`, `mcp_merge_managed` and
+`GROK_CONFIG_PATH` are in 1.0.116; it is read as evidence of the rules,
+not as the exact revision.
 
 1. **Sign-in over ACP: yes.** `initialize` answers
    `authMethods: [{id: "grok.com", name: "Grok"}]`; `session/new` without a
    login answers JSON-RPC error `-32000 "Authentication required"` (ACP's
-   `AUTH_REQUIRED`, which the host already maps to `agent_not_logged_in` and
-   the catalog probe to `auth_required`). `grok login` exists (`--oauth`,
-   `--device-auth` for headless hosts); there is no status command
-   (`grok usage` answers "can't show your plan's usage here yet").
-   *For the UI:* "Check again" is the existing catalog probe
-   (`POST /api/hosts/{id}/runtime-catalog?refresh`): a probe that fails with
-   `auth_required` means "not signed in", one that answers means "signed in";
-   the host remembers the last answer per agent and reports it. Doctor keeps
-   "login not verified automatically" for Grok and points at
-   `hennery host login grok`.
-2. **MCP servers per hat: not verifiable.** `session/new` takes `mcpServers`
-   (`mcpCapabilities: {http, sse}`), but Grok merges them with
-   `~/.grok/config.toml`, `./.grok/config.toml`, `~/.claude.json`, `.mcp.json`
-   and plugins (`grok inspect`, README "MCP Servers"), and the binary has no
-   strict flag (no `strict`/`strictMcp` string; `auto_update` is there, so the
-   grep works). With no login the merge could not be observed end to end.
-   *For the UI:* Grok stays `Profile::Generic`, `mcp_isolation: none`, so it
-   keeps getting Hennery's servers in the default hat only, and the agent
-   page says so ("Not known yet"). A later verification could read Grok's
-   `_x.ai/mcp/servers_updated` notification, which lists what it loaded.
-3. **Plan limits: no.** No `quota/status` or `auth/status` method in the
-   binary; `grok usage` without a session id needs Grok's background service
-   and refuses. **Skills: yes.** Grok reads `~/.grok/skills/`,
-   `./.grok/skills/`, `<repo>/.grok/skills/` and `~/.claude/skills/`
-   (README "Skill Locations"), plus `[skills] paths` in `config.toml`. Hennery
-   already links synced skills into `~/.claude/skills`, which Grok reads;
-   `~/.grok/skills` is added as a third agent directory when `~/.grok` exists.
-   *For the UI:* Usage says Grok reports no plan usage; skills need no words.
-4. **Self-update: no, when run from Hennery's directory.** `grok agent
+   `AUTH_REQUIRED`, which the host maps to `agent_not_logged_in` and the
+   catalog probe to `auth_required`). The extension request
+   `_x.ai/auth/info` answers `methodId: null` signed out and the method id
+   (with the account's name) signed in, with no session. `grok login` exists
+   (`--oauth`, `--device-auth` for headless hosts); there is no status
+   command. *For the UI:* "Check again" is the existing catalog probe
+   (`POST /api/hosts/{id}/runtime-catalog?refresh`), which answers
+   `auth_required` or a catalog; the host remembers the last answer per
+   agent and reports it. Doctor keeps "login not verified automatically"
+   for Grok and points at `hennery host login grok`.
+2. **Catalog after sign-in: yes.** With the operator's login, `session/new`
+   answers models (`grok-4.7`, `grok-4.7-build-fast`, `grok-4.6`,
+   `grok-4.5`) and `configOptions`; Hennery's own live probe
+   (`grok_live_catalog`, `GROK_BIN=…`) passes, so "signed in" is what a
+   probe that answers means.
+3. **MCP servers per hat: not isolable.** What was seen signed in: a server
+   passed in `session/new` `mcpServers` loads (`_x.ai/mcp/init_progress`,
+   `_x.ai/mcp/server_status name: fromhost, status: ready`,
+   `mcpToolCount: 1`); the test project's `.grok/config.toml` and
+   `.mcp.json` servers (2, which `grok inspect` lists) did not load, because
+   the temporary folder is not trusted (`filter_untrusted_project_mcp`,
+   `managed_mcp.rs`). The operator's own files hold no MCP server (0 in
+   `~/.grok/config.toml`, 0 in `~/.claude.json`), so a user-level merge
+   could not be seen; the source merges, for every session, the user
+   `config.toml` `[mcp_servers]`, plugin servers, `~/.claude.json` and
+   `.mcp.json` (compat) and, in a trusted folder, the project's
+   `.grok/config.toml` and `.mcp.json`, then admits the client's servers
+   (`resolve_session_mcp_servers`, `session_merge.rs`). What blocks a
+   per-process switch, concretely: the `GROK_CONFIG`/`GROK_CONFIG_PATH`
+   overlays are merged over the user config and can add, not remove (a
+   `[mcp_servers]` entry in an overlay file did not even load); the only
+   off switches are user-owned state (`mcp_preferences`, disabled names in
+   `$GROK_HOME`) and root-owned managed settings (`project_mcp` policy pin,
+   `/etc/grok`), neither of which Hennery may write; `session/new` `_meta`
+   takes only `mcpConfig`, a per-server init strategy; and `GROK_HOME`
+   moves `auth.json` with it (`default_auth_path`), so a Hennery-owned home
+   would need the credentials copied, which is out. *Decision:* Grok stays
+   `Profile::Generic`, `mcp_isolation: none`, Hennery's servers in the
+   default hat only, and the agent page says so. *Open to Artur:* Grok
+   reports what it loaded (`_x.ai/mcp/server_status` per server, with
+   `source`), so a later "isolation by observation" could pass servers in
+   every hat and refuse or flag a session where a server Hennery did not
+   send appears; that is a new rule for ACP core §6, not this task.
+4. **Plan limits: yes, as an extension.** `_x.ai/billing` answers
+   `config.creditUsagePercent`, `currentPeriod {type, start, end}`,
+   `prepaidBalance`, `billingPeriodStart/End` and `subscription_tier`
+   (signed out: `-32000 Authentication required`). No `quota/status` or
+   `auth/status` method of the adapters' kind, and `grok usage` without a
+   session id refuses ("can't show your plan's usage here yet"). *For the
+   UI:* Usage says Grok reports no plan usage until the host maps
+   `_x.ai/billing` into `quota_status`, a follow-up for Artur to order.
+   **Skills: yes.** Grok reads `~/.grok/skills/`, `./.grok/skills/`,
+   `<repo>/.grok/skills/` and `~/.claude/skills/` (README "Skill
+   Locations"), plus `[skills] paths` in `config.toml`. Hennery links synced
+   skills into `~/.claude/skills`, which Grok reads; `~/.grok/skills` is
+   added as a third agent directory when `~/.grok` exists.
+5. **Self-update: no, when run from Hennery's directory.** `grok agent
    --no-leader stdio` logs `stdio auto-update skipped: not the managed install`
    (`--debug-file`), both with and without `GROK_MANAGED_BY_NPM=1`; it never
    wrote `~/.grok/bin`. `grok update --check --json` reports
@@ -120,6 +155,8 @@ None of this undermines the design; the "not known yet" line of §9.1 stands.
    New session, "Use X instead", Jump to, hat pages.
 5. README, CHANGELOG, e2e, captures.
 
-Not checked (needs an account): that Grok's `session/new` returns the
-servers the host passes, how it merges them with the user's own, whether
-`grok login --device-auth` completes on a host without a browser.
+Not checked: a user-level `[mcp_servers]` or plugin server merging into an
+ACP session (the operator's files hold none, and they are not to be
+changed); project servers in a trusted folder (trusting one writes
+`~/.grok`); whether `grok login --device-auth` completes on a host without a
+browser.
