@@ -31,9 +31,9 @@ export function failureWords(reason: string): string | undefined {
 export function loginSteps(agent: string): string {
   switch (agent) {
     case 'claude':
-      return 'Run `claude` in a terminal there and sign in (`/login`), then resume.'
     case 'codex':
-      return 'Run `codex login` in a terminal there, then resume.'
+    case 'grok':
+      return `Run \`hennery host login ${agent}\` in a terminal there, sign in with your own account, then resume.`
     default:
       return 'Sign the agent’s command-line tool in there, then resume. `hennery doctor` on that host checks it.'
   }

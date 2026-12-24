@@ -100,11 +100,14 @@ pub fn agents(doctor: &Doctor) -> Result<Vec<Agent>, &'static str> {
         .ok()
         .and_then(|layout| layout.current().ok().flatten());
     let overrides = agents::cli_overrides(host).unwrap_or_default();
-    let mut configured = set
-        .as_ref()
-        .map(|set| agents::from_set(set, &overrides))
-        .unwrap_or_default();
-    configured.add_standalone(&overrides);
+    // As the host assembles them: the owner's switches and the programs
+    // turned on count (redesign 2026-12 §9.1); an agent switched off is not
+    // checked.
+    let configured = agents::assemble(
+        host,
+        set.as_ref(),
+        &hennery_host::runtime::manifest::Manifest::embedded(),
+    );
     let mut started = configured.agents;
     if set.is_none() && started.is_empty() {
         return Err(NO_AGENTS);
@@ -122,7 +125,9 @@ pub fn agents(doctor: &Doctor) -> Result<Vec<Agent>, &'static str> {
             cli: overrides
                 .get(&name)
                 .map(|path| Cli::plain(path.clone()))
-                .or_else(|| set.as_ref().and_then(|set| bundled_cli(set, &name))),
+                .or_else(|| set.as_ref().and_then(|set| bundled_cli(set, &name)))
+                // A program (Grok) is its own CLI.
+                .or_else(|| (name == agents::GROK).then(|| Cli::plain(PathBuf::from(&started[&name].program)))),
             name,
         })
         .collect())
@@ -187,11 +192,11 @@ fn status_of(agent: &str) -> Option<(&'static [&'static str], &'static str)> {
     match agent {
         "claude" => Some((
             &["auth", "status"],
-            "run `claude` in a terminal and sign in (`/login`); doctor never logs in, and does not read a login given by a variable in the service's environment file or plist",
+            "run `hennery host login claude` in a terminal as the host's user; doctor never logs in, and does not read a login given by a variable in the service's environment file or plist",
         )),
         "codex" => Some((
             &["login", "status"],
-            "run `codex login` in a terminal; doctor never logs in, and does not read a login given by a variable in the service's environment file or plist",
+            "run `hennery host login codex` in a terminal as the host's user; doctor never logs in, and does not read a login given by a variable in the service's environment file or plist",
         )),
         _ => None,
     }
@@ -209,10 +214,12 @@ pub fn logged_in(doctor: &Doctor) -> Finding {
     let mut verdict = Verdict::default();
     for agent in &agents {
         let name = &agent.name;
-        if name == agents::GROK && agent.cli.is_some() {
+        if name == agents::GROK {
+            // Grok has no status command: a session, or the Hosts page's
+            // "Check again", tells (redesign 2026-12 §9.1).
             verdict.warn(
                 "grok: login not verified automatically",
-                "run `grok login` as the host user if needed",
+                "run `hennery host login grok` in a terminal as the host's user if needed",
             );
             continue;
         }

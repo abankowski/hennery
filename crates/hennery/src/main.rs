@@ -12,6 +12,7 @@ mod healthcheck;
 mod inherit;
 mod lock;
 mod log;
+mod login;
 mod oauth_callback;
 mod revoked;
 mod runtime;
@@ -83,6 +84,9 @@ enum HostCommand {
         #[command(subcommand)]
         command: runtime::AdaptersCommand,
     },
+    /// Sign an agent in, in this terminal, with the program the host runs
+    /// (redesign 2026-12 §9.1). Hennery sees none of it.
+    Login(login::LoginArgs),
 }
 
 #[derive(Args)]
@@ -413,6 +417,9 @@ async fn main() -> std::process::ExitCode {
         Command::Host {
             command: HostCommand::Adapters { command },
         } => runtime::run(command).await.map(|()| std::process::ExitCode::SUCCESS),
+        Command::Host {
+            command: HostCommand::Login(args),
+        } => login::run(args),
         Command::Up(args) => run_up(args).await,
         Command::Admin(args) => admin::run(args).await.map(|()| std::process::ExitCode::SUCCESS),
         Command::Service(args) => service::run(args),

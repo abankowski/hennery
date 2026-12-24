@@ -8,7 +8,7 @@
 //! through the service commands' `Context` and a `Runner`, which the tests
 //! replace.
 
-mod agents;
+pub mod agents;
 mod collector;
 pub(crate) mod dirs;
 mod disk;

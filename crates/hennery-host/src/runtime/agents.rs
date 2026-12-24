@@ -534,14 +534,10 @@ pub fn assemble(data_dir: &Path, set: Option<&InstalledSet>, manifest: &Manifest
         notes.push(format!("host.toml's CLI overrides are ignored: {err:#}"));
         BTreeMap::new()
     });
-    let mut agents = match set {
-        Some(set) if set.node.is_file() => from_set(set, &overrides),
-        Some(set) => {
-            notes.push(format!("the adapter set's Node ({}) is missing", set.node.display()));
-            Agents::default()
-        }
-        None => Agents::default(),
-    };
+    // The set's agents as `from_set` gives them, Node or no Node: a start
+    // without Node launched none, and says so (`prepare_set`); here the
+    // list is the same one doctor and a switch read.
+    let mut agents = set.map(|set| from_set(set, &overrides)).unwrap_or_default();
     notes.append(&mut agents.notes);
     agents.notes = notes;
     agents.add_standalone(&overrides);

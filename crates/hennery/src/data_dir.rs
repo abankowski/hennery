@@ -21,6 +21,8 @@ pub enum HostUse {
     Run,
     /// `host adapters update` / `rollback`: changes its adapter set.
     Adapters,
+    /// `host login`: signs an agent in with the host's own program.
+    Login,
 }
 
 /// What a directory holds, by the names in it (doctor's test; nothing is
@@ -144,7 +146,7 @@ pub fn host_dir(cx: &Context, host_use: HostUse) -> Result<PathBuf> {
              directory of its own with --data-dir",
             dir.display()
         ),
-        HostUse::Adapters => Ok(dir.join("host")),
+        HostUse::Adapters | HostUse::Login => Ok(dir.join("host")),
     };
     let default = cx.default_data_dir();
     match installed(cx)? {
