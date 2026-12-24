@@ -2420,10 +2420,11 @@ impl Actor {
     /// actor's end aborts it. A read that fails leaves the last one.
     fn probe_quota(&self, conn: &ConnectionTo) {
         let (quota, auth) = conn.quota_advertised();
+        let billing = conn.billing_advertised();
         let Some(inbound) = self.inbound.lock().expect("inbound lock").clone() else {
             return;
         };
-        if !quota && !auth {
+        if !quota && !auth && !billing {
             return;
         }
         let conn = conn.clone();
@@ -2451,6 +2452,20 @@ impl Actor {
                 read("quota/status").await.and_then(|v| crate::quota::pools(&v))
             } else {
                 None
+            };
+            // Grok (stage 4b): its billing as one plan meter, and who is
+            // signed in; an answer of another shape is no reading.
+            let (account, pools) = if billing && account.is_none() && pools.is_none() {
+                let info = read("_x.ai/auth/info").await;
+                match read("_x.ai/billing")
+                    .await
+                    .and_then(|b| crate::quota::grok_report(&b, info.as_ref()))
+                {
+                    Some((account, pools)) => (account, Some(pools)),
+                    None => (None, None),
+                }
+            } else {
+                (account, pools)
             };
             if account.is_some() || pools.is_some() {
                 let _ = inbound.send(Inbound::Quota { account, pools });
