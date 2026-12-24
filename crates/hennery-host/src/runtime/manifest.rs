@@ -76,6 +76,50 @@ pub struct Manifest {
     /// decision 9): pinned for one Codex version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_app_server: Option<CodexAppServer>,
+    /// The programs an owner may turn on per host (redesign 2026-12 §9.1):
+    /// not in the pinned set, downloaded when turned on. Absent means none.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub programs: BTreeMap<String, Program>,
+}
+
+/// A native program an owner may turn on for a host (redesign 2026-12
+/// §9.1, `grok`): one npm package per platform, holding the program
+/// brotli-compressed, as xAI publishes it. The host runs the decompressed
+/// program by its absolute path; no Node, no script.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Program {
+    /// The package the version is pinned by (`@xai-official/grok`), never
+    /// installed: it is a launcher with an install script.
+    pub package: String,
+    /// An exact version, e.g. `1.0.116`.
+    pub version: String,
+    /// What the host starts the program with to speak ACP over stdio,
+    /// e.g. `agent --no-leader stdio`.
+    pub args: Vec<String>,
+    pub platforms: BTreeMap<String, ProgramFile>,
+}
+
+/// The platform package of a `Program`, and the program inside it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramFile {
+    /// The platform package, e.g. `@xai-official/grok-linux-x64`.
+    pub package: String,
+    pub url: String,
+    /// The registry's SRI digest, `sha512-…`.
+    pub integrity: String,
+    /// Bytes of the tarball: a download is cut off past it.
+    pub archive_size: u64,
+    /// Bytes of its files once extracted.
+    pub unpacked_size: u64,
+    /// The compressed program inside the package, e.g. `bin/grok.br`.
+    pub compressed: String,
+    /// SHA-256, hex, of the decompressed program: what the host checks
+    /// before it runs anything.
+    pub sha256: String,
+    /// Bytes of the decompressed program: decompression stops past it.
+    pub size: u64,
 }
 
 /// The placeholder `params_shape` holds where the thread id goes.
@@ -319,6 +363,27 @@ impl Manifest {
                 }
             }
         }
+        for (name, program) in &self.programs {
+            if !is_agent_name(name) {
+                bail!("program name {name:?} is not lowercase letters, digits and dashes");
+            }
+            if self.adapters.contains_key(name) {
+                bail!("{name} is pinned as an adapter and as a program");
+            }
+            if program.package.is_empty() || !is_version(&program.version) {
+                bail!("program {name}: version {:?} is not x.y.z", program.version);
+            }
+            if program.args.is_empty() || program.args.iter().any(|a| a.is_empty() || a.contains('\0')) {
+                bail!("program {name}: no arguments, or an empty one");
+            }
+            let program_keys: BTreeSet<&str> = program.platforms.keys().map(String::as_str).collect();
+            if program_keys != keys {
+                bail!("program {name} lists platforms {program_keys:?}, not {keys:?}");
+            }
+            for (platform, file) in &program.platforms {
+                check_program_file(file).with_context(|| format!("program {name} on {platform}"))?;
+            }
+        }
         Ok(())
     }
 
@@ -339,6 +404,24 @@ fn check_file(file: &File) -> Result<()> {
     sri_sha512(&file.integrity)?;
     if file.archive_size == 0 {
         bail!("archive_size is zero");
+    }
+    Ok(())
+}
+
+fn check_program_file(file: &ProgramFile) -> Result<()> {
+    if file.package.is_empty() {
+        bail!("no package");
+    }
+    if !file.url.starts_with(NPM_REGISTRY) || file.url.contains('?') || file.url.contains('#') {
+        bail!("url {:?} is not a plain {NPM_REGISTRY} URL", file.url);
+    }
+    sri_sha512(&file.integrity)?;
+    if file.archive_size == 0 || file.unpacked_size == 0 || file.size == 0 {
+        bail!("a size is zero");
+    }
+    check_relative_path(&file.compressed).context("compressed")?;
+    if file.sha256.len() != 64 || !file.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("sha256 is not 64 hex digits");
     }
     Ok(())
 }
@@ -544,5 +627,130 @@ mod tests {
     fn unknown_fields_are_refused() {
         let text = EMBEDDED.replacen("\"schema\": 1,", "\"schema\": 1,\n  \"extra\": true,", 1);
         assert!(Manifest::parse(&text).is_err());
+    }
+
+    fn program() -> Program {
+        use base64::Engine as _;
+        let file = |key: &str| ProgramFile {
+            package: format!("@x/p-{key}"),
+            url: format!("https://registry.npmjs.org/@x/p-{key}/-/p-{key}-1.0.0.tgz"),
+            integrity: format!("sha512-{}", base64::engine::general_purpose::STANDARD.encode([7u8; 64])),
+            archive_size: 10,
+            unpacked_size: 20,
+            compressed: "bin/p.br".into(),
+            sha256: "ab".repeat(32),
+            size: 30,
+        };
+        Program {
+            package: "@x/p".into(),
+            version: "1.0.0".into(),
+            args: vec!["--stdio".into()],
+            platforms: Platform::ALL
+                .iter()
+                .map(|p| (p.key().to_string(), file(p.key())))
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_program_is_checked_like_a_package_and_its_decompressed_digest() {
+        let mut good = Manifest::embedded();
+        good.programs.insert("p".into(), program());
+        good.validate().unwrap();
+        assert_eq!(Manifest::parse(&good.to_json()).unwrap(), good);
+        type Change = Box<dyn Fn(&mut Manifest)>;
+        let mut cases: Vec<(&str, Change)> = Vec::new();
+        cases.push((
+            "as an adapter and as a program",
+            Box::new(|m| {
+                let p = m.programs.remove("p").unwrap();
+                m.programs.insert("codex".into(), p);
+            }),
+        ));
+        cases.push((
+            "not x.y.z",
+            Box::new(|m| m.programs.get_mut("p").unwrap().version = "1.0".into()),
+        ));
+        cases.push((
+            "no arguments",
+            Box::new(|m| m.programs.get_mut("p").unwrap().args.clear()),
+        ));
+        cases.push((
+            "lists platforms",
+            Box::new(|m| {
+                m.programs.get_mut("p").unwrap().platforms.remove("linux-x64");
+            }),
+        ));
+        cases.push((
+            "64 hex digits",
+            Box::new(|m| {
+                m.programs
+                    .get_mut("p")
+                    .unwrap()
+                    .platforms
+                    .get_mut("linux-x64")
+                    .unwrap()
+                    .sha256 = "ab".into()
+            }),
+        ));
+        cases.push((
+            "plain relative",
+            Box::new(|m| {
+                m.programs
+                    .get_mut("p")
+                    .unwrap()
+                    .platforms
+                    .get_mut("linux-x64")
+                    .unwrap()
+                    .compressed = "../p.br".into()
+            }),
+        ));
+        cases.push((
+            "not a plain",
+            Box::new(|m| {
+                m.programs
+                    .get_mut("p")
+                    .unwrap()
+                    .platforms
+                    .get_mut("linux-x64")
+                    .unwrap()
+                    .url = "https://elsewhere.example/p.tgz".into()
+            }),
+        ));
+        cases.push((
+            "size is zero",
+            Box::new(|m| {
+                m.programs
+                    .get_mut("p")
+                    .unwrap()
+                    .platforms
+                    .get_mut("linux-x64")
+                    .unwrap()
+                    .size = 0
+            }),
+        ));
+        for (want, change) in cases {
+            let mut manifest = good.clone();
+            change(&mut manifest);
+            let err = format!("{:#}", manifest.validate().unwrap_err());
+            assert!(err.contains(want), "{want}: {err}");
+        }
+    }
+
+    #[test]
+    fn the_embedded_manifest_pins_grok_as_a_program_everywhere() {
+        let manifest = Manifest::embedded();
+        let grok = &manifest.programs["grok"];
+        assert_eq!(grok.package, "@xai-official/grok");
+        assert_eq!(grok.args, ["agent", "--no-leader", "stdio"]);
+        for platform in Platform::ALL {
+            let file = &grok.platforms[platform.key()];
+            assert_eq!(file.package, format!("@xai-official/grok-{}", platform.key()));
+            assert_eq!(file.compressed, "bin/grok.br");
+            assert!(
+                file.size > file.archive_size,
+                "{platform:?}: the program is larger than its download"
+            );
+        }
     }
 }

@@ -6,9 +6,11 @@
 
 use anyhow::{Context, Result, bail};
 use hennery_host::runtime::manifest::{
-    self, Adapter, CodexAppServer, File, Manifest, NPM_REGISTRY, Node, NodeArchive, Platform, SCHEMA,
+    self, Adapter, CodexAppServer, File, Manifest, NPM_REGISTRY, Node, NodeArchive, Platform, Program, ProgramFile,
+    SCHEMA,
 };
 use serde::Deserialize;
+use sha2::Digest;
 use std::collections::BTreeMap;
 
 /// `adapters/pins.toml`.
@@ -24,6 +26,26 @@ pub struct Pins {
     /// 9), carried into the manifest as it is.
     #[serde(default)]
     pub codex_app_server: Option<CodexAppServer>,
+    /// The programs an owner may turn on per host (redesign 2026-12 §9.1).
+    #[serde(default)]
+    pub programs: BTreeMap<String, ProgramPin>,
+}
+
+/// One `[programs.<name>]`: a native program published as one npm package
+/// per platform, brotli-compressed inside it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProgramPin {
+    /// The package the version is pinned by, never installed.
+    pub package: String,
+    /// An exact version: no range.
+    pub version: String,
+    /// What the host starts it with to speak ACP over stdio.
+    pub args: Vec<String>,
+    /// The compressed program inside each platform package.
+    pub compressed: String,
+    /// The platform package per platform key.
+    pub platforms: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -82,6 +104,23 @@ impl Pins {
         }
         if let Some(app_server) = &pins.codex_app_server {
             app_server.validate()?;
+        }
+        for (name, program) in &pins.programs {
+            if !manifest::is_agent_name(name) {
+                bail!("program name {name:?} is not lowercase letters, digits and dashes");
+            }
+            if pins.adapters.contains_key(name) {
+                bail!("{name} is pinned as an adapter and as a program");
+            }
+            if program.package.is_empty() || program.version.is_empty() || program.args.is_empty() {
+                bail!("{name}: a program needs a package, a version and arguments");
+            }
+            manifest::check_relative_path(&program.compressed).with_context(|| format!("{name}: compressed"))?;
+            let keys: std::collections::BTreeSet<&str> = Platform::ALL.iter().map(|p| p.key()).collect();
+            let given: std::collections::BTreeSet<&str> = program.platforms.keys().map(String::as_str).collect();
+            if given != keys {
+                bail!("{name}: platforms {given:?}, not {keys:?}");
+            }
         }
         Ok(pins)
     }
@@ -253,7 +292,11 @@ pub fn build(
     locks: &BTreeMap<String, Lock>,
     registry: &Registry,
     node: &BTreeMap<Platform, NodeArchive>,
+    programs: &BTreeMap<String, Program>,
 ) -> Result<Manifest> {
+    if programs.keys().ne(pins.programs.keys()) {
+        bail!("the programs built are not those pins.toml names");
+    }
     let mut adapters = BTreeMap::new();
     for (name, pin) in &pins.adapters {
         let lock = locks.get(name).with_context(|| format!("no lockfile for {name}"))?;
@@ -277,6 +320,7 @@ pub fn build(
         },
         adapters,
         codex_app_server: pins.codex_app_server.clone(),
+        programs: programs.clone(),
     };
     manifest.validate()?;
     Ok(manifest)
@@ -460,6 +504,118 @@ fn build_adapter(pin: &AdapterPin, lock: &Lock, registry: &Registry) -> Result<A
         entry: format!("{package_path}/{}", pin.entry),
         platforms,
     })
+}
+
+/// What the registry and the tarball say of one platform package of a
+/// program: its version document, the tarball's bytes and the compressed
+/// program decompressed (`decompressed`, bounded by `MAX_PROGRAM`).
+pub struct ProgramPackage {
+    pub doc: VersionDoc,
+    pub archive: Vec<u8>,
+}
+
+/// The most a pinned program may decompress to.
+pub const MAX_PROGRAM: u64 = 1 << 30;
+
+/// The manifest's entry for one program (redesign 2026-12 §9.1): each
+/// platform package at the pinned version, its tarball checked against the
+/// registry's integrity, the compressed program found inside it and
+/// decompressed once to record its digest and size.
+pub fn build_program(name: &str, pin: &ProgramPin, packages: &BTreeMap<Platform, ProgramPackage>) -> Result<Program> {
+    let mut platforms = BTreeMap::new();
+    for platform in Platform::ALL {
+        let package_name = &pin.platforms[platform.key()];
+        let package = packages
+            .get(&platform)
+            .with_context(|| format!("{name}: no package fetched for {}", platform.key()))?;
+        let doc = &package.doc;
+        if &doc.name != package_name || doc.version != pin.version {
+            bail!(
+                "{name} on {}: the registry answered {}@{}, not {package_name}@{}",
+                platform.key(),
+                doc.name,
+                doc.version,
+                pin.version
+            );
+        }
+        if !doc.dist.tarball.starts_with(NPM_REGISTRY) {
+            bail!(
+                "{name} on {}: tarball {:?} is not on {NPM_REGISTRY}",
+                platform.key(),
+                doc.dist.tarball
+            );
+        }
+        let integrity = doc
+            .dist
+            .integrity
+            .as_deref()
+            .with_context(|| format!("{name} on {}: no integrity", platform.key()))?;
+        if manifest::sri_sha512(integrity)? != <[u8; 64]>::from(sha2::Sha512::digest(&package.archive)) {
+            bail!("{name} on {}: the tarball does not match its integrity", platform.key());
+        }
+        let install_phase = ["preinstall", "install", "postinstall"];
+        if doc.gypfile || install_phase.iter().any(|s| doc.scripts.contains_key(*s)) {
+            bail!(
+                "{name} on {}: {package_name} has an install script, which hennery never runs",
+                platform.key()
+            );
+        }
+        if !installs_on(doc, platform) {
+            bail!("{name} on {}: {package_name} does not install there", platform.key());
+        }
+        let compressed = package_file(&package.archive, &pin.compressed)
+            .with_context(|| format!("{name} on {}: {} in {package_name}", platform.key(), pin.compressed))?;
+        let program = hennery_host::runtime::extract::brotli_to_vec(&compressed, MAX_PROGRAM)
+            .with_context(|| format!("{name} on {}: {}", platform.key(), pin.compressed))?;
+        if program.is_empty() {
+            bail!(
+                "{name} on {}: {} decompresses to nothing",
+                platform.key(),
+                pin.compressed
+            );
+        }
+        platforms.insert(
+            platform.key().to_string(),
+            ProgramFile {
+                package: package_name.clone(),
+                url: doc.dist.tarball.clone(),
+                integrity: integrity.to_string(),
+                archive_size: package.archive.len() as u64,
+                unpacked_size: match doc.dist.unpacked_size {
+                    Some(size) => size,
+                    None => unpacked_size(&package.archive)?,
+                },
+                compressed: pin.compressed.clone(),
+                sha256: hex::encode(sha2::Sha256::digest(&program)),
+                size: program.len() as u64,
+            },
+        );
+    }
+    Ok(Program {
+        package: pin.package.clone(),
+        version: pin.version.clone(),
+        args: pin.args.clone(),
+        platforms,
+    })
+}
+
+/// The bytes of `package/<path>` in a package tarball.
+pub fn package_file(tarball: &[u8], path: &str) -> Result<Vec<u8>> {
+    use std::io::Read;
+    let wanted = format!("package/{path}");
+    let mut tar = tar::Archive::new(flate2::read::GzDecoder::new(tarball));
+    for entry in tar.entries()? {
+        let mut entry = entry?;
+        if entry.path()?.to_str() == Some(wanted.as_str()) {
+            if !entry.header().entry_type().is_file() {
+                bail!("{wanted} is not a regular file");
+            }
+            let mut bytes = Vec::new();
+            entry.read_to_end(&mut bytes)?;
+            return Ok(bytes);
+        }
+    }
+    bail!("the package has no {wanted}")
 }
 
 /// The SHA-256 of each pinned Node archive, from `SHASUMS256.txt`.
@@ -650,6 +806,7 @@ cli = ["node_modules/@vendor/cli-"]
                 &BTreeMap::from([("claude".into(), self.lock.clone())]),
                 &self.registry,
                 &node,
+                &BTreeMap::new(),
             )
         }
     }
@@ -921,12 +1078,15 @@ version = "1"
     #[test]
     fn the_codex_app_server_pin_is_carried_only_for_the_bundled_codex_version() {
         let (pins, locks, registry) = codex_fixture("0.155.1");
-        let manifest = build(&pins, &locks, &registry, &node_archives()).unwrap();
+        let manifest = build(&pins, &locks, &registry, &node_archives(), &BTreeMap::new()).unwrap();
         let pin = manifest.codex_app_server.expect("carried");
         assert_eq!(pin.codex_version, "0.155.1");
         assert_eq!(pin.bin, "node_modules/@openai/codex/bin/codex.js");
         let (pins, locks, registry) = codex_fixture("0.156.0");
-        let err = format!("{:#}", build(&pins, &locks, &registry, &node_archives()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            build(&pins, &locks, &registry, &node_archives(), &BTreeMap::new()).unwrap_err()
+        );
         assert!(err.contains("bundles @openai/codex 0.156.0"), "{err}");
         // A launcher in another package, even at the pinned version (the
         // review's item 5).
@@ -934,12 +1094,18 @@ version = "1"
         let pin = pins.codex_app_server.as_mut().unwrap();
         pin.bin = "node_modules/@acp/codex/dist/index.js".into();
         pin.codex_version = "1.0.0".into();
-        let err = format!("{:#}", build(&pins, &locks, &registry, &node_archives()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            build(&pins, &locks, &registry, &node_archives(), &BTreeMap::new()).unwrap_err()
+        );
         assert!(err.contains("is not @openai/codex"), "{err}");
         // A launcher outside every package of the codex lockfile.
         let (mut pins, locks, registry) = codex_fixture("0.155.1");
         pins.codex_app_server.as_mut().unwrap().bin = "node_modules/@other/codex/bin/codex.js".into();
-        let err = format!("{:#}", build(&pins, &locks, &registry, &node_archives()).unwrap_err());
+        let err = format!(
+            "{:#}",
+            build(&pins, &locks, &registry, &node_archives(), &BTreeMap::new()).unwrap_err()
+        );
         assert!(err.contains("not in a package of the codex lockfile"), "{err}");
         // A shape out of its rules is refused as pins.toml is read.
         let bad = format!("{PINS}{CODEX_PINS}").replace("\"thread/delete\"", "\"thread/archive\"");
@@ -948,7 +1114,7 @@ version = "1"
         let (mut pins, locks, registry) = codex_fixture("0.155.1");
         pins.codex_app_server = None;
         assert!(
-            build(&pins, &locks, &registry, &node_archives())
+            build(&pins, &locks, &registry, &node_archives(), &BTreeMap::new())
                 .unwrap()
                 .codex_app_server
                 .is_none()

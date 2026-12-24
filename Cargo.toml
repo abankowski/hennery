@@ -17,6 +17,9 @@ agent-client-protocol = { version = "=5.9.0", features = ["stdio", "unstable_end
 anyhow = "1"
 # Images in prompts (plan 6a): decoded at the collector.
 base64 = "=0.23.1"
+# Grok's platform packages hold the program brotli-compressed (redesign
+# 2026-12 §9.1): a decoder only, pure Rust, no compressor.
+brotli-decompressor = { version = "=6.4.2", default-features = false, features = ["std"] }
 axum = { version = "0.8.9", features = ["ws"] }
 clap = { version = "4", features = ["derive", "env"] }
 # The MCP gateway's credentials at rest (plan 8a): XChaCha20-Poly1305.

@@ -199,6 +199,79 @@ pub fn node_binary(tgz: &Path, version: &str, platform: &str, dest: &Path, size:
     bail!("the Node archive has no {wanted}")
 }
 
+/// Decompress the brotli stream in `src` into `dest`, a new file of mode
+/// 0755 that must not exist yet (redesign 2026-12 §9.1, a program's
+/// `compressed` file): exactly `size` bytes, hashing to `sha256`. One byte
+/// more, or another digest, removes `dest` and fails: nothing of a stream
+/// that is not the pinned program is kept.
+pub fn brotli_program(src: &Path, dest: &Path, size: u64, sha256: &[u8; 32]) -> Result<()> {
+    use sha2::Digest;
+    let file = std::fs::File::open(src).with_context(|| format!("open {}", src.display()))?;
+    let mut decoder = brotli_decompressor::Decompressor::new(std::io::BufReader::new(file), 1 << 16);
+    let mut out = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .mode(0o755)
+        .open(dest)
+        .with_context(|| format!("create {}", dest.display()))?;
+    let mut hasher = sha2::Sha256::new();
+    let mut copied = 0u64;
+    let mut buf = vec![0u8; 1 << 16];
+    let outcome = loop {
+        // One byte past the size is enough to know the stream is not the
+        // pinned program.
+        let want = (size + 1 - copied).min(buf.len() as u64) as usize;
+        let n = match decoder.read(&mut buf[..want]) {
+            Ok(0) => break Ok(()),
+            Ok(n) => n,
+            Err(err) => break Err(anyhow::Error::from(err).context("decompress")),
+        };
+        copied += n as u64;
+        if copied > size {
+            break Err(anyhow::anyhow!(
+                "the stream decompresses to more than the {size} bytes the manifest pins"
+            ));
+        }
+        hasher.update(&buf[..n]);
+        if let Err(err) = out.write_all(&buf[..n]) {
+            break Err(anyhow::Error::from(err).context("write"));
+        }
+    };
+    let outcome = outcome.and_then(|()| {
+        if copied != size {
+            bail!("the stream decompresses to {copied} bytes, not the {size} the manifest pins");
+        }
+        if <[u8; 32]>::from(hasher.finalize()) != *sha256 {
+            bail!("the decompressed program does not match the digest this binary pins");
+        }
+        out.set_permissions(std::fs::Permissions::from_mode(0o755))?;
+        out.flush()?;
+        sync(&out)
+    });
+    if outcome.is_err() {
+        drop(out);
+        let _ = std::fs::remove_file(dest);
+    }
+    outcome.with_context(|| format!("decompress {}", src.display()))
+}
+
+/// Decompress a brotli stream held in memory, at most `max` bytes (the
+/// generator's side of `brotli_program`).
+pub fn brotli_to_vec(compressed: &[u8], max: u64) -> Result<Vec<u8>> {
+    let mut decoder = brotli_decompressor::Decompressor::new(compressed, 1 << 16);
+    let mut out = Vec::new();
+    decoder
+        .by_ref()
+        .take(max.saturating_add(1))
+        .read_to_end(&mut out)
+        .context("decompress")?;
+    if out.len() as u64 > max {
+        bail!("the stream decompresses to more than {max} bytes");
+    }
+    Ok(out)
+}
+
 /// The path below the archive's root, or `None` for the root itself. Every
 /// component must be plain: no `/` at the start, no `.`, `..` or empty one.
 fn strip_first(name: &str) -> Result<Option<&str>> {
@@ -667,5 +740,63 @@ mod tests {
             .to_string();
         assert!(err.contains("the manifest says 3"), "{err}");
         assert!(node_binary(&tgz, "24.0.0", "darwin-arm64", &other, 3).is_err());
+    }
+
+    /// `#!/bin/sh\necho program\n` and 8 MB of zeros, brotli-compressed
+    /// by Node's zlib once.
+    const SCRIPT_BR: &str = "0b0b8023212f62696e2f73680a6563686f2070726f6772616d0a03";
+    const ZEROS_BR: &str = "9bffff7ff82700e2b14020f7fe0f";
+
+    #[test]
+    fn a_program_is_decompressed_to_its_pinned_bytes_and_mode() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("p.br");
+        std::fs::write(&src, hex::decode(SCRIPT_BR).unwrap()).unwrap();
+        let body = b"#!/bin/sh\necho program\n";
+        let digest: [u8; 32] = sha2::Sha256::digest(body).into();
+        let dest = dir.path().join("p");
+        brotli_program(&src, &dest, body.len() as u64, &digest).unwrap();
+        assert_eq!(std::fs::read(&dest).unwrap(), body);
+        assert_eq!(std::fs::metadata(&dest).unwrap().permissions().mode() & 0o777, 0o755);
+        // A second write refuses what is there.
+        assert!(brotli_program(&src, &dest, body.len() as u64, &digest).is_err());
+        assert_eq!(brotli_to_vec(&hex::decode(SCRIPT_BR).unwrap(), 1 << 20).unwrap(), body);
+    }
+
+    #[test]
+    fn a_program_of_another_size_or_digest_leaves_nothing() {
+        use sha2::Digest;
+        let dir = tempfile::tempdir().unwrap();
+        let src = dir.path().join("p.br");
+        std::fs::write(&src, hex::decode(SCRIPT_BR).unwrap()).unwrap();
+        let body = b"#!/bin/sh\necho program\n";
+        let digest: [u8; 32] = sha2::Sha256::digest(body).into();
+        let dest = dir.path().join("p");
+        let err = format!("{:#}", brotli_program(&src, &dest, 5, &digest).unwrap_err());
+        assert!(err.contains("more than the 5 bytes"), "{err}");
+        assert!(!dest.exists());
+        let err = format!(
+            "{:#}",
+            brotli_program(&src, &dest, body.len() as u64 + 1, &digest).unwrap_err()
+        );
+        assert!(err.contains("not the"), "{err}");
+        assert!(!dest.exists());
+        let err = format!(
+            "{:#}",
+            brotli_program(&src, &dest, body.len() as u64, &[0; 32]).unwrap_err()
+        );
+        assert!(err.contains("digest"), "{err}");
+        assert!(!dest.exists());
+        // A stream that would decompress far past its pin stops at the pin.
+        std::fs::write(&src, hex::decode(ZEROS_BR).unwrap()).unwrap();
+        let err = format!("{:#}", brotli_program(&src, &dest, 1 << 20, &digest).unwrap_err());
+        assert!(err.contains("more than the"), "{err}");
+        assert!(!dest.exists());
+        assert!(brotli_to_vec(&hex::decode(ZEROS_BR).unwrap(), 1 << 20).is_err());
+        assert_eq!(
+            brotli_to_vec(&hex::decode(ZEROS_BR).unwrap(), 8 << 20).unwrap().len(),
+            8 << 20
+        );
     }
 }

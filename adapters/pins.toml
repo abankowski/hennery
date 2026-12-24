@@ -56,6 +56,23 @@ name = "hennery"
 title = "hennery"
 version = "1"
 
+# A program an owner turns on per host (redesign 2026-12 §9.1): not in the
+# set, downloaded by a host when Grok is turned on there. The umbrella
+# package is a Node launcher with an install script and is never installed;
+# each platform package holds the program brotli-compressed. The generator
+# records the decompressed program's digest and size, which the host checks
+# before it runs anything. `hennery host login grok` signs in.
+[programs.grok]
+package = "@xai-official/grok"
+version = "1.0.116"
+args = ["agent", "--no-leader", "stdio"]
+compressed = "bin/grok.br"
+
+[programs.grok.platforms]
+darwin-arm64 = "@xai-official/grok-darwin-arm64"
+linux-arm64 = "@xai-official/grok-linux-arm64"
+linux-x64 = "@xai-official/grok-linux-x64"
+
 [adapters.claude.overrides]
 "@anthropic-ai/claude-agent-sdk" = "0.3.358"
 

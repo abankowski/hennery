@@ -7,3 +7,4 @@ pub mod extract;
 pub mod glibc;
 pub mod install;
 pub mod manifest;
+pub mod programs;

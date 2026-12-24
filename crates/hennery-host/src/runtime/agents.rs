@@ -5,6 +5,8 @@
 
 use super::download::Sources;
 use super::install::{self, InstalledSet, Layout, Selection};
+use super::manifest::{Manifest, Platform};
+use super::programs;
 use crate::adapter::AgentCommand;
 use crate::identity::{CONFIG_FILE, read_table, write_private};
 use crate::profile::Profile;
@@ -15,6 +17,76 @@ use std::path::{Component, Path, PathBuf};
 
 /// Grok Build speaks ACP directly and has no bundled CLI.
 pub const GROK: &str = "grok";
+
+/// `host.toml`'s table of switches (redesign 2026-12 §9.1): `name = true`
+/// turns an agent on for this host, `false` off; absent means its default.
+pub const AGENTS_TABLE: &str = "agents";
+
+/// Whether `agent` is on where `host.toml` says nothing: the set's agents
+/// are, a program (`manifest.programs`) is not.
+pub fn default_on(agent: &str) -> bool {
+    agent != GROK
+}
+
+/// The switches `host.toml` records, by agent.
+pub fn switches(data_dir: &Path) -> Result<BTreeMap<String, bool>> {
+    let path = data_dir.join(CONFIG_FILE);
+    let table = read_table(&path)?;
+    let mut out = BTreeMap::new();
+    if let Some(agents) = table.get(AGENTS_TABLE) {
+        let agents = agents
+            .as_table()
+            .with_context(|| format!("{}: [{AGENTS_TABLE}] is not a table", path.display()))?;
+        for (agent, value) in agents {
+            let on = value
+                .as_bool()
+                .with_context(|| format!("{}: {AGENTS_TABLE}.{agent} is not true or false", path.display()))?;
+            out.insert(agent.clone(), on);
+        }
+    }
+    Ok(out)
+}
+
+/// Record `agent`'s switch in `host.toml`, keeping every other key. The
+/// host must be paired.
+pub fn set_switch(data_dir: &Path, agent: &str, on: bool) -> Result<()> {
+    if !super::manifest::is_agent_name(agent) {
+        bail!("{agent:?} is not an agent name");
+    }
+    let path = data_dir.join(CONFIG_FILE);
+    if !path.exists() {
+        bail!(
+            "{} does not exist: pair this host first (`hennery host join`)",
+            path.display()
+        );
+    }
+    let mut table = read_table(&path)?;
+    let agents = table
+        .entry(AGENTS_TABLE)
+        .or_insert_with(|| toml::Value::Table(toml::Table::new()))
+        .as_table_mut()
+        .with_context(|| format!("{}: [{AGENTS_TABLE}] is not a table", path.display()))?;
+    agents.insert(agent.to_string(), toml::Value::Boolean(on));
+    write_private(&path, toml::to_string(&table)?.as_bytes())
+}
+
+/// Where one agent of the manifest stands on this host (redesign 2026-12
+/// §9.1): what the host reports, on or off.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Standing {
+    /// Its switch, or its default.
+    pub enabled: bool,
+    /// Its program is here: launchable once on.
+    pub installed: bool,
+    /// The version it runs or would run; none for an operator's own CLI.
+    pub version: Option<String>,
+    /// It runs the operator's `--use-cli` program.
+    pub own_cli: bool,
+    /// Bytes to download before it can be turned on; none once installed.
+    pub download_size: Option<u64>,
+    /// Why it cannot be launched although it is on, in the host's words.
+    pub note: Option<String>,
+}
 
 /// The variable through which each pinned adapter takes another CLI.
 pub const CLI_VARS: &[(&str, &str)] = &[("claude", "CLAUDE_CODE_EXECUTABLE"), ("codex", "CODEX_PATH")];
@@ -153,6 +225,9 @@ pub struct Agents {
     /// `<node> <set>/codex/<the pinned launcher>` when the set has it, or
     /// `--use-cli codex=…`'s binary. Its version is checked when it runs.
     pub codex_app_server: Option<AgentCommand>,
+    /// Every agent the manifest knows, and the operator's own Grok, on or
+    /// off (redesign 2026-12 §9.1).
+    pub standings: BTreeMap<String, Standing>,
     /// One line per agent left out, or launched with a caveat.
     pub notes: Vec<String>,
 }
@@ -174,8 +249,129 @@ impl Agents {
                     },
                 );
                 self.profiles.insert(GROK.into(), Profile::Generic);
+                self.standings.insert(
+                    GROK.into(),
+                    Standing {
+                        enabled: true,
+                        installed: true,
+                        version: None,
+                        own_cli: true,
+                        download_size: None,
+                        note: None,
+                    },
+                );
             }
-            Err(err) => self.notes.push(format!("grok is unavailable: {err:#}")),
+            Err(err) => {
+                let why = format!("grok is unavailable: {err:#}");
+                self.standings.insert(
+                    GROK.into(),
+                    Standing {
+                        enabled: true,
+                        installed: false,
+                        version: None,
+                        own_cli: true,
+                        download_size: None,
+                        note: Some(why.clone()),
+                    },
+                );
+                self.notes.push(why);
+            }
+        }
+    }
+
+    /// Apply `host.toml`'s switches: an agent switched off is not launched
+    /// but keeps its standing; every agent of the set gets one.
+    pub fn apply_switches(&mut self, set: Option<&InstalledSet>, switches: &BTreeMap<String, bool>) {
+        if let Some(set) = set {
+            for (name, adapter) in &set.record.adapters {
+                let launched = self.agents.contains_key(name);
+                self.standings.entry(name.clone()).or_insert_with(|| Standing {
+                    enabled: true,
+                    installed: launched,
+                    version: Some(adapter.version.clone()),
+                    own_cli: adapter.cli_skipped,
+                    download_size: None,
+                    note: (!launched).then(|| format!("{name} is not launchable from the set")),
+                });
+            }
+        }
+        for (name, standing) in &mut self.standings {
+            let on = switches.get(name).copied().unwrap_or(standing.enabled);
+            standing.enabled = on;
+            if !on {
+                self.agents.remove(name);
+                self.profiles.remove(name);
+            }
+        }
+    }
+
+    /// Add the manifest's programs (redesign 2026-12 §9.1): one switched on
+    /// and installed is launched with the manifest's arguments; one
+    /// switched on but missing is a standing with a note; one off, or one
+    /// the operator replaced with `--use-cli`, is only a standing.
+    pub fn add_programs(
+        &mut self,
+        layout: Option<&Layout>,
+        manifest: &Manifest,
+        platform: Option<Platform>,
+        switches: &BTreeMap<String, bool>,
+    ) {
+        for (name, program) in &manifest.programs {
+            if self.standings.get(name).is_some_and(|s| s.own_cli) {
+                continue;
+            }
+            let Some(platform) = platform else {
+                self.standings.insert(
+                    name.clone(),
+                    Standing {
+                        enabled: false,
+                        installed: false,
+                        version: Some(program.version.clone()),
+                        own_cli: false,
+                        download_size: None,
+                        note: Some(format!("{name} has no program for this platform")),
+                    },
+                );
+                continue;
+            };
+            let Some(file) = program.platforms.get(platform.key()) else {
+                continue;
+            };
+            let enabled = switches.get(name).copied().unwrap_or(default_on(name));
+            let installed = match layout.map(|layout| programs::installed(layout, name, program, platform)) {
+                Some(Ok(installed)) => installed,
+                Some(Err(err)) => {
+                    self.notes
+                        .push(format!("{name}: its program could not be read: {err:#}"));
+                    None
+                }
+                None => None,
+            };
+            let mut note = None;
+            match (&installed, enabled) {
+                (Some(installed), true) => {
+                    self.agents.insert(name.clone(), programs::command(installed, program));
+                    self.profiles.insert(name.clone(), Profile::Generic);
+                }
+                (None, true) => {
+                    let why =
+                        format!("{name} is turned on, but its program is not installed: turn it off and on again");
+                    self.notes.push(why.clone());
+                    note = Some(why);
+                }
+                (_, false) => {}
+            }
+            self.standings.insert(
+                name.clone(),
+                Standing {
+                    enabled,
+                    installed: installed.is_some(),
+                    version: Some(program.version.clone()),
+                    own_cli: false,
+                    download_size: installed.is_none().then_some(file.archive_size),
+                    note,
+                },
+            );
         }
     }
 }
@@ -285,7 +481,53 @@ pub async fn prepare(
     });
     let mut prepared = prepare_set(data_dir, selection, sources, progress, &overrides, notes).await;
     prepared.agents.add_standalone(&overrides);
+    finish(data_dir, &mut prepared);
     prepared
+}
+
+/// What every assembly of the agents ends with: the switches of
+/// `host.toml` and the manifest's programs (redesign 2026-12 §9.1).
+pub fn finish(data_dir: &Path, prepared: &mut Prepared) {
+    let switches = switches(data_dir).unwrap_or_else(|err| {
+        prepared
+            .agents
+            .notes
+            .push(format!("host.toml's agent switches are ignored: {err:#}"));
+        BTreeMap::new()
+    });
+    prepared.agents.apply_switches(prepared.set.as_ref(), &switches);
+    let layout = Layout::new(data_dir).ok();
+    prepared
+        .agents
+        .add_programs(layout.as_ref(), &Manifest::embedded(), Platform::current(), &switches);
+}
+
+/// The agents again, from the set a host runs and what `host.toml` and
+/// `programs/` hold now: what a switch changes without a restart.
+pub fn assemble(data_dir: &Path, set: Option<&InstalledSet>) -> Agents {
+    let mut notes = Vec::new();
+    let overrides = cli_overrides(data_dir).unwrap_or_else(|err| {
+        notes.push(format!("host.toml's CLI overrides are ignored: {err:#}"));
+        BTreeMap::new()
+    });
+    let mut agents = match set {
+        Some(set) if set.node.is_file() => from_set(set, &overrides),
+        Some(set) => {
+            notes.push(format!("the adapter set's Node ({}) is missing", set.node.display()));
+            Agents::default()
+        }
+        None => Agents::default(),
+    };
+    notes.append(&mut agents.notes);
+    agents.notes = notes;
+    agents.add_standalone(&overrides);
+    let mut prepared = Prepared {
+        agents,
+        in_use: None,
+        set: set.cloned(),
+    };
+    finish(data_dir, &mut prepared);
+    prepared.agents
 }
 
 async fn prepare_set(
