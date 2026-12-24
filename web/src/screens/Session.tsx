@@ -729,7 +729,7 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
     )
   }
 
-  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} scheduled={s.queue.some(item => item.state === "queued" && !!item.reason)} queuedCount={s.queue.filter(item => item.state === 'queued').length}
+  const sessionFooter = info && <SessionFooter key={info.lifecycle} info={info} hostName={hosts.get(info.host_id)} hostAway={hostAway} scheduled={s.queue.some(item => item.state === 'queued' && !!item.reason)} queuedCount={s.queue.filter(item => item.state === 'queued').length}
     otherAgents={info.lifecycle === 'failed' ? otherAgentsOf(hostOf(hostItems, info.host_id), info.agent) : []} firstMessage={firstMessage} firstMessageState={firstMessageState} onResume={onResume} />
 
   return (

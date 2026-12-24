@@ -476,7 +476,7 @@ it.each(['claude', 'codex', 'grok'])('schedules a single follow-up on the latest
   let scheduled = false
   const r = await show({ agent, lifecycle: 'parked' }, {
     items: () => [1, 2].map(version => ({
-      id: 'm' + version, version, kind: 'marker', marker: 'turn_failed', ts: new Date().toISOString(),
+      id: 'm' + version, version, first_event_id: version, kind: 'marker', marker: 'turn_failed', ts: new Date().toISOString(),
       reset_at_ms: at,
     })),
     continueAt: () => { scheduled = true; return new Response(null, { status: 204 }) },
