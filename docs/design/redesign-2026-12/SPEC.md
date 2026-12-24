@@ -122,6 +122,23 @@ Boards: `SettingsHat`, `SettingsHatHistory`, `SettingsHatDark`, `SettingsPhone`,
 - Hosts: table with version, default hat, sessions; pairing dialog with the one-time command; revoke dialog. MCP servers: over the network / on a host, sign-in state; one server page. Skills and hooks: tabs; hooks behind the existing feature flag.
 - "Confirm it is you" step-up dialog before sensitive changes.
 
+### 9.1 Agents on hosts (24 December 2026)
+
+Boards: `GrokOff`, `GrokSetup`, `GrokSetupDark`, `GrokFail`, `GrokPhone`, `CodexOff`; the menu, the agent pages, `SettingsHosts`, `HostsPhone` and `SettingsPhone` changed with them.
+
+Goal: the owner turns an agent on for a host in the web interface, and the host then downloads the version pinned in its own Hennery release. Grok gets the same pages and places as Claude and Codex.
+
+- **Menu:** Grok sits after Codex, always. "Off" beside it while it is on for no host.
+- **Agent page:** a new last tab, Hosts. An agent that is ready on no host shows only the Hosts section and what happens next, without tabs or settings.
+- **Host row:** name, one line of state, a status, a switch. States: off, downloading (progress), sign in, ready, download failed (Try again), host offline, Hennery on the host too old. Offline and too old: the switch is disabled and the line says why.
+- **Defaults:** Claude and Codex are on, Grok is off. An upgrade changes nothing for existing hosts. A Grok set with `--use-cli grok=<path>` stays on and keeps its own program; the row says so. A host started with explicit `--agent` commands has a fixed list: switches disabled, with that reason.
+- **Turning on:** no host restart and no effect on running sessions. A failed download or a wrong checksum leaves the host as it was.
+- **Turning off:** no new sessions, and no resume of parked ones, until it is on again. Running sessions go on. History and the sign-in stay. A dialog confirms it when sessions use the agent on that host.
+- **What the collector sends:** the agent's name, on or off. Never a path, version, URL, checksum or command. The host accepts only agents in its own compiled manifest and takes everything else from there.
+- **Sign-in:** always in a terminal on the host, with the agent's own sign-in. New command `hennery host login <agent>` starts it with the program and environment the host really uses, since that program is not on the user's PATH. Hennery never reads, sends or stores a password, token or code. "Check again" asks the host whether the agent is signed in; only yes, no or unknown leaves the host. Where an agent cannot tell, say "Sign-in not checked" and do not block it.
+- **Everywhere else:** Grok beside Claude and Codex on hat pages, in New session (only on hosts where it is on), "Use X instead", Jump to, `loginSteps` and doctor.
+- **Not known yet:** MCP servers for Grok outside the default hat, plan usage, skills. Where Grok cannot do it, the interface says so.
+
 ## 10. App access (OAuth consent)
 
 Boards: `Main` (desktop), `ConsentDark`, `ConsentPhone` - canvas templates with sample data. Two columns: left the request, "What you are allowing" summary, warnings and Deny / Allow access; right "What Claude can do" (checkbox rows with High impact tag and live sessions at once), "Where" (hats, hosts, folder, include existing sessions), "For how long" (presets plus "Never", marked as risky). Phone: one column, summary and buttons last.
