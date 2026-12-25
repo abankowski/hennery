@@ -3193,6 +3193,13 @@ pub(crate) async fn probe_quota_read(
                 Err(err) => tracing::debug!(error = %err, "session/new for a quota read failed; keeping what was read before it"),
             }
         }
+        // An adapter that died while it was asked answered nothing it
+        // can be held to, whatever came before: a failure, not a reading.
+        // It is still connected here, so a live one has not been told to
+        // go; a part it did not answer gets its exit a moment to show.
+        let incomplete = (quota && pools.is_none()) || (auth && account.is_none()) || (billing && pools.is_none());
+        let grace = if incomplete { Duration::from_millis(50) } else { Duration::ZERO };
+        anyhow::ensure!(adapter.exited_within(grace).await.is_none(), "the adapter exited");
         let answered = account.is_some() || pools.as_ref().is_some_and(|p| !p.is_empty());
         anyhow::ensure!(answered, "empty");
         let report = hennery_proto::usage::QuotaReport {
@@ -3204,12 +3211,8 @@ pub(crate) async fn probe_quota_read(
         Ok(report)
     })
     .await;
-    // An adapter gone before it was told to go answered nothing because
-    // it died: the adapter's failure, not an empty answer.
-    let died = adapter.exited_within(Duration::ZERO).await.is_some();
     adapter.terminate(Duration::from_millis(250)).await;
     match result {
-        Ok(Err(error)) if died && error.to_string() == "empty" => Err(anyhow::anyhow!("the adapter exited")),
         Ok(result) => result,
         Err(_) => Err(anyhow::anyhow!("quota read timed out")),
     }
