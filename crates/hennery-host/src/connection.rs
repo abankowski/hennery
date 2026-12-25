@@ -252,6 +252,9 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
                     tracing::warn!(error = %err, "collector connection ended");
                 }
             }
+            // The collector that asked for the agents is gone: nothing is
+            // queued for the next one until it asks itself.
+            cfg.roster.new_connection();
             let sample = jitter_sample(backoff, cfg.reconnect_min);
             tokio::time::sleep(reconnect_delay(backoff, cfg.reconnect_min, sample, retry_after)).await;
             backoff = (backoff * 2).min(cfg.reconnect_max);
