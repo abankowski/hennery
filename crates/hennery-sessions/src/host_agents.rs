@@ -67,7 +67,7 @@ impl Store {
     pub fn record_host_agents(&self, host_id: &str, fixed: bool, agents: &[AgentReport], now: i64) -> Result<()> {
         let report = serde_json::to_string(&kept(agents))?;
         self.conn().execute(
-            "INSERT INTO host_agents (owner_id, host_id, fixed, report, reported_at) VALUES (?1, ?2, ?3, ?4, ?5)
+            "INSERT INTO host_agents(owner_id, host_id, fixed, report, reported_at) VALUES (?1, ?2, ?3, ?4, ?5)
              ON CONFLICT(owner_id, host_id) DO UPDATE SET fixed = excluded.fixed, report = excluded.report,
              reported_at = excluded.reported_at",
             params![self.owner_id(), host_id, fixed, report, now],

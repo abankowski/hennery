@@ -854,6 +854,7 @@ async fn a_host_announces_that_it_can_park_take_images_and_serve_projects() {
             Capability::HookSets,
             Capability::UnstableQuota,
             Capability::WorkspacePrepare,
+            Capability::AgentSwitch,
         ])
     );
 }
