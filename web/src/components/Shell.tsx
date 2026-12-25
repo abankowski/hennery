@@ -59,7 +59,7 @@ function Frame({ caps, route }: { caps: CapabilitiesResponse; route: Route }) {
   const moved = movedTo(pathname, search)
   useEffect(() => { if (moved) navigate(moved, { replace: true }) }, [moved])
   const views = viewsOf(caps.mode)
-  const advertised = views.filter(view => (view !== 'work' || caps.features.includes('native_work')) && ((view !== 'claude' && view !== 'codex') || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
+  const advertised = views.filter(view => (view !== 'work' || caps.features.includes('native_work')) && (!isAgentView(view) || caps.features.includes('session_defaults')) && (view !== 'skills' || caps.features.includes('skills')))
   const current = viewOf(route.name, route.id)
   const shown = (current !== null && views.includes(current)) || (route.name === 'agents' && views.includes('claude'))
   const scope = useSessionScope()

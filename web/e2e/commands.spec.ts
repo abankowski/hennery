@@ -147,6 +147,9 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await project.focus()
     await expect(launcher.getByRole('option', { name: 'project', exact: true })).toHaveCSS('font-family', /monospace/)
     await expect(project).toHaveCSS('font-family', /monospace/)
+    // The host's own agent is offered first (redesign 2026-12 §9.1): the
+    // name box comes with "Other…".
+    await launcher.getByRole('radiogroup', { name: 'Agent', exact: true }).getByText('Other…', { exact: true }).click()
     await expect(launcher.getByRole('textbox', { name: 'Agent name', exact: true })).toHaveCSS('font-family', /Inter/)
     const prompt = launcher.getByRole('textbox', { name: /^First message/ }); await prompt.fill('n?[]/rk19')
     await expect(prompt).toHaveCSS('font-family', /Inter/)
