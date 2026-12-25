@@ -69,21 +69,48 @@ pub fn renewed(meter: &hennery_proto::usage::QuotaMeter, now: Option<OffsetDateT
     }
 }
 
-/// The fullest meter of some pools, in percent: an exceeded meter counts
-/// as full; one whose reset has passed does not count. `None` when no
-/// meter has a current percentage.
+/// Whether a meter is a balance: what the account has left to spend, not
+/// a limit (codex-acp's `credits` pool: `{meterId: "balance", unit:
+/// "credits", remaining}`, `status: "exceeded"` when there are none).
+/// Known by its shape, an amount remaining with no window, percentage or
+/// limit, never by the agent's name; a spend cap (`used`, `limit`) is a
+/// limit.
+pub fn is_balance(meter: &hennery_proto::usage::QuotaMeter) -> bool {
+    meter.remaining.is_some() && meter.window.is_none() && meter.used_percent.is_none() && meter.limit.is_none()
+}
+
+/// Whether a balance is gone: the adapter says so, or nothing remains.
+fn exhausted(meter: &hennery_proto::usage::QuotaMeter) -> bool {
+    meter.status.as_deref() == Some("exceeded") || meter.remaining == Some(0.0)
+}
+
+/// The percentage a limit meter stands at: its own, else `used / limit`;
+/// an exceeded meter counts as full. The same as the web's `percentOf`.
+fn percent(meter: &hennery_proto::usage::QuotaMeter) -> Option<f64> {
+    let exceeded = meter.status.as_deref() == Some("exceeded");
+    let read = meter.used_percent.or_else(|| match (meter.used, meter.limit) {
+        (Some(used), Some(limit)) if limit > 0.0 => Some(used / limit * 100.0),
+        _ => None,
+    });
+    read.map(|p| if exceeded { p.max(100.0) } else { p.min(999.0) }).or(exceeded.then_some(100.0))
+}
+
+/// The fullest limit of some pools, in percent, as the web's `fullest`
+/// (`web/src/lib/accountUsage.ts`) has it, tested against the same cases
+/// (`tests/fixtures/quota_cases.json`): the highest current percentage of
+/// a limit meter, an exceeded one as full, one past its reset not at all.
+/// A balance is no limit: with none, an account whose balance is gone is
+/// full. `None` when nothing says where the account stands.
 fn fullest(pools: &[QuotaPool], now: Option<OffsetDateTime>) -> Option<f64> {
-    pools
-        .iter()
-        .flat_map(|p| p.meters.iter())
-        .filter(|m| !renewed(m, now))
-        .filter_map(|m| {
-            let exceeded = m.status.as_deref() == Some("exceeded");
-            m.used_percent
-                .map(|p| if exceeded { p.max(100.0) } else { p })
-                .or(exceeded.then_some(100.0))
-        })
-        .fold(None, |best: Option<f64>, p| Some(best.map_or(p, |b| b.max(p))))
+    let meters = || pools.iter().flat_map(|p| p.meters.iter());
+    let best = meters()
+        .filter(|m| !is_balance(m) && !renewed(m, now))
+        .filter_map(percent)
+        .fold(None, |best: Option<f64>, p| Some(best.map_or(p, |b| b.max(p))));
+    if best.is_some() || meters().any(|m| !is_balance(m)) {
+        return best;
+    }
+    meters().any(exhausted).then_some(100.0)
 }
 
 /// One reading, from a session (`QuotaRow`) or from a host asked outside
@@ -662,5 +689,74 @@ mod tests {
         ];
         let usage = compose(&rows, &[], &[], &[], "now".into());
         assert_eq!(usage.accounts[0].account.label, "A");
+    }
+
+    /// The cases the web's `fullest` is tested against too
+    /// (`web/src/lib/accountUsage.test.ts`), in codex-acp 2.18.0's shape:
+    /// a balance (what is left to spend, by its shape) is not a limit.
+    #[test]
+    fn the_fullest_reading_agrees_with_the_web_on_codex_shaped_pools() {
+        #[derive(serde::Deserialize)]
+        struct Case {
+            name: String,
+            pools: Vec<QuotaPool>,
+            fullest: Option<f64>,
+        }
+        #[derive(serde::Deserialize)]
+        struct Cases {
+            cases: Vec<Case>,
+        }
+        let cases: Cases = serde_json::from_str(include_str!("../tests/fixtures/quota_cases.json")).unwrap();
+        assert!(cases.cases.len() >= 10);
+        for case in cases.cases {
+            assert_eq!(fullest(&case.pools, None), case.fullest, "{}", case.name);
+        }
+    }
+
+    /// Artur's report of 2026-12-25: Codex at 4% of the week with no bought
+    /// credits was ordered first, as if full.
+    #[test]
+    fn a_balance_is_not_a_limit_and_does_not_order_the_cards() {
+        let codex = QuotaReport {
+            account: Some(AgentAccount {
+                label: "ChatGPT Plus".into(),
+                ..Default::default()
+            }),
+            pools: vec![
+                QuotaPool {
+                    pool_id: "codex".into(),
+                    meters: vec![QuotaMeter {
+                        meter_id: "primary".into(),
+                        label: Some("Weekly limit".into()),
+                        used_percent: Some(4.0),
+                        window: Some("P7D".into()),
+                        resets_at: Some("2026-12-29T12:00:00Z".into()),
+                        ..Default::default()
+                    }],
+                    ..Default::default()
+                },
+                QuotaPool {
+                    pool_id: "credits".into(),
+                    label: Some("Credits".into()),
+                    state: Some("exhausted".into()),
+                    meters: vec![QuotaMeter {
+                        meter_id: "balance".into(),
+                        unit: Some("credits".into()),
+                        remaining: Some(0.0),
+                        status: Some("exceeded".into()),
+                        ..Default::default()
+                    }],
+                },
+            ],
+            observed_at: "t".into(),
+        };
+        assert_eq!(fullest(&codex.pools, None), Some(4.0));
+        let rows = [
+            row("s1", "h", "x", "claude", report("Claude Max", Some("a@x"), Some(10.0)), "2"),
+            row("s2", "h", "y", "codex", codex, "1"),
+        ];
+        let usage = compose(&rows, &[], &[], &[], "now".into());
+        let labels: Vec<&str> = usage.accounts.iter().map(|a| a.account.label.as_str()).collect();
+        assert_eq!(labels, ["Claude Max", "ChatGPT Plus"]);
     }
 }
