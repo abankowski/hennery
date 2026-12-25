@@ -131,6 +131,8 @@ describe('the Usage page', () => {
         'GET /api/usage/accounts': () => phase === 'first' ? json(200, first) : phase === 'meanwhile' ? json(200, meanwhile) : held.then(() => json(200, late)),
         [REFRESH]: [json(200, { ...first, reads: [] }), () => pending.then(usage => json(200, usage))],
       })
+      await screen.findByRole('region', { name: 'Claude Max' })
+      // The read on opening is over: the button is at rest.
       const button = await screen.findByRole('button', { name: 'Refresh' })
       const max = () => within(screen.getByRole('region', { name: 'Claude Max' })).getByRole('meter', { name: '5 hours' })
       expect(max()).toHaveAttribute('aria-valuenow', '62')
