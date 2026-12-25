@@ -1,8 +1,12 @@
 import { describe, expect, it } from 'vitest'
 import type { AccountUsage } from '../generated/protocol'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import type { QuotaPool } from '../generated/protocol'
-import shared from '../../../crates/hennery-sessions/tests/fixtures/quota_cases.json'
 import { accountTitle, byAgent, fullest, headline, level, limitWord, meters, planWord, reportedAgo, resetShort, resetWhen, ring, shownBalance, tileLabel, warning, windowWord } from './accountUsage'
+
+/** The cases the collector's `fullest` is tested against too, read from the repository at run time: a build of `web` alone (Nix) does not hold them, so this is no import. */
+const shared = JSON.parse(readFileSync(join(process.cwd(), '../crates/hennery-sessions/tests/fixtures/quota_cases.json'), 'utf8')) as { cases: { name: string; pools: QuotaPool[]; fullest: number | null }[] }
 
 const NOW = Date.parse('2026-12-22T15:00:00Z')
 const at = (hours: number) => new Date(NOW + hours * 3600_000).toISOString()
@@ -118,7 +122,7 @@ describe('a balance beside the limits', () => {
 
   it('agrees with the collector on every shared case', () => {
     expect(shared.cases.length).toBeGreaterThanOrEqual(10)
-    for (const c of shared.cases) expect(fullest(codex(c.pools as QuotaPool[]), NOW), c.name).toBe(c.fullest)
+    for (const c of shared.cases) expect(fullest(codex(c.pools), NOW), c.name).toBe(c.fullest)
   })
   it("is no meter, no headline, no warning and not shown when gone: the report of 2026-12-25, 4% of the week with no bought credits", () => {
     const a = codex([week(4), credits(0)])
