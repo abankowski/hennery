@@ -781,9 +781,15 @@ agent?: string | undefined, };
  */
 export type AgentReport = { agent: string,
 /**
- * Its switch on this host.
+ * Its switch on this host; while a download runs, the switch it lands
+ * with.
  */
 enabled: boolean, state: AgentState,
+/**
+ * It can start a session now, whatever the download: an installed
+ * version runs while a newer pinned one is downloaded or failed to.
+ */
+launchable: boolean,
 /**
  * Bytes of the download while `downloading`.
  */

@@ -43,14 +43,15 @@ export function reportsOf(host: Pick<HostItem, 'agents' | 'mcp_delivery'> | unde
   if (host?.agents) return host.agents
   const names = Object.keys(host?.mcp_delivery ?? {})
   return (names.length > 0 ? names : ['claude', 'codex']).map(agent => ({
-    agent, enabled: true, state: 'ready' as const, auth: 'unknown' as const, own_cli: false,
+    agent, enabled: true, state: 'ready' as const, launchable: true, auth: 'unknown' as const, own_cli: false,
     mcp_isolation: host?.mcp_delivery?.[agent] === 'isolated' ? 'claude_strict' as const : 'none' as const, runtime_profile: 'unknown' as const,
   }))
 }
 
-/** Whether `report` can start a session now: on and ready. */
+/** Whether `report` can start a session now: what the host says it can
+ *  launch, whatever a download of a newer version is doing. */
 export function launchable(report: AgentReport): boolean {
-  return report.enabled && report.state === 'ready'
+  return report.launchable
 }
 
 /** The agents a host can start, by name. */
@@ -64,10 +65,11 @@ export function hostsWith(hosts: readonly HostItem[] | null, agent: string): Hos
   return (hosts ?? []).filter(h => !h.revoked_at && reportsOf(h).some(r => r.agent === agent && r.enabled))
 }
 
-/** The hosts where `agent` is ready: the agent page shows its settings
- *  only when there is one. */
+/** The hosts where `agent` is ready, launchable and not known to be
+ *  signed out: the agent page shows its settings only when there is one
+ *  (a host still at the sign-in step shows only the hosts). */
 export function hostsReady(hosts: readonly HostItem[] | null, agent: string): HostItem[] {
-  return (hosts ?? []).filter(h => !h.revoked_at && reportsOf(h).some(r => r.agent === agent && launchable(r)))
+  return (hosts ?? []).filter(h => !h.revoked_at && reportsOf(h).some(r => r.agent === agent && launchable(r) && r.auth !== 'missing'))
 }
 
 /** The agents to offer on `host` (redesign 2026-12 §9.1): those its report

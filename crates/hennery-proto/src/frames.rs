@@ -976,9 +976,14 @@ pub enum SkillFailure {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct AgentReport {
     pub agent: String,
-    /// Its switch on this host.
+    /// Its switch on this host; while a download runs, the switch it lands
+    /// with.
     pub enabled: bool,
     pub state: AgentState,
+    /// It can start a session now, whatever the download: an installed
+    /// version runs while a newer pinned one is downloaded or failed to.
+    #[serde(default)]
+    pub launchable: bool,
     /// Bytes of the download while `downloading`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

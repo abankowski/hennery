@@ -40,9 +40,11 @@ export function rowState(host: HostItem, agent: string): RowState {
   if (!host.connected) return { kind: 'offline' }
   if (host.agents_fixed) return { kind: 'fixed', report }
   if (!host.capabilities.includes('agent_switch') || !host.agents) return { kind: 'old' }
-  if (!report || !report.enabled) return report?.state === 'failed' && report.note ? { kind: 'failed', report } : { kind: 'off' }
-  if (report.state === 'downloading') return { kind: 'downloading', report }
-  if (report.state === 'failed') return { kind: 'failed', report }
+  // A first download runs before the switch is recorded: the host reports
+  // it as downloading with the switch it will land with.
+  if (report?.state === 'downloading') return { kind: 'downloading', report }
+  if (report?.state === 'failed' && (report.note || report.launchable)) return { kind: 'failed', report }
+  if (!report || !report.enabled) return { kind: 'off' }
   if (report.auth === 'missing') return { kind: 'sign-in', report }
   return { kind: 'ready', report }
 }
@@ -153,7 +155,9 @@ function HostRow({ agent, host, busy, using, onSwitch, onChecked }: {
   const copy = async () => {
     try { await navigator.clipboard.writeText(command); setCopied(true); setTimeout(() => setCopied(false), 1500) } catch { /* the command is on screen */ }
   }
-  const on = state.kind === 'downloading' || state.kind === 'sign-in' || state.kind === 'ready' || (state.kind === 'fixed' && state.report?.enabled === true) || (state.kind === 'offline' && reportsOf(host).some(r => r.agent === agent && r.enabled))
+  const on = state.kind === 'sign-in' || state.kind === 'ready' || ((state.kind === 'downloading' || state.kind === 'failed' || state.kind === 'fixed') && state.report?.enabled === true) || (state.kind === 'offline' && reportsOf(host).some(r => r.agent === agent && r.enabled))
+  // A version runs while a newer one is downloaded, or failed to be.
+  const runs = (state.kind === 'downloading' || state.kind === 'failed') && state.report.launchable
   const disabled = busy || state.kind === 'offline' || state.kind === 'old' || state.kind === 'fixed'
   const seen = host.last_seen_at ? `last seen ${whenLabel(host.last_seen_at)}` : 'never connected'
   let line: ReactNode, chip: ReactNode = null, extra: ReactNode = null
@@ -175,7 +179,9 @@ function HostRow({ agent, host, busy, using, onSwitch, onChecked }: {
       break
     case 'downloading': {
       const p = state.report.progress
-      line = <>Downloading {name}{state.report.version ? <> <Text>{state.report.version}</Text></> : ''}</>
+      line = !on ? <>Turned off. The download finishes, and {name} stays off.</>
+        : runs ? <>Version <Text>{state.report.version ?? '?'}</Text> runs{using > 0 ? ` for ${using === 1 ? '1 session' : `${using} sessions`}` : ''}. Downloading the newer {name} pinned by Hennery.</>
+        : <>Downloading {name}{state.report.version ? <> <Text>{state.report.version}</Text></> : ''}</>
       chip = statusChip('start', 'arrow-path', 'Downloading')
       extra = <div className="agh-x"><div className="agh-p">
         <span className="meter" role="progressbar" aria-label="Download" aria-valuemin={0} aria-valuemax={100} aria-valuenow={p && p.total > 0 ? Math.round((p.done / p.total) * 100) : 0} style={{ '--lv': 'var(--hn-accent)' } as CSSProperties}><span style={{ width: `${p && p.total > 0 ? Math.round((p.done / p.total) * 100) : 0}%` }} /></span>
@@ -184,8 +190,9 @@ function HostRow({ agent, host, busy, using, onSwitch, onChecked }: {
       break
     }
     case 'failed':
-      line = state.report.enabled ? <>{name} is on, but cannot start there.</> : <>{name} could not be turned on. Nothing changed on this host.</>
-      chip = statusChip('fail', 'exclamation-circle', state.report.enabled ? 'Not working' : 'Download failed')
+      line = runs ? <>Version <Text>{state.report.version ?? '?'}</Text> runs{using > 0 ? ` for ${using === 1 ? '1 session' : `${using} sessions`}` : ''}. The newer {name} pinned by Hennery could not be downloaded.</>
+        : state.report.enabled ? <>{name} is on, but cannot start there.</> : <>{name} could not be turned on. Nothing changed on this host.</>
+      chip = statusChip('fail', 'exclamation-circle', runs ? 'Update failed' : state.report.enabled ? 'Not working' : 'Download failed')
       extra = <div className="agh-x"><div className="agh-a"><span><Text>{host.name}</Text>: <Text>{state.report.note ?? 'the host did not say why'}</Text></span><Button small disabled={busy} onClick={() => onSwitch(true, () => toggle.current)}><Icon name="arrow-path" size={16} />Try again</Button></div></div>
       break
     case 'sign-in':

@@ -175,7 +175,12 @@
           ]
         },
         "enabled": {
-          "description": "Its switch on this host.",
+          "description": "Its switch on this host; while a download runs, the switch it lands\nwith.",
+          "type": "boolean"
+        },
+        "launchable": {
+          "default": false,
+          "description": "It can start a session now, whatever the download: an installed\nversion runs while a newer pinned one is downloaded or failed to.",
           "type": "boolean"
         },
         "mcp_isolation": {

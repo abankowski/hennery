@@ -595,8 +595,7 @@ impl Hub {
             return;
         };
         for report in agents {
-            let launchable = report.enabled && report.state == hennery_proto::frames::AgentState::Ready;
-            if launchable {
+            if report.launchable {
                 host.mcp_isolation.0.insert(report.agent.clone(), report.mcp_isolation);
                 host.runtime_profiles
                     .insert(report.agent.clone(), report.runtime_profile);

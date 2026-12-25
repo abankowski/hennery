@@ -260,11 +260,14 @@ async fn a_switch_during_a_download_is_taken_once_it_lands() {
     roster.switch("grok", true).unwrap();
     roster.switch("grok", true).unwrap();
     let agents = next_agents(&mut replies).await;
-    assert_eq!(
-        agents.iter().find(|a| a.agent == "grok").unwrap().state,
-        AgentState::Downloading
-    );
+    let grok = agents.iter().find(|a| a.agent == "grok").unwrap();
+    assert_eq!(grok.state, AgentState::Downloading);
+    assert!(grok.enabled && !grok.launchable, "a first download: the switch it lands with, nothing to launch yet");
     roster.switch("grok", false).unwrap();
+    // Turned off meanwhile: reported off at once, still downloading.
+    let agents = next_agents(&mut replies).await;
+    let grok = agents.iter().find(|a| a.agent == "grok").unwrap();
+    assert!(!grok.enabled && grok.state == AgentState::Downloading, "{grok:?}");
     let landed = loop {
         let agents = next_agents(&mut replies).await;
         let grok = agents.iter().find(|a| a.agent == "grok").unwrap().clone();
@@ -371,8 +374,13 @@ async fn a_program_behind_its_pin_runs_and_is_upgraded_after_the_start() {
             break grok;
         }
         assert_eq!(grok.state, AgentState::Downloading, "{grok:?}");
+        // The installed version keeps running while the pinned one downloads.
+        assert!(grok.launchable && grok.enabled, "{grok:?}");
+        assert_eq!(grok.version.as_deref(), Some("1.0.100"));
+        assert!(grok.note.as_deref().unwrap().contains("until the pinned 1.0.116"), "{grok:?}");
     };
-    assert!(failed.enabled, "{failed:?}");
+    assert!(failed.enabled && failed.launchable, "{failed:?}");
+    assert_eq!(failed.version.as_deref(), Some("1.0.100"));
     assert!(failed.note.as_deref().unwrap().contains("404"), "{failed:?}");
     assert_eq!(
         roster.command("grok").unwrap().program,
@@ -390,7 +398,7 @@ async fn a_program_behind_its_pin_runs_and_is_upgraded_after_the_start() {
         assert_eq!(grok.state, AgentState::Downloading, "{grok:?}");
     };
     assert_eq!(ready.version.as_deref(), Some("1.0.116"));
-    assert!(ready.note.is_none());
+    assert!(ready.note.is_none() && ready.launchable);
     let after = roster.command("grok").unwrap();
     assert_ne!(after.program, before.program.to_string_lossy());
     assert!(

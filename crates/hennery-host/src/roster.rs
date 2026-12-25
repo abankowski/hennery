@@ -278,24 +278,29 @@ impl Roster {
             .map(|(name, standing)| {
                 let launched = state.agents.agents.contains_key(name);
                 let profile = state.agents.profiles.get(name).copied().unwrap_or_default();
-                let (agent_state, progress, note) = match state.switching.get(name) {
-                    Some(Switching::Downloading { progress, .. }) => (
+                // A download under way is reported with the switch it lands
+                // with (turned off meanwhile: off), and what runs meanwhile
+                // (`standing.note`: the installed version, if any).
+                let (enabled, agent_state, progress, note) = match state.switching.get(name) {
+                    Some(Switching::Downloading { progress, pending }) => (
+                        pending.unwrap_or(true),
                         AgentState::Downloading,
                         Some(AgentProgress {
                             done: progress.done,
                             total: progress.total,
                         }),
-                        None,
+                        standing.note.clone(),
                     ),
-                    Some(Switching::Failed(why)) => (AgentState::Failed, None, Some(why.clone())),
-                    None if !standing.enabled => (AgentState::Off, None, None),
-                    None if launched => (AgentState::Ready, None, None),
-                    None => (AgentState::Failed, None, standing.note.clone()),
+                    Some(Switching::Failed(why)) => (standing.enabled, AgentState::Failed, None, Some(why.clone())),
+                    None if !standing.enabled => (false, AgentState::Off, None, None),
+                    None if launched => (true, AgentState::Ready, None, None),
+                    None => (true, AgentState::Failed, None, standing.note.clone()),
                 };
                 AgentReport {
                     agent: name.clone(),
-                    enabled: standing.enabled,
+                    enabled,
                     state: agent_state,
+                    launchable: launched,
                     progress,
                     version: standing.version.clone(),
                     download_size: standing.download_size,

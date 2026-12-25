@@ -612,7 +612,7 @@ async fn serve(mut socket: WebSocket, state: AppState, nonce: [u8; 32], permit: 
                 let isolation = hennery_proto::frames::AgentIsolation(
                     agents
                         .iter()
-                        .filter(|a| a.enabled && a.state == hennery_proto::frames::AgentState::Ready)
+                        .filter(|a| a.launchable)
                         .map(|a| (a.agent.clone(), a.mcp_isolation))
                         .collect(),
                 );

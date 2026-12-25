@@ -86,7 +86,7 @@ describe('the host list', () => {
   })
 
   it('says which agents each host runs, from its own report (redesign 2026-12 §9.1)', async () => {
-    const report = (agent: string, enabled: boolean, state: 'off' | 'ready' | 'downloading') => ({ agent, enabled, state, auth: 'unknown' as const, own_cli: false, mcp_isolation: 'none' as const, runtime_profile: 'generic' as const })
+    const report = (agent: string, enabled: boolean, state: 'off' | 'ready' | 'downloading') => ({ agent, enabled, state, launchable: state === 'ready', auth: 'unknown' as const, own_cli: false, mcp_isolation: 'none' as const, runtime_profile: 'generic' as const })
     open({
       'GET /api/hosts': json(200, [
         host({ host_id: 'host-1', name: 'laptop', agents: [report('claude', true, 'ready'), report('codex', false, 'off'), report('grok', true, 'ready')] }),

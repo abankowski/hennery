@@ -14,9 +14,12 @@ beforeEach(() => media(true))
 afterEach(() => { vi.unstubAllGlobals(); history.replaceState(null, '', '/') })
 
 const report = (agent: string, patch: Partial<AgentReport> = {}): AgentReport => ({
-  agent, enabled: true, state: 'ready', auth: 'unknown', own_cli: false, mcp_isolation: 'none', runtime_profile: 'generic', version: '1.0.116', ...patch,
+  agent, enabled: true, state: 'ready', launchable: true, auth: 'unknown', own_cli: false, mcp_isolation: 'none', runtime_profile: 'generic', version: '1.0.116', ...patch,
 })
-const grokOff = (patch: Partial<AgentReport> = {}) => report('grok', { enabled: false, state: 'off', download_size: 62 * 1024 * 1024, version: '1.0.116', ...patch })
+const grokOff = (patch: Partial<AgentReport> = {}) => report('grok', { enabled: false, state: 'off', launchable: false, download_size: 62 * 1024 * 1024, version: '1.0.116', ...patch })
+// What the host sends during a first download: the switch is not recorded
+// yet (`enabled` is what it lands with), and nothing is launchable.
+const grokDownloading = (done: number, patch: Partial<AgentReport> = {}) => report('grok', { enabled: true, state: 'downloading', launchable: false, download_size: 62 * 1024 * 1024, progress: { done: done * 1024 * 1024, total: 62 * 1024 * 1024 }, ...patch })
 const switching: Partial<HostItem> = { capabilities: ['resolve_path', 'agent_switch'], agents_fixed: false, agents_reported_at: '2026-10-02T10:00:00Z' }
 const devBox = (agents: AgentReport[], patch: Partial<HostItem> = {}) => host({ host_id: 'dev', name: 'dev-box', ...switching, agents, ...patch })
 const studio = (agents: AgentReport[], patch: Partial<HostItem> = {}) => host({ host_id: 'studio', name: 'studio', platform: 'darwin-arm64', ...switching, agents, ...patch })
@@ -74,7 +77,7 @@ describe('an agent on no host', () => {
   })
 
   it('turns the agent on with the name and the switch alone, and shows the download as it goes', async () => {
-    const downloading = devBox([report('grok', { state: 'downloading', progress: { done: 38 * 1024 * 1024, total: 62 * 1024 * 1024 } })])
+    const downloading = devBox([grokDownloading(38)])
     const server = open([devBox([grokOff()])], {
       'PUT /api/hosts/dev/agents/grok': () => { served.hosts = [downloading]; return json(200, downloading) },
     })
@@ -88,6 +91,12 @@ describe('an agent on no host', () => {
     expect(within(dev).getByRole('progressbar', { name: 'Download' })).toHaveAttribute('aria-valuenow', '61')
     expect(dev).toHaveTextContent('38 MB of 62 MB')
     expect(toggle(dev)).toBeChecked()
+    // Turned off while it downloads: the switch shows it, and the row says
+    // the download finishes with the agent off.
+    served.hosts = [devBox([grokDownloading(50, { enabled: false })])]
+    await waitFor(() => expect(screen.getByRole('listitem', { name: 'dev-box' })).toHaveTextContent('Turned off. The download finishes, and Grok stays off.'), { timeout: 5000 })
+    expect(toggle(screen.getByRole('listitem', { name: 'dev-box' }))).not.toBeChecked()
+    served.hosts = [devBox([grokDownloading(60)])]
     // The list is read again while it downloads, until it lands.
     await waitFor(() => expect(screen.getByRole('listitem', { name: 'dev-box' })).toHaveTextContent('Downloaded. One step left before you can use it.'), { timeout: 5000 })
   })
@@ -96,7 +105,7 @@ describe('an agent on no host', () => {
 describe('an agent on a host', () => {
   it('shows the Hosts tab with the sign-in command, copies it, checks again, and shows ready and failed hosts', async () => {
     const hosts = [
-      devBox([report('grok', { state: 'failed', enabled: false, note: 'dev-box could not reach registry.npmjs.org. Check its network connection.' })]),
+      devBox([report('grok', { state: 'failed', enabled: false, launchable: false, note: 'dev-box could not reach registry.npmjs.org. Check its network connection.' })]),
       studio([report('grok', { auth: 'missing' })]),
       host({ host_id: 'lab', name: 'lab', ...switching, agents: [report('grok', { auth: 'ok' })] }),
     ]
@@ -128,6 +137,26 @@ describe('an agent on a host', () => {
     const lab = await row('lab')
     expect(lab).toHaveTextContent('Version 1.0.116, signed in.')
     expect(within(lab).getByText('Ready')).toBeVisible()
+    expect(within(lab).queryByText('hennery host login grok')).toBeNull()
+  })
+
+  it('keeps an installed version launchable while a newer pinned one downloads, or failed to', async () => {
+    const hosts = [
+      devBox([report('grok', { state: 'downloading', launchable: true, version: '1.0.100', download_size: 62 * 1024 * 1024, progress: { done: 10 * 1024 * 1024, total: 62 * 1024 * 1024 }, note: 'grok runs 1.0.100 until the pinned 1.0.116 is downloaded' })]),
+      studio([report('grok', { state: 'failed', launchable: true, version: '1.0.100', download_size: 62 * 1024 * 1024, note: 'studio could not reach registry.npmjs.org.' })]),
+    ]
+    open(hosts, {}, '/settings/agents/grok?tab=hosts')
+    const dev = await row('dev-box')
+    expect(dev).toHaveTextContent('Version 1.0.100 runs. Downloading the newer Grok pinned by Hennery.')
+    expect(within(dev).getByText('Downloading')).toBeVisible()
+    expect(toggle(dev)).toBeChecked()
+    const st = await row('studio')
+    expect(st).toHaveTextContent('Version 1.0.100 runs. The newer Grok pinned by Hennery could not be downloaded.')
+    expect(within(st).getByText('Update failed')).toBeVisible()
+    expect(toggle(st)).toBeChecked()
+    expect(within(st).getByRole('button', { name: 'Try again' })).toBeEnabled()
+    // Still on a host, so the page has its tabs, not the hosts-only view.
+    expect(screen.getByRole('navigation', { name: 'Where these settings apply' })).toBeVisible()
   })
 
   it('confirms turning it off where sessions use it, and turns it off at once where none does', async () => {
@@ -140,8 +169,8 @@ describe('an agent on a host', () => {
         { session_id: 's1', title: 'One', host_id: 'studio', agent: 'codex', cwd: '/w', hat_id: 'hat-a', lifecycle: 'active', activity: 'running', presumed_parked: false, question_waits: false, operator_attention: 0, created_at: '2026-10-02T10:00:00Z', last_event_at: '2026-10-02T10:00:00Z' },
         { session_id: 's2', title: 'Two', host_id: 'studio', agent: 'codex', cwd: '/w', hat_id: 'hat-a', lifecycle: 'active', activity: 'running', presumed_parked: false, question_waits: false, operator_attention: 0, created_at: '2026-10-02T10:00:00Z', last_event_at: '2026-10-02T10:00:00Z' },
       ] }),
-      'PUT /api/hosts/studio/agents/codex': json(200, studio([report('codex', { enabled: false, state: 'off', version: '0.180.0' })])),
-      'PUT /api/hosts/dev/agents/codex': json(200, devBox([report('codex', { enabled: false, state: 'off', version: '0.180.0' })])),
+      'PUT /api/hosts/studio/agents/codex': json(200, studio([report('codex', { enabled: false, state: 'off', launchable: false, version: '0.180.0' })])),
+      'PUT /api/hosts/dev/agents/codex': json(200, devBox([report('codex', { enabled: false, state: 'off', launchable: false, version: '0.180.0' })])),
     }, '/settings/agents/codex?tab=hosts')
     const st = await row('studio', 'Codex')
     await waitFor(() => expect(st).toHaveTextContent('2 sessions are using it.'))

@@ -509,6 +509,7 @@ fn an_agents_report_updates_the_connections_isolation_and_profiles() {
         agent: agent.into(),
         enabled: state != AgentState::Off,
         state,
+        launchable: state == AgentState::Ready,
         progress: None,
         version: None,
         download_size: None,

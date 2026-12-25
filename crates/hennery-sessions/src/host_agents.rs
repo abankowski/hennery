@@ -136,6 +136,7 @@ mod tests {
             agent: agent.into(),
             enabled: state != AgentState::Off,
             state,
+            launchable: state == AgentState::Ready,
             progress: None,
             version: Some("1.0.116".into()),
             download_size: None,

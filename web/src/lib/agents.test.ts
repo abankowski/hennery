@@ -11,7 +11,7 @@ const info = (agent: string, patch: Partial<AgentInfo> = {}): AgentInfo => ({
 })
 
 const report = (agent: string, patch: Partial<AgentReport> = {}): AgentReport => ({
-  agent, enabled: true, state: 'ready', auth: 'unknown', own_cli: false, mcp_isolation: 'none', runtime_profile: 'generic', ...patch,
+  agent, enabled: true, state: 'ready', launchable: true, auth: 'unknown', own_cli: false, mcp_isolation: 'none', runtime_profile: 'generic', ...patch,
 })
 const hostWith = (agents: AgentReport[] | undefined, patch: Partial<HostItem> = {}): HostItem => ({
   mcp_source_policies: {}, host_id: 'h1', name: 'h1', platform: 'linux', host_version: '1', capabilities: [], default_hat_id: 'hat-a', workspace_roots: [], connected: true, created_at: '2026-10-01T10:00:00Z',
@@ -31,30 +31,34 @@ describe('agentsOf', () => {
   it('offers only the agents a host reports on and ready, with their sign-in', () => {
     const host = hostWith([
       report('claude', { auth: 'ok', version: '1.2.3' }),
-      report('codex', { enabled: false, state: 'off' }),
-      report('grok', { state: 'downloading' }),
+      report('codex', { enabled: false, state: 'off', launchable: false }),
+      report('grok', { enabled: false, state: 'downloading', launchable: false }),
       report('gemini', { auth: 'missing', own_cli: true }),
+      // An installed version runs while a newer one is downloaded.
+      report('pi', { state: 'downloading', launchable: true, version: '0.9.0' }),
     ])
     const got = agentsOf(host)
     expect(got.agents.map(a => [a.agent, a.auth, a.cli, a.adapter_version])).toEqual([
       ['claude', 'ok', 'bundled', '1.2.3'],
       ['gemini', 'missing', 'override', undefined],
+      ['pi', 'unknown', 'bundled', '0.9.0'],
     ])
     expect(got.agents[1].note).toBe('Not signed in on this host: run `hennery host login gemini` there.')
-    expect(agentOptions(got.agents).map(o => [o.agent, o.disabled !== undefined])).toEqual([['claude', false], ['gemini', true]])
-    expect(agentsRunning(host)).toEqual(['claude', 'gemini'])
-    expect(otherAgentsOf(host, 'claude')).toEqual(['gemini'])
+    expect(agentOptions(got.agents).map(o => [o.agent, o.disabled !== undefined])).toEqual([['claude', false], ['gemini', true], ['pi', false]])
+    expect(agentsRunning(host)).toEqual(['claude', 'gemini', 'pi'])
+    expect(otherAgentsOf(host, 'claude')).toEqual(['gemini', 'pi'])
     expect(otherAgentsOf(undefined, 'codex')).toEqual(['claude'])
-    expect(reportsOf(host)).toHaveLength(4)
+    expect(reportsOf(host)).toHaveLength(5)
   })
   it('tells where an agent is on, and where it is ready', () => {
-    const on = hostWith([report('grok', { state: 'downloading' })], { host_id: 'h1' })
+    const on = hostWith([report('grok', { state: 'downloading', launchable: false })], { host_id: 'h1' })
     const ready = hostWith([report('grok')], { host_id: 'h2' })
-    const off = hostWith([report('grok', { enabled: false, state: 'off' })], { host_id: 'h3' })
+    const off = hostWith([report('grok', { enabled: false, state: 'off', launchable: false })], { host_id: 'h3' })
     const revoked = hostWith([report('grok')], { host_id: 'h4', revoked_at: '2026-10-03T10:00:00Z' })
     const older = hostWith(undefined, { host_id: 'h5' })
-    expect(hostsWith([on, ready, off, revoked, older], 'grok').map(h => h.host_id)).toEqual(['h1', 'h2'])
-    expect(hostsReady([on, ready, off, revoked, older], 'grok').map(h => h.host_id)).toEqual(['h2'])
+    const signIn = hostWith([report('grok', { auth: 'missing' })], { host_id: 'h6' })
+    expect(hostsWith([on, ready, off, revoked, older, signIn], 'grok').map(h => h.host_id)).toEqual(['h1', 'h2', 'h6'])
+    expect(hostsReady([on, ready, off, revoked, older, signIn], 'grok').map(h => h.host_id)).toEqual(['h2'])
     expect(hostsReady([older], 'claude').map(h => h.host_id)).toEqual(['h5'])
     expect(hostsWith(null, 'grok')).toEqual([])
   })
