@@ -8,8 +8,11 @@ use axum::Json;
 use axum::extract::State;
 use axum::response::{IntoResponse, Response};
 use hennery_kernel::hosts::HostRecord;
+use hennery_kernel::json::ApiJson;
 use hennery_proto::frames::Capability;
-use hennery_proto::usage::{AccountHat, AccountUsage, AgentAccount, HatAccount, QuotaPool, QuotaReport, UsageAccounts};
+use hennery_proto::usage::{
+    AccountHat, AccountUsage, AgentAccount, HatAccount, QuotaPool, QuotaReport, RefreshUsageRequest, UsageAccounts,
+};
 use std::collections::BTreeMap;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -231,6 +234,21 @@ pub fn current(state: &AppState) -> anyhow::Result<UsageAccounts> {
 pub async fn accounts(State(state): State<AppState>) -> Response {
     match current(&state) {
         Ok(usage) => Json(usage).into_response(),
+        Err(err) => crate::api::internal(err),
+    }
+}
+
+/// `POST /api/usage/accounts/refresh`: read the limits from the hosts
+/// (`QuotaReads::refresh`), except readings younger than `max_age_secs`,
+/// then answer as `accounts` does with what each read came to in `reads`.
+pub async fn refresh(State(state): State<AppState>, ApiJson(req): ApiJson<RefreshUsageRequest>) -> Response {
+    let max_age = req.max_age_secs.map(std::time::Duration::from_secs);
+    let reads = state.quota_reads.refresh(&state, max_age, None).await;
+    match current(&state) {
+        Ok(mut usage) => {
+            usage.reads = reads;
+            Json(usage).into_response()
+        }
         Err(err) => crate::api::internal(err),
     }
 }
