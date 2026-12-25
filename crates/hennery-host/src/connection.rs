@@ -194,6 +194,24 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
     let sessions: Sessions = Arc::new(Mutex::new(SessionMap::default()));
     // Outlives each connection, so its bounds hold across reconnects.
     let probes = Probes::default();
+    // A program that lands switched on is probed once for its sign-in,
+    // with the same probe as "Check again" (redesign 2026-12 §9.1).
+    {
+        let (catalogs, roster) = (probes.catalog.clone(), cfg.roster.clone());
+        let cwd = cfg.home.clone().unwrap_or_else(|| cfg.data_dir.clone());
+        cfg.roster.on_installed(Arc::new(move |agent, command, profile| {
+            let (catalogs, roster, cwd) = (catalogs.clone(), roster.clone(), cwd.clone());
+            tokio::spawn(async move {
+                match catalogs.operator_catalog(&agent, command, profile, cwd).await {
+                    Ok(_) => roster.auth_seen(&agent, hennery_proto::frames::AgentAuth::Ok),
+                    Err(error) if error.to_string() == "auth_required" => {
+                        roster.auth_seen(&agent, hennery_proto::frames::AgentAuth::Missing)
+                    }
+                    Err(error) => tracing::warn!(%agent, %error, "the sign-in check after the install did not answer"),
+                }
+            });
+        }));
+    }
     // Ends only when the collector says this host is revoked.
     let serve = async {
         let mut backoff = cfg.reconnect_min;

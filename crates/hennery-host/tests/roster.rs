@@ -9,6 +9,7 @@ use hennery_host::roster::{Managed, Roster};
 use hennery_host::runtime::agents;
 use hennery_host::uplink::Uplink;
 use hennery_proto::frames::{AgentState, HostFrame};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use support::{Fixture, Server, data_dir, here, program_body};
 
@@ -63,7 +64,13 @@ async fn a_program_switched_on_is_downloaded_launched_and_reported() {
         Some(fixture.manifest.programs["grok"].platforms[here().key()].archive_size)
     );
     assert_eq!(grok.version.as_deref(), Some("1.0.116"));
-    // Switched on before the collector asked: nothing is sent.
+    // Once the program lands switched on, the host's sign-in check runs
+    // with its command (redesign 2026-12 §9.1).
+    let checked: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let seen = checked.clone();
+    roster.on_installed(Arc::new(move |agent, command, _profile| {
+        seen.lock().unwrap().push((agent, command.program));
+    }));
     roster.asked();
     roster.switch("grok", true).unwrap();
     let mut saw_download = false;
@@ -82,6 +89,10 @@ async fn a_program_switched_on_is_downloaded_launched_and_reported() {
     assert!(saw_download);
     assert!(ready.enabled && ready.download_size.is_none());
     let command = roster.command("grok").expect("launchable");
+    assert_eq!(
+        checked.lock().unwrap().as_slice(),
+        [("grok".to_string(), command.program.clone())]
+    );
     assert!(
         command
             .program

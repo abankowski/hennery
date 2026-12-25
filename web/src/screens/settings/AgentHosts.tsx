@@ -23,6 +23,8 @@ import { Callout } from './shared'
 
 /** How often the hosts are read again while a download runs. */
 const DOWNLOAD_POLL_MS = 1500
+/** Reads after a download landed, for the host's own sign-in check. */
+const SETTLE_POLLS = 8
 
 /** Where the agent stands on one host, as the row shows it. */
 type RowState =
@@ -78,10 +80,17 @@ export default function AgentHosts({ agent, hosts, sessions, onChanged, onReload
   const pin = pinned(hosts, agent)
   const program = hosts.some(h => (h.agents ?? []).some(r => r.agent === agent && (r.download_size !== undefined || r.state === 'downloading')))
   const downloading = hosts.some(h => rowState(h, agent).kind === 'downloading')
-  // While a host downloads, the list is read again until it is done.
+  // While a host downloads, the list is read again until it is done, and a
+  // few times more after: the host checks the sign-in once the program
+  // landed, and that answer comes a moment later.
+  const tail = useRef(0)
   useEffect(() => {
-    if (!downloading) return
-    const t = setInterval(onReload, DOWNLOAD_POLL_MS)
+    if (downloading) tail.current = SETTLE_POLLS
+    else if (tail.current === 0) return
+    const t = setInterval(() => {
+      if (!downloading && --tail.current <= 0) clearInterval(t)
+      onReload()
+    }, DOWNLOAD_POLL_MS)
     return () => clearInterval(t)
   }, [downloading, onReload])
 

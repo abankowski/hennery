@@ -67,11 +67,19 @@ struct State {
     switching: BTreeMap<String, Switching>,
 }
 
+/// What a host does once a program is installed and on: a sign-in check
+/// with the agent's command and profile (the same probe as "Check again").
+pub type Installed = Arc<dyn Fn(String, AgentCommand, Profile) + Send + Sync>;
+
 /// The live roster: cheap to clone, one shared state.
 #[derive(Clone)]
 pub struct Roster {
     state: Arc<Mutex<State>>,
     managed: Option<Arc<Managed>>,
+    /// Run once a program lands switched on (redesign 2026-12 §9.1): the
+    /// host checks the sign-in itself, so the row says "Sign in" or
+    /// "Ready" rather than "not checked".
+    installed: Arc<Mutex<Option<Installed>>>,
     /// Where `agents` frames go, once the host runs.
     uplink: Arc<Mutex<Option<Uplink>>>,
     /// The collector of this connection asked for the agents: it gets
@@ -142,9 +150,15 @@ impl Roster {
                 ..State::default()
             })),
             managed,
+            installed: Arc::default(),
             uplink: Arc::default(),
             wanted: Arc::default(),
         }
+    }
+
+    /// What to run once a program lands switched on: a sign-in check.
+    pub fn on_installed(&self, hook: Installed) {
+        *self.installed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(hook);
     }
 
     /// Add an agent to a fixed list (a `--agent` command, a test's). A
@@ -527,6 +541,15 @@ impl Roster {
                 self.lock().switching.remove(&agent);
                 self.reload(&managed);
                 self.changed();
+                // On and launchable: the host checks the sign-in once now.
+                let hook = self
+                    .installed
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clone();
+                if let (true, Some(hook), Some(command)) = (on, hook, self.command(&agent)) {
+                    hook(agent.clone(), command, self.profile(&agent));
+                }
             }
             Err(err) if pending == Some(false) => {
                 tracing::info!("{agent}: the download failed, and it was turned off meanwhile: {err:#}");
