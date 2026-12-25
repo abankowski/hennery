@@ -22,6 +22,8 @@ import '../../styles/account-usage.css'
 const LEAD = 'How much of each plan is used. Hats signed in to the same account share one limit. Closest to the limit first.'
 /** Opening the page reads again from the hosts when the data is older than this. */
 export const OPEN_MAX_AGE_SECS = 15 * 60
+/** While a refresh runs, what the hosts have answered so far is fetched this often. */
+export const POLL_MS = 3000
 
 /** The failed reads as one sentence: "Could not read Codex on neura-dev." */
 export function failuresLine(reads: QuotaRead[], hostName: (id: string) => string): string | null {
@@ -39,6 +41,15 @@ export default function Usage({ now = Date.now() }: { now?: number }) {
   const [refreshError, setRefreshError] = useState<string | null>(null)
   const live = useRef(true)
   useEffect(() => { live.current = true; return () => { live.current = false } }, [])
+  // The time of what is on screen: an older answer never lands over a newer one.
+  const shown = useRef('')
+  useEffect(() => { if (usage.data && usage.data.generated_at > shown.current) shown.current = usage.data.generated_at }, [usage.data])
+  const accept = (fresh: UsageAccounts) => {
+    if (fresh.generated_at < shown.current) return
+    shown.current = fresh.generated_at
+    usage.set(fresh)
+    announceAccountUsage(fresh)
+  }
   const hats = scope?.hats ?? null, hosts = scope?.hosts ?? null
   const hostName = (id: string) => visible(hosts?.find(h => h.host_id === id)?.name ?? id)
   const hatOf = (id: string) => hats?.find(h => h.id === id)
@@ -48,9 +59,8 @@ export default function Usage({ now = Date.now() }: { now?: number }) {
     try {
       const fresh = await refreshAccountUsage(client, maxAgeSecs)
       if (!live.current) return
-      usage.set(fresh)
+      accept(fresh)
       setReads(fresh.reads ?? [])
-      announceAccountUsage(fresh)
     } catch (err) {
       if (live.current) setRefreshError(messageOf(err))
     } finally {
@@ -66,6 +76,15 @@ export default function Usage({ now = Date.now() }: { now?: number }) {
     opened.current = true
     void refresh(OPEN_MAX_AGE_SECS)
   }, [usage.data, usage.error]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A slow host holds the refresh's answer; meanwhile what the other hosts
+  // have answered is shown as it comes.
+  useEffect(() => {
+    if (!refreshing) return
+    const poll = setInterval(() => {
+      accountUsage(client).then(got => { if (live.current) accept(got) }, () => {})
+    }, POLL_MS)
+    return () => clearInterval(poll)
+  }, [refreshing]) // eslint-disable-line react-hooks/exhaustive-deps
   const failures = failuresLine(reads, hostName)
   const status = refreshing ? 'Reading the limits from the hosts…' : refreshError ? `The limits could not be read now. ${refreshError}` : failures
   const action = <Button small variant="ghost" className="use-refresh" onClick={() => void refresh()} disabled={refreshing} aria-busy={refreshing || undefined}>{refreshing ? 'Refreshing…' : 'Refresh'}</Button>

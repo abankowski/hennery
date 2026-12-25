@@ -1,9 +1,10 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { json } from '../../test-server'
 import { open, PERSONAL, WORK } from './hats-harness'
 import type { UsageAccounts } from '../../generated/protocol'
+import { POLL_MS } from './Usage'
 
 const at = (hours: number) => new Date(Date.now() + hours * 3600_000).toISOString()
 const USAGE: UsageAccounts = {
@@ -59,9 +60,10 @@ describe('the Usage page', () => {
       ['laptop', 'Team, robot@example.com', 'No reading yet'],
     ])
     expect(within(table).getAllByRole('rowheader').map(h => h.textContent)).toEqual(['Personal', 'Work', ''])
-    // Nothing failed: the status line is empty, and the button is at rest.
-    expect(screen.getByRole('status')).toHaveTextContent('')
-    expect(screen.getByRole('button', { name: 'Refresh' })).toBeEnabled()
+    // Nothing failed: once the read on opening is over, the status line is
+    // empty and the button is at rest.
+    expect(await screen.findByRole('button', { name: 'Refresh' })).toBeEnabled()
+    expect(screen.getByRole('status')).toBeEmptyDOMElement()
     // The rail shows the same accounts as rings.
     const rail = screen.getByRole('region', { name: 'Usage by account' })
     expect(within(rail).getAllByRole('link').map(a => a.getAttribute('aria-label'))).toEqual([
@@ -105,6 +107,58 @@ describe('the Usage page', () => {
     expect(screen.getByRole('status')).toHaveTextContent('Could not read Claude on laptop and Codex on laptop.')
     expect(screen.getAllByRole('region', { name: /^(Claude Team|Claude Max|ChatGPT Plus)$/ })).toHaveLength(3)
     expect(within(screen.getByRole('region', { name: 'Claude Max' })).getByText('Reported 4 min ago')).toBeVisible()
+  })
+  it('shows what the hosts have answered so far while a slow refresh runs, and never an older answer over a newer one', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTimeAsync })
+      const withMax = (percent: number, generated: string): UsageAccounts => ({
+        ...USAGE,
+        accounts: USAGE.accounts.map(a => a.id === 'claude:me@example.com' ? { ...a, pools: [{ ...a.pools[0], meters: [{ ...a.pools[0].meters[0], used_percent: percent }] }] } : a),
+        generated_at: generated,
+      })
+      const first = withMax(62, '2026-12-25T12:00:00.000Z')
+      const meanwhile = withMax(70, '2026-12-25T12:00:04.000Z')
+      const late = withMax(70, '2026-12-25T12:00:04.000Z')
+      const done = { ...withMax(75, '2026-12-25T12:00:09.000Z'), reads: [{ host_id: 'host-1', agent: 'claude', outcome: 'read' as const }] }
+      let answer: (usage: UsageAccounts) => void = () => {}
+      const pending = new Promise<UsageAccounts>(resolve => { answer = resolve })
+      let release: () => void = () => {}
+      const held = new Promise<void>(resolve => { release = resolve })
+      // What GET answers, by phase: the page and the rail both ask at first.
+      let phase: 'first' | 'meanwhile' | 'held' = 'first'
+      const server = open('/settings/usage', {
+        'GET /api/usage/accounts': () => phase === 'first' ? json(200, first) : phase === 'meanwhile' ? json(200, meanwhile) : held.then(() => json(200, late)),
+        [REFRESH]: [json(200, { ...first, reads: [] }), () => pending.then(usage => json(200, usage))],
+      })
+      const button = await screen.findByRole('button', { name: 'Refresh' })
+      const max = () => within(screen.getByRole('region', { name: 'Claude Max' })).getByRole('meter', { name: '5 hours' })
+      expect(max()).toHaveAttribute('aria-valuenow', '62')
+      await user.click(button)
+      await screen.findByRole('button', { name: 'Refreshing…' })
+      phase = 'meanwhile'
+      // Three seconds in, the page asks what has come so far and shows it.
+      await vi.advanceTimersByTimeAsync(POLL_MS + 50)
+      await waitFor(() => expect(max()).toHaveAttribute('aria-valuenow', '70'))
+      expect(screen.getByRole('status')).toHaveTextContent('Reading the limits from the hosts…')
+      // The next poll is held up; the refresh answers first and wins.
+      phase = 'held'
+      await vi.advanceTimersByTimeAsync(POLL_MS + 50)
+      answer(done)
+      await screen.findByRole('button', { name: 'Refresh' })
+      expect(max()).toHaveAttribute('aria-valuenow', '75')
+      // The held-up poll lands late with the older answer: nothing changes.
+      release()
+      await vi.advanceTimersByTimeAsync(50)
+      expect(max()).toHaveAttribute('aria-valuenow', '75')
+      // Polling stopped with the refresh.
+      const polls = () => server.sent.filter(s => s.method === 'GET' && s.path === '/api/usage/accounts').length
+      const seen = polls()
+      await vi.advanceTimersByTimeAsync(POLL_MS * 2)
+      expect(polls()).toBe(seen)
+    } finally {
+      vi.useRealTimers()
+    }
   })
   it('says so when no account has reported, and when the read fails', async () => {
     const empty = { ...USAGE, accounts: [], hats: [], hosts_without_quota: [] }
