@@ -577,6 +577,7 @@ async fn serve(mut socket: WebSocket, state: AppState, nonce: [u8; 32], permit: 
             | HostFrame::FilesForgotten { .. }
             | HostFrame::WorkspaceResult { .. }
             | HostFrame::ResolvedPath { .. }
+            | HostFrame::QuotaRead { .. }
             | HostFrame::SessionForgotten { .. }) => {
                 state.hub.probe_reply(&host_id, conn_id, frame);
             }

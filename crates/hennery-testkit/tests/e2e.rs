@@ -314,7 +314,7 @@ async fn usage_per_account_lists_the_account_a_sessions_adapter_reports() {
     assert_eq!(account.hats.len(), 1);
     assert_eq!(account.hats[0].host_ids, ["host-1"]);
     assert_eq!(usage.hats.len(), 1);
-    assert_eq!(usage.hats[0].session_id, session);
+    assert_eq!(usage.hats[0].session_id.as_deref(), Some(session.as_str()));
     assert_eq!(usage.hats[0].account_id.as_deref(), Some("fake:me@example.com"));
     assert_eq!(usage.hats[0].hat_id, account.hats[0].hat_id);
     assert!(usage.hosts_without_quota.is_empty(), "{:?}", usage.hosts_without_quota);

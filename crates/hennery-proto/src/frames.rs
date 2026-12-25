@@ -83,6 +83,9 @@ pub enum Capability {
     /// The owner turns agents on and off per host (redesign 2026-12 §9.1):
     /// `list_agents` and `set_agent` in, `agents` out.
     AgentSwitch,
+    /// An agent's account and limits read on demand, with no session
+    /// (usage on demand, 2026-12-25): `read_quota` in, `quota_read` out.
+    QuotaRead,
 }
 
 /// The longest agent data root a host may report (plan 9d, O12's shape
@@ -1161,6 +1164,17 @@ pub enum HostFrame {
         fixed: bool,
         agents: Vec<AgentReport>,
     },
+    /// The answer to `read_quota` (usage on demand): what the agent's
+    /// adapter said of its account and limits on this host, read without a
+    /// session. The host runs one program and one agent home per agent for
+    /// every hat, so the reading is the host's for every hat. A probe
+    /// reply: not outboxed. A read that gave nothing is an `error`, never
+    /// an empty report.
+    QuotaRead {
+        request_id: String,
+        agent: String,
+        report: crate::usage::QuotaReport,
+    },
     /// The answer to `list_projects` (ACP core §3.3, §7): the git
     /// repositories under the workspace roots. A probe reply: not outboxed,
     /// it answers only the connection it was asked on.
@@ -1235,6 +1249,7 @@ impl CollectorFrame {
             // Not a probe of state, but carried as one (`session_forgotten`).
             Self::ForgetSession { .. } => Ok(Some(Capability::ForgetSession)),
             Self::ListAgents { .. } | Self::SetAgent { .. } => Ok(Some(Capability::AgentSwitch)),
+            Self::ReadQuota { .. } => Ok(Some(Capability::QuotaRead)),
             Self::HelloAck { .. }
             | Self::CancelCatalogProbe { .. }
             | Self::HelloError { .. }
@@ -1296,6 +1311,7 @@ impl CollectorFrame {
             | Self::ForgetHat { .. }
             | Self::ListAgents { .. }
             | Self::SetAgent { .. }
+            | Self::ReadQuota { .. }
             | Self::ForgetSession { .. } => None,
         }
     }
@@ -1336,6 +1352,7 @@ impl CollectorFrame {
             | Self::ForgetHat { .. }
             | Self::ListAgents { .. }
             | Self::SetAgent { .. }
+            | Self::ReadQuota { .. }
             | Self::ForgetSession { .. } => None,
         }
     }
@@ -1365,6 +1382,7 @@ impl HostFrame {
             | Self::File { request_id, .. }
             | Self::FilesForgotten { request_id }
             | Self::ResolvedPath { request_id, .. }
+            | Self::QuotaRead { request_id, .. }
             | Self::SessionForgotten { request_id, .. } => Some(request_id),
             Self::Agents { request_id, .. } => request_id.as_deref(),
             Self::Authenticate { .. }
@@ -1683,5 +1701,18 @@ pub enum CollectorFrame {
         request_id: String,
         agent: String,
         enabled: bool,
+    },
+    /// Read an agent's account and limits on this host with no session
+    /// (usage on demand): a disposable adapter, as `probe_catalog`, no
+    /// prompt, nothing recorded. The agent only: the host's login for an
+    /// agent is the same for every hat. Only to a host with `quota_read`;
+    /// only for an agent the host's `agents` report says is on and
+    /// launchable. Answered by `quota_read` | `error` (`unknown_agent`: off
+    /// or not installed; `busy`; `timeout`; `quota_unsupported`: the adapter
+    /// advertises no limits; `empty`: it answered with none;
+    /// `adapter_failed`).
+    ReadQuota {
+        request_id: String,
+        agent: String,
     },
 }

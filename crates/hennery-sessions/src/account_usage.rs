@@ -97,7 +97,7 @@ pub fn compose(rows: &[QuotaRow], hosts: &[HostRecord], generated_at: String) ->
             host_id: row.host_id.clone(),
             agent: row.agent.clone(),
             account_id: row.account_key.clone(),
-            session_id: row.session_id.clone(),
+            session_id: Some(row.session_id.clone()),
             observed_at: Some(row.reported_at.clone()),
         });
     }
@@ -152,6 +152,7 @@ pub fn compose(rows: &[QuotaRow], hosts: &[HostRecord], generated_at: String) ->
         hats,
         hosts_without_quota,
         generated_at,
+        reads: Vec::new(),
     }
 }
 
