@@ -82,6 +82,41 @@ describe('the rail\'s usage rings', () => {
     act(() => { max.focus() })
     expect(await screen.findByRole('dialog', { name: 'Claude Max' })).toBeVisible()
   })
+  it('shows a balance as a line in the card, never as a ring or a meter', async () => {
+    // Artur's report of 2026-12-25: Codex at 4% of the week with no bought
+    // credits, as codex-acp 2.18.0 reports it.
+    const gone = { pool_id: 'credits', label: 'Credits', state: 'exhausted', meters: [{ meter_id: 'balance', unit: 'credits', remaining: 0, status: 'exceeded' }] }
+    const week = { pool_id: 'codex', meters: [{ meter_id: 'primary', label: 'Weekly limit', used_percent: 4, window: 'P7D', resets_at: at(72) }] }
+    const usage: UsageAccounts = { ...USAGE, accounts: [
+      account({ id: 'codex:a', agent: 'codex', account: { label: 'ChatGPT Plus' }, pools: [week, gone], hats: [{ hat_id: 'acme', host_ids: ['dev'] }] }),
+      account({ id: 'codex:b', agent: 'codex', account: { label: 'ChatGPT Pro' }, pools: [{ ...week, meters: [{ ...week.meters[0], used_percent: 100, status: 'exceeded' }] }, { ...gone, state: 'available', meters: [{ meter_id: 'balance', unit: 'credits', remaining: 120 }] }], hats: [] }),
+      account({ id: 'codex:c', agent: 'codex', account: { label: 'ChatGPT Team' }, pools: [gone], hats: [] }),
+    ] }
+    render(<UsageTiles usage={usage} hats={HATS} hosts={null} hat="" now={NOW} />)
+    const plus = screen.getByRole('link', { name: 'ChatGPT Plus, 4% of Weekly limit used. Acme' })
+    expect(plus.querySelector('.ring')).toHaveClass('l1'); expect(plus).toHaveTextContent('4%')
+    fireEvent.mouseEnter(plus)
+    const card = await screen.findByRole('dialog', { name: 'ChatGPT Plus' })
+    expect(within(card).getAllByRole('meter').map(m => [m.getAttribute('aria-label'), m.getAttribute('aria-valuenow')])).toEqual([['Weekly limit', '4']])
+    expect(within(card).queryByText(/balanc|credits/i)).toBeNull()
+    fireEvent.keyDown(card, { key: 'Escape' })
+    // Credits left beside a reached limit: the ring is full, the card has the line.
+    const pro = screen.getByRole('link', { name: /^ChatGPT Pro, limit reached, works again \w.*, 120 credits left\.$/ })
+    expect(pro.querySelector('.ring')).toHaveClass('l4')
+    fireEvent.mouseEnter(pro)
+    const proCard = await screen.findByRole('dialog', { name: 'ChatGPT Pro' })
+    expect(within(proCard).getByText('Full')).toBeVisible()
+    expect(within(proCard).getByText('Credits: 120 left')).toBeVisible()
+    expect(within(proCard).queryByRole('meter', { name: /balance|credits/i })).toBeNull()
+    fireEvent.keyDown(proCard, { key: 'Escape' })
+    // No limit and no credits: the account's state, red and in words.
+    const team = screen.getByRole('link', { name: 'ChatGPT Team, no credits left.' })
+    expect(team.querySelector('.ring')).toHaveClass('l4'); expect(team).toHaveTextContent('Empty'); expect(team).not.toHaveTextContent('—')
+    fireEvent.mouseEnter(team)
+    const teamCard = await screen.findByRole('dialog', { name: 'ChatGPT Team' })
+    expect(within(teamCard).getByText('No credits left')).toBeVisible()
+    expect(within(teamCard).queryByRole('meter')).toBeNull()
+  })
   it('renders nothing without accounts', () => {
     const { container } = render(<UsageTiles usage={{ ...USAGE, accounts: [] }} hats={HATS} hosts={null} hat="" now={NOW} />)
     expect(container).toBeEmptyDOMElement()

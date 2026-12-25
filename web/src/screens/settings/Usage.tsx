@@ -13,7 +13,7 @@ import { useSessionScope } from '../../components/SessionScope'
 import { Button, HatChip } from '../../components/ui'
 import type { AccountUsage, HatAccount, HatItem, HostItem, QuotaRead, UsageAccounts } from '../../generated/protocol'
 import { useResource } from '../../hooks/useResource'
-import { accountTitle, agentName, meters, planWord, reportedAgo, resetWhen, warning } from '../../lib/accountUsage'
+import { accountTitle, agentName, meters, planWord, reportedAgo, resetWhen, shownBalance, warning } from '../../lib/accountUsage'
 import { safeColour } from '../../lib/manage'
 import { Text, visible } from '../../lib/text'
 import { Callout, SettingsPage } from './shared'
@@ -111,10 +111,11 @@ function Card({ account, hatOf, hostName, now }: { account: AccountUsage; hatOf:
   const rows = meters(account, now)
   const names = account.hats.map(h => visible(hatOf(h.hat_id)?.name ?? 'Unknown hat'))
   const warn = warning(account, names, now)
+  const credits = shownBalance(account)
   return <section className="ui-group use-card" aria-label={title}>
     <div className="use-card-h"><h2>{title}{account.account.email && <small>{account.account.email}</small>}</h2><span>Reported {reportedAgo(account.reported_at, now)}</span></div>
     {warn && <Callout kind="fail">{warn}</Callout>}
-    {rows.length === 0 && <p className="use-none">No limit read yet. Refresh asks the host again.</p>}
+    {rows.length === 0 && !credits && <p className="use-none">No limit read yet. Refresh asks the host again.</p>}
     {rows.length > 0 && <div className="use-grid">{rows.map(m => {
       const pct = Math.round(m.percent ?? 0), when = resetWhen(m.resetsAt, now)
       if (m.renewed) return <span key={`${m.pool.pool_id}/${m.meter.meter_id}`} className="use-m">
@@ -128,6 +129,7 @@ function Card({ account, hatOf, hostName, now }: { account: AccountUsage; hatOf:
         {when && <span className="use-r">{m.exceeded ? 'Works again' : 'Resets'} {when}</span>}
       </span>
     })}</div>}
+    {credits && <p className={'use-bal' + (credits.exhausted ? ' use-v l4' : '')}>{credits.exhausted ? 'No credits left' : credits.line}</p>}
     {account.hats.length > 0 && <div className="use-hats-foot">{account.hats.map(h => { const hat = hatOf(h.hat_id); return <span key={h.hat_id} className="ui-row-desc"><HatChip colour={safeColour(hat?.colour ?? '')}>{visible(hat?.name ?? 'Unknown hat')}</HatChip><span>on {h.host_ids.map(hostName).join(', ')}</span></span> })}</div>}
   </section>
 }

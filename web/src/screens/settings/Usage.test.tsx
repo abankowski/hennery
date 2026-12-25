@@ -162,6 +162,30 @@ describe('the Usage page', () => {
       vi.useRealTimers()
     }
   })
+  it('shows a balance as a line, never as a meter, and the credits as the state of an account with no other limit', async () => {
+    // Artur's report of 2026-12-25: Codex at 4% of the week with no bought
+    // credits, as codex-acp 2.18.0 reports it.
+    const gone = { pool_id: 'credits', label: 'Credits', state: 'exhausted', meters: [{ meter_id: 'balance', unit: 'credits', remaining: 0, status: 'exceeded' }] }
+    const week = { pool_id: 'codex', meters: [{ meter_id: 'primary', label: 'Weekly limit', used_percent: 4, window: 'P7D', resets_at: at(72) }] }
+    const usage: UsageAccounts = { ...USAGE, accounts: [
+      { id: 'codex:me@example.com', agent: 'codex', account: { label: 'ChatGPT Plus', email: 'me@example.com' }, pools: [week, gone], reported_at: at(-1 / 60), hats: [{ hat_id: PERSONAL.id, host_ids: ['host-1'] }] },
+      { id: 'codex:pro', agent: 'codex', account: { label: 'ChatGPT Pro' }, pools: [week, { ...gone, state: 'available', meters: [{ meter_id: 'balance', unit: 'credits', remaining: 120 }] }], reported_at: at(-1 / 60), hats: [] },
+      { id: 'codex:team', agent: 'codex', account: { label: 'ChatGPT Team' }, pools: [gone], reported_at: at(-1 / 60), hats: [{ hat_id: WORK.id, host_ids: ['host-1'] }] },
+    ] }
+    open('/settings/usage', { 'GET /api/usage/accounts': json(200, usage), [REFRESH]: json(200, { ...usage, reads: [] }) })
+    const plus = await screen.findByRole('region', { name: 'ChatGPT Plus' })
+    expect(within(plus).getAllByRole('meter').map(m => [m.getAttribute('aria-label'), m.getAttribute('aria-valuenow')])).toEqual([['Week', '4']])
+    expect(within(plus).getByText('4%')).toBeVisible()
+    expect(within(plus).queryByText(/balanc|credits|Limit reached/i)).toBeNull()
+    const pro = screen.getByRole('region', { name: 'ChatGPT Pro' })
+    expect(within(pro).getAllByRole('meter')).toHaveLength(1)
+    expect(within(pro).getByText('Credits: 120 left')).toBeVisible()
+    const team = screen.getByRole('region', { name: 'ChatGPT Team' })
+    expect(within(team).queryByRole('meter')).toBeNull()
+    expect(within(team).getByText('No credits left')).toBeVisible()
+    expect(within(team).getByText('No credits left. New work in Work waits.')).toBeVisible()
+    expect(within(team).queryByText(/No limit read yet/)).toBeNull()
+  })
   it('says so when no account has reported, and when the read fails', async () => {
     const empty = { ...USAGE, accounts: [], hats: [], hosts_without_quota: [] }
     open('/settings/usage', { 'GET /api/usage/accounts': json(200, empty), [REFRESH]: json(200, empty) })
