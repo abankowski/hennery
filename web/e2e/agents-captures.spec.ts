@@ -11,9 +11,9 @@ import type { AgentReport, HostItem } from '../src/generated/protocol'
 
 const captures = process.env.HENNERY_AGENTS_CAPTURES
 const ts = '2026-10-20T14:10:00Z'
-type Screen = 'grok-off' | 'grok-setup' | 'grok-fail' | 'codex-off' | 'agent-all' | 'settings-hosts' | 'settings-phone'
+type Screen = 'grok-off' | 'grok-setup' | 'grok-turned-off' | 'grok-fail' | 'codex-off' | 'agent-all' | 'settings-hosts' | 'settings-phone'
 const SHOTS: [Screen, number, 'light' | 'dark'][] = [
-  ['grok-off', 1280, 'light'], ['grok-setup', 1280, 'light'], ['grok-setup', 1280, 'dark'], ['grok-fail', 1280, 'light'], ['grok-setup', 390, 'light'],
+  ['grok-off', 1280, 'light'], ['grok-setup', 1280, 'light'], ['grok-setup', 1280, 'dark'], ['grok-turned-off', 1280, 'light'], ['grok-fail', 1280, 'light'], ['grok-setup', 390, 'light'],
   ['codex-off', 1280, 'light'], ['agent-all', 1280, 'light'], ['settings-hosts', 1280, 'light'], ['settings-hosts', 390, 'light'], ['settings-phone', 390, 'light'],
 ]
 
@@ -27,8 +27,10 @@ function hostsOf(screen: Screen): HostItem[] {
   const robot = host('robot', 'robot-dev', 'linux', { connected: false, last_seen_at: '2026-10-20T17:20:00Z', default_hat_id: 'robot', host_version: '0.16.2', capabilities: ['images', 'resolve_path', 'mcp_servers'], agents: undefined, agents_fixed: undefined, agents_reported_at: undefined })
   switch (screen) {
     case 'grok-off': return [host('dev', 'dev-box', 'linux', { agents: [...base, grokOff] }), host('studio', 'studio', 'darwin-arm64', { agents: [...base, grokOff], default_hat_id: 'private' }), robot]
-    case 'grok-setup': return [
-      host('dev', 'dev-box', 'linux', { agents: [...base, report('grok', { enabled: false, state: 'downloading', launchable: false, auth: 'unknown', download_size: 62 * 1024 * 1024, progress: { done: 38 * 1024 * 1024, total: 62 * 1024 * 1024 } })] }),
+    // A first download as the host reports it: `enabled` is the switch
+    // it lands with (true; false once turned off meanwhile).
+    case 'grok-setup': case 'grok-turned-off': return [
+      host('dev', 'dev-box', 'linux', { agents: [...base, report('grok', { enabled: screen === 'grok-setup', state: 'downloading', launchable: false, auth: 'unknown', download_size: 62 * 1024 * 1024, progress: { done: 38 * 1024 * 1024, total: 62 * 1024 * 1024 } })] }),
       host('studio', 'studio', 'darwin-arm64', { agents: [...base, report('grok', { auth: 'missing' })], default_hat_id: 'private' }),
       robot,
     ]
