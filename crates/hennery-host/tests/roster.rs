@@ -424,3 +424,74 @@ async fn a_program_behind_its_pin_runs_and_is_upgraded_after_the_start() {
     );
     assert_eq!(agents::switches(&host).unwrap().get("grok"), Some(&true));
 }
+
+/// Turned off while a newer pinned version downloads: the switch is
+/// recorded at once (the installed version is launchable, so nothing waits
+/// for the landing), new sessions are refused, and the download finishes
+/// with the program off. On again then needs no download.
+#[tokio::test]
+async fn an_off_during_an_upgrade_download_is_recorded_at_once() {
+    let server = Server::start().await;
+    let old = Fixture::new("1.0.0").with_program("grok", "1.0.100");
+    let new = Fixture::new("1.0.0").with_program("grok", "1.0.116");
+    old.serve(&server);
+    let (_dir, layout) = data_dir();
+    let host = host_dir(&layout);
+    hennery_host::runtime::programs::install(
+        &layout,
+        "grok",
+        &old.manifest.programs["grok"],
+        here(),
+        &server.sources(),
+        &|_| {},
+    )
+    .await
+    .unwrap();
+    agents::set_switch(&host, "grok", true).unwrap();
+    new.serve(&server);
+    server.delay(&tarball_path(&new, "grok"), Duration::from_millis(600));
+    let roster = managed_roster(&host, &new, &server);
+    let (uplink, mut replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    roster.attach(uplink);
+    roster.asked();
+    roster.start_upgrades();
+    let agents = next_agents(&mut replies).await;
+    let grok = agents.iter().find(|a| a.agent == "grok").unwrap();
+    assert!(
+        grok.state == AgentState::Downloading && grok.enabled && grok.launchable,
+        "{grok:?}"
+    );
+    roster.switch("grok", false).unwrap();
+    assert_eq!(agents::switches(&host).unwrap().get("grok"), Some(&false));
+    assert!(roster.is_off("grok"));
+    let off = loop {
+        let agents = next_agents(&mut replies).await;
+        let grok = agents.iter().find(|a| a.agent == "grok").unwrap().clone();
+        assert!(!grok.enabled && !grok.launchable, "{grok:?}");
+        if grok.state == AgentState::Off {
+            break grok;
+        }
+        assert_eq!(grok.state, AgentState::Downloading, "{grok:?}");
+    };
+    assert_eq!(off.version.as_deref(), Some("1.0.116"), "{off:?}");
+    assert_eq!(agents::switches(&host).unwrap().get("grok"), Some(&false));
+    // On again: the pinned version is installed, nothing is downloaded.
+    let downloads = server
+        .requests()
+        .iter()
+        .filter(|(p, _)| p == &tarball_path(&new, "grok"))
+        .count();
+    roster.switch("grok", true).unwrap();
+    let agents = next_agents(&mut replies).await;
+    let grok = agents.iter().find(|a| a.agent == "grok").unwrap();
+    assert!(grok.state == AgentState::Ready && grok.launchable, "{grok:?}");
+    assert_eq!(grok.version.as_deref(), Some("1.0.116"));
+    assert_eq!(
+        server
+            .requests()
+            .iter()
+            .filter(|(p, _)| p == &tarball_path(&new, "grok"))
+            .count(),
+        downloads
+    );
+}

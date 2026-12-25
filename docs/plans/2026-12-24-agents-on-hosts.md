@@ -69,7 +69,8 @@ not as the exact revision.
    Codex, with no words of its own. "Isolation by observation" (Grok reports
    what it loaded in `_x.ai/mcp/server_status`) is out of scope.
 4. **Plan limits: yes, as an extension.** `_x.ai/billing` answers
-   `config.creditUsagePercent`, `currentPeriod {type, start, end}`,
+   `config.creditUsagePercent`, `currentPeriod {type, start, end}` (the type an
+   enum name such as `USAGE_PERIOD_TYPE_WEEKLY`, seen live),
    `prepaidBalance`, `billingPeriodStart/End` and `subscription_tier`
    (signed out: `-32000 Authentication required`). No `quota/status` or
    `auth/status` method of the adapters' kind, and `grok usage` without a
@@ -139,6 +140,12 @@ None of this undermines the design; the "not known yet" line of §9.1 stands.
   Hosts page and "Use X instead" while a newer pinned one downloads or
   failed to. During a first download the report is `downloading` with the
   switch it lands with (`enabled`), off at once when turned off meanwhile.
+- **A switch during a download.** A first download (nothing launchable
+  yet) takes the switch once it lands; a switch that arrives while the
+  landing is being written is taken right after, so none is lost. An
+  upgrade download (an installed version runs meanwhile) records an off
+  at once: new sessions are refused, the download finishes with the
+  program off, and a failed download leaves it off.
 - **Sign-in as seen.** A start refused as `agent_not_logged_in`, or a turn
   ended for `auth_required` (an expired login shows at the first prompt,
   not at a resume), means not signed in; a completed turn means signed in;

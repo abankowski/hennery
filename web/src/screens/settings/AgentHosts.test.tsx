@@ -48,6 +48,7 @@ describe('an agent on no host', () => {
       devBox([grokOff()]),
       studio([grokOff()], { connected: false, last_seen_at: '2026-10-02T17:20:00Z' }),
       host({ host_id: 'old', name: 'robot-dev', host_version: '0.16.2', agents: undefined }),
+      host({ host_id: 'fresh', name: 'fresh', capabilities: ['resolve_path', 'agent_switch'], agents: undefined }),
     ])
     expect(await screen.findByRole('heading', { level: 1, name: 'Grok' })).toBeVisible()
     expect(await screen.findByText('The coding agent from xAI. Turn it on for each host where you want to use it.')).toBeVisible()
@@ -66,6 +67,11 @@ describe('an agent on no host', () => {
     expect(old).toHaveTextContent('Has Hennery 0.16.2. Update Hennery there first, then turn Grok on.')
     expect(within(old).getByText('Update needed')).toBeVisible()
     expect(toggle(old)).toBeDisabled()
+    // Can switch, but has not reported yet: not "Update needed".
+    const fresh = await row('fresh')
+    expect(fresh).toHaveTextContent('Asking the host where Grok stands.')
+    expect(within(fresh).getByText('Asking')).toBeVisible()
+    expect(toggle(fresh)).toBeDisabled()
     const next = screen.getByRole('region', { name: 'What happens when you turn it on' })
     expect(within(next).getAllByRole('listitem').map(li => li.textContent)).toEqual([
       'The host downloads Grok and checks the file. Running sessions are not interrupted.',

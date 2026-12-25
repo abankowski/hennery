@@ -33,6 +33,7 @@ type RowState =
   | { kind: 'fixed'; report: AgentReport | undefined }
   | { kind: 'off' }
   | { kind: 'downloading'; report: AgentReport }
+  | { kind: 'waiting' }
   | { kind: 'failed'; report: AgentReport }
   | { kind: 'sign-in'; report: AgentReport }
   | { kind: 'ready'; report: AgentReport }
@@ -41,7 +42,10 @@ export function rowState(host: HostItem, agent: string): RowState {
   const report = host.agents?.find(r => r.agent === agent)
   if (!host.connected) return { kind: 'offline' }
   if (host.agents_fixed) return { kind: 'fixed', report }
-  if (!host.capabilities.includes('agent_switch') || !host.agents) return { kind: 'old' }
+  if (!host.capabilities.includes('agent_switch')) return { kind: 'old' }
+  // Can switch, but has not reported yet: its first connection since the
+  // update, the collector is asking it.
+  if (!host.agents) return { kind: 'waiting' }
   // A first download runs before the switch is recorded: the host reports
   // it as downloading with the switch it will land with.
   if (report?.state === 'downloading') return { kind: 'downloading', report }
@@ -167,7 +171,7 @@ function HostRow({ agent, host, busy, using, onSwitch, onChecked }: {
   const on = state.kind === 'sign-in' || state.kind === 'ready' || ((state.kind === 'downloading' || state.kind === 'failed' || state.kind === 'fixed') && state.report?.enabled === true) || (state.kind === 'offline' && reportsOf(host).some(r => r.agent === agent && r.enabled))
   // A version runs while a newer one is downloaded, or failed to be.
   const runs = (state.kind === 'downloading' || state.kind === 'failed') && state.report.launchable
-  const disabled = busy || state.kind === 'offline' || state.kind === 'old' || state.kind === 'fixed'
+  const disabled = busy || state.kind === 'offline' || state.kind === 'old' || state.kind === 'waiting' || state.kind === 'fixed'
   const seen = host.last_seen_at ? `last seen ${whenLabel(host.last_seen_at)}` : 'never connected'
   let line: ReactNode, chip: ReactNode = null, extra: ReactNode = null
   switch (state.kind) {
@@ -178,6 +182,10 @@ function HostRow({ agent, host, busy, using, onSwitch, onChecked }: {
     case 'old':
       line = <>Has Hennery <Text>{host.host_version}</Text>. Update Hennery there first, then turn {name} on.</>
       chip = statusChip('warn', 'shield-exclamation', 'Update needed')
+      break
+    case 'waiting':
+      line = <>Asking the host where {name} stands.</>
+      chip = statusChip('idle', 'arrow-path', 'Asking')
       break
     case 'fixed':
       line = <>{platform}, online. Started with its own agent commands: {on ? `${name} is on there` : `${name} is not among them`}, and the switch does nothing.</>

@@ -410,20 +410,38 @@ impl Roster {
                 message: format!("{agent} is not an agent this host's Hennery pins"),
             });
         }
-        let installed = {
+        let (installed, downloading) = {
             let mut state = self.lock();
-            // A download under way: the switch is taken once it lands.
+            let launchable = state.agents.agents.contains_key(agent);
+            let mut downloading = false;
             if let Some(Switching::Downloading { pending, .. }) = state.switching.get_mut(agent) {
                 *pending = Some(enabled);
-                return Ok(());
+                downloading = true;
+                // A first download: the switch is taken once it lands. An
+                // installed version being upgraded runs meanwhile, so its
+                // switch is recorded now, below.
+                if !launchable {
+                    return Ok(());
+                }
             }
-            state.agents.standings.get(agent).is_some_and(|s| s.installed)
+            (
+                state.agents.standings.get(agent).is_some_and(|s| s.installed),
+                downloading,
+            )
         };
-        if enabled && !installed {
+        if enabled && !installed && !downloading {
             let Some((program, _)) = Platform::current().and_then(|p| programs::pinned(manifest, agent, p)) else {
+                // A set adapter can only be missing with its set.
+                let message = if manifest.adapters.contains_key(agent) {
+                    format!(
+                        "{agent} comes with the adapter set, which is not installed on this host: run `hennery host adapters update` there"
+                    )
+                } else {
+                    format!("{agent} has no program for this platform")
+                };
                 return Err(Refused {
                     code: "switch_failed",
-                    message: format!("{agent} has no program for this platform"),
+                    message,
                 });
             };
             let Some(sources) = managed.sources.clone() else {
@@ -442,7 +460,13 @@ impl Roster {
                 message: format!("{err:#}"),
             });
         }
-        self.lock().switching.remove(agent);
+        // A failed download is forgotten; one under way goes on.
+        {
+            let mut state = self.lock();
+            if matches!(state.switching.get(agent), Some(Switching::Failed(_))) {
+                state.switching.remove(agent);
+            }
+        }
         self.reload(&managed);
         self.changed();
         Ok(())
@@ -534,11 +558,22 @@ impl Roster {
                 // The switch is recorded only now, so a download that failed
                 // left the host as it was; turned off meanwhile, the
                 // program is installed but stays off.
-                let on = pending.unwrap_or(true);
+                let mut on = pending.unwrap_or(true);
                 if let Err(err) = agents::set_switch(&managed.data_dir, &agent, on) {
                     return self.install_failed(&managed, &agent, format!("{err:#}"));
                 }
-                self.lock().switching.remove(&agent);
+                // A switch that came while the file was written is taken
+                // now, with the entry gone, so none is lost.
+                if let Some(Switching::Downloading {
+                    pending: Some(late), ..
+                }) = self.lock().switching.remove(&agent)
+                    && late != on
+                {
+                    if let Err(err) = agents::set_switch(&managed.data_dir, &agent, late) {
+                        return self.install_failed(&managed, &agent, format!("{err:#}"));
+                    }
+                    on = late;
+                }
                 self.reload(&managed);
                 self.changed();
                 // On and launchable: the host checks the sign-in once now.

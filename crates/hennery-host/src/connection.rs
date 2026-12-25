@@ -252,6 +252,9 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
                     tracing::warn!(error = %err, "collector connection ended");
                 }
             }
+            // The collector that asked for the agents is gone: nothing is
+            // queued for the next one until it asks itself.
+            cfg.roster.new_connection();
             let sample = jitter_sample(backoff, cfg.reconnect_min);
             tokio::time::sleep(reconnect_delay(backoff, cfg.reconnect_min, sample, retry_after)).await;
             backoff = (backoff * 2).min(cfg.reconnect_max);
@@ -615,6 +618,8 @@ fn attached_sessions(uplink: &Uplink, sessions: &Sessions) -> Result<Vec<Attache
     let live: Vec<(String, SessionHandle)> = {
         let mut map = sessions.lock().expect("sessions lock");
         map.handles.retain(|_, handle| !handle.is_ended());
+        let SessionMap { handles, agents, .. } = &mut *map;
+        agents.retain(|id, _| handles.contains_key(id));
         map.handles.iter().map(|(id, h)| (id.clone(), h.clone())).collect()
     };
     let mut out = Vec::new();
