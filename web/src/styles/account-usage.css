@@ -36,7 +36,11 @@ a.use-dot:hover { background:var(--hn-hover); color:var(--hn-fg-1); }
 
 .meter.none { background:repeating-linear-gradient(90deg, var(--hn-line) 0 4px, transparent 4px 8px); }
 
-/* The page. */
+/* The page. The Refresh button keeps one width through "Refreshing…";
+   the status line under the head keeps its height, so nothing moves. */
+.use-refresh { min-width:6.5em; }
+.use-status { margin:-8px 0 0; min-height:18px; font:400 13px/18px var(--font-body); color:var(--hn-fg-3); }
+.use-status.fail { color:var(--st-fail-fg); }
 .use-card { display:flex; flex-direction:column; gap:16px; min-width:0; padding:16px 20px; }
 .use-card-h { display:flex; flex-wrap:wrap; align-items:baseline; justify-content:space-between; gap:4px 16px; }
 .use-card-h h2 { margin:0; font:600 15px/20px var(--font-display); color:var(--hn-fg-1); }
