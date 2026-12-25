@@ -118,7 +118,7 @@ impl Selection {
             .context("the managed runtime supports macOS on Apple silicon and Linux on x86-64 or arm64 only")?;
         Self::new(
             &Manifest::embedded(),
-            &Manifest::hash_of(manifest::EMBEDDED),
+            &Manifest::hash_of(&Manifest::embedded_text()),
             platform,
             skip_cli,
         )
@@ -254,6 +254,10 @@ impl Layout {
     }
     pub fn downloads(&self) -> PathBuf {
         self.adapters().join("downloads")
+    }
+    /// The programs an owner turned on (`programs.rs`).
+    pub fn programs(&self) -> PathBuf {
+        self.adapters().join("programs")
     }
     pub fn runtimes(&self) -> PathBuf {
         self.root.join("runtimes")
@@ -1005,7 +1009,7 @@ async fn try_lock_install(layout: &Layout) -> Result<Option<std::fs::File>> {
 }
 
 /// Take the install lock, saying so if another install holds it.
-async fn lock_install(layout: &Layout, progress: &(dyn Fn(&str) + Sync)) -> Result<std::fs::File> {
+pub(super) async fn lock_install(layout: &Layout, progress: &(dyn Fn(&str) + Sync)) -> Result<std::fs::File> {
     let file = open_install_lock(layout)?;
     if flock(&file, libc::LOCK_EX | libc::LOCK_NB)? {
         return Ok(file);
@@ -1034,7 +1038,7 @@ fn flock(file: &std::fs::File, operation: libc::c_int) -> Result<bool> {
     }
 }
 
-fn write_synced(path: &Path, contents: &[u8]) -> Result<()> {
+pub(super) fn write_synced(path: &Path, contents: &[u8]) -> Result<()> {
     use std::io::Write;
     let mut file = std::fs::File::create(path).with_context(|| format!("create {}", path.display()))?;
     file.write_all(contents)?;

@@ -149,6 +149,8 @@ impl CatalogProbes {
         let indexed = crate::session::probe_catalog(&command, cwd, profile, self.timeout)
             .await
             .map_err(|error| {
+                // The cause stays here: what leaves is one of a few words.
+                tracing::debug!(%agent, error = %format!("{error:#}"), "catalog probe failed");
                 anyhow::anyhow!(if error
                     .downcast_ref::<crate::session::StartError>()
                     .is_some_and(|error| error.is_auth_required())

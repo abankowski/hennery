@@ -154,6 +154,9 @@ pub(crate) struct Driver {
     /// `quota/status`), and `auth.status` (`auth/status`).
     quota_advertised: Arc<std::sync::atomic::AtomicBool>,
     auth_status_advertised: Arc<std::sync::atomic::AtomicBool>,
+    /// The adapter is Grok Build (`_meta.grokShell` in `initialize`): its
+    /// plan usage is read from `_x.ai/billing` (redesign 2026-12 §9.1).
+    billing_advertised: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Driver {
@@ -171,7 +174,13 @@ impl Driver {
             root_session: Arc::default(),
             quota_advertised: Arc::default(),
             auth_status_advertised: Arc::default(),
+            billing_advertised: Arc::default(),
         }
+    }
+
+    /// Whether the adapter answers Grok's `_x.ai/billing` (stage 4b).
+    pub fn billing_advertised(&self) -> bool {
+        self.billing_advertised.load(Ordering::SeqCst)
     }
 
     /// Whether the adapter advertised `quota/status` and `auth/status`
@@ -514,6 +523,8 @@ impl Driver {
         let (quota, auth_status) = crate::quota::advertised(&response);
         self.quota_advertised.store(quota, Ordering::SeqCst);
         self.auth_status_advertised.store(auth_status, Ordering::SeqCst);
+        self.billing_advertised
+            .store(crate::quota::grok_advertised(&response), Ordering::SeqCst);
         if !matches!(selected, 1 | 2)
             || (!self.prefer_v2 && selected != 1)
             || (self.prefer_v2 && !self.allow_v1 && selected != 2)

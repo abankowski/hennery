@@ -12,6 +12,7 @@ mod healthcheck;
 mod inherit;
 mod lock;
 mod log;
+mod login;
 mod oauth_callback;
 mod revoked;
 mod runtime;
@@ -83,6 +84,9 @@ enum HostCommand {
         #[command(subcommand)]
         command: runtime::AdaptersCommand,
     },
+    /// Sign an agent in, in this terminal, with the program the host runs
+    /// (redesign 2026-12 §9.1). Hennery sees none of it.
+    Login(login::LoginArgs),
 }
 
 #[derive(Args)]
@@ -413,6 +417,9 @@ async fn main() -> std::process::ExitCode {
         Command::Host {
             command: HostCommand::Adapters { command },
         } => runtime::run(command).await.map(|()| std::process::ExitCode::SUCCESS),
+        Command::Host {
+            command: HostCommand::Login(args),
+        } => login::run(args),
         Command::Up(args) => run_up(args).await,
         Command::Admin(args) => admin::run(args).await.map(|()| std::process::ExitCode::SUCCESS),
         Command::Service(args) => service::run(args),
@@ -937,10 +944,13 @@ async fn run_host(args: HostArgs) -> Result<std::process::ExitCode> {
     // A `--agent` command is a generic agent (ACP core §6): no profile.
     // With `--agent`, no app-server either: a Codex forget takes the
     // fallback.
-    let (agents, profiles, codex_app_server, _set_in_use) = if args.agents.is_empty() {
+    let (roster, _set_in_use) = if args.agents.is_empty() {
         runtime::default_agents(&data_dir, &args.mirrors).await
     } else {
-        (args.agents.into_iter().collect(), Default::default(), None, None)
+        (
+            hennery_host::roster::Roster::fixed(args.agents.into_iter().collect(), Default::default(), None),
+            None,
+        )
     };
     // The pairing's collector, as `host join` takes it again: never a
     // `--collector-url` override (development only).
@@ -956,9 +966,7 @@ async fn run_host(args: HostArgs) -> Result<std::process::ExitCode> {
     cfg.trust = paired.trust;
     cfg.workspace_roots = workspace_roots;
     cfg.home = home;
-    cfg.agents = agents;
-    cfg.profiles = profiles;
-    cfg.codex_app_server = codex_app_server;
+    cfg.roster = roster;
     cfg.idle_timeout = std::time::Duration::from_secs(args.idle_timeout_secs);
     // On SIGINT/SIGTERM, and on a revoke, the host stops its connection and
     // waits (bounded) for every session actor to SIGTERM its adapter's group

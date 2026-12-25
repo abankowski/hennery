@@ -45,15 +45,12 @@ pub struct HostConfig {
     /// The key this host paired with; it signs every `hello` (ACP core §3.5).
     pub key: HostKey,
     pub data_dir: PathBuf,
-    pub agents: HashMap<String, AgentCommand>,
-    /// Each agent's profile (ACP core §6), from where it came: the
-    /// installed set's `claude` is `Claude` (`ClaudeOwnCli` with
-    /// `--use-cli`); an agent not listed, a `--agent` command, is `Generic`.
-    pub profiles: HashMap<String, Profile>,
-    /// The Codex CLI a forget runs `app-server` from (plan 9d decision 9):
-    /// the installed set's bundled one, or `--use-cli`'s. `None` (no set,
-    /// or `--agent`): a Codex forget takes the fallback.
-    pub codex_app_server: Option<AgentCommand>,
+    /// The agents this host launches, with each one's profile (ACP core
+    /// §6) and the Codex CLI a forget runs `app-server` from (plan 9d
+    /// decision 9): a fixed list for `--agent` commands, else the
+    /// installed set's, switched by the owner while the host runs
+    /// (redesign 2026-12 §9.1).
+    pub roster: crate::roster::Roster,
     pub reconnect_min: Duration,
     pub reconnect_max: Duration,
     pub ping_interval: Duration,
@@ -91,9 +88,7 @@ impl HostConfig {
             host_id: host_id.into(),
             key,
             data_dir,
-            agents: HashMap::new(),
-            profiles: HashMap::new(),
-            codex_app_server: None,
+            roster: crate::roster::Roster::default(),
             reconnect_min: Duration::from_millis(500),
             reconnect_max: Duration::from_secs(30),
             ping_interval: Duration::from_secs(15),
@@ -119,17 +114,12 @@ impl HostConfig {
 
     /// The profile of `agent` (`Generic` unless listed).
     pub fn profile(&self, agent: &str) -> Profile {
-        self.profiles.get(agent).copied().unwrap_or_default()
+        self.roster.profile(agent)
     }
 
     /// `hello.mcp_isolation`: every configured agent, isolated or not.
     pub fn mcp_isolation(&self) -> AgentIsolation {
-        AgentIsolation(
-            self.agents
-                .keys()
-                .map(|agent| (agent.clone(), self.profile(agent).mcp_isolation()))
-                .collect(),
-        )
+        self.roster.mcp_isolation()
     }
 
     /// Options for every session actor this host spawns.
@@ -154,6 +144,9 @@ struct SessionMap {
     idle_holds: HashSet<String>,
     /// Collector override retained across reconnects and actor restarts.
     idle_timeout_secs: Option<u32>,
+    /// The agent of each session attached on this host, for what its
+    /// start says of the agent's sign-in (redesign 2026-12 §9.1).
+    agents: HashMap<String, String>,
     /// Set by host shutdown when it takes `handles`: from then on no actor
     /// is spawned. A start or resume that was waiting behind an ending actor
     /// would otherwise attach an adapter that shutdown never sees, and that
@@ -184,6 +177,10 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
     std::fs::create_dir_all(&cfg.data_dir)?;
     let outbox = Outbox::open(&cfg.data_dir.join(crate::outbox::FILE))?;
     let (uplink, mut replies) = Uplink::new(outbox);
+    cfg.roster.attach(uplink.clone());
+    // A program switched on behind its pin is downloaded now, in the
+    // background; the start does not wait for it (redesign 2026-12 §9.1).
+    cfg.roster.start_upgrades();
     // Where each session's agent keeps its data (plan 9d B1).
     let homes = Arc::new(crate::agent_home::Registry::open(
         &cfg.data_dir.join(crate::agent_home::FILE),
@@ -197,6 +194,24 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
     let sessions: Sessions = Arc::new(Mutex::new(SessionMap::default()));
     // Outlives each connection, so its bounds hold across reconnects.
     let probes = Probes::default();
+    // A program that lands switched on is probed once for its sign-in,
+    // with the same probe as "Check again" (redesign 2026-12 §9.1).
+    {
+        let (catalogs, roster) = (probes.catalog.clone(), cfg.roster.clone());
+        let cwd = cfg.home.clone().unwrap_or_else(|| cfg.data_dir.clone());
+        cfg.roster.on_installed(Arc::new(move |agent, command, profile| {
+            let (catalogs, roster, cwd) = (catalogs.clone(), roster.clone(), cwd.clone());
+            tokio::spawn(async move {
+                match catalogs.operator_catalog(&agent, command, profile, cwd).await {
+                    Ok(_) => roster.auth_seen(&agent, hennery_proto::frames::AgentAuth::Ok),
+                    Err(error) if error.to_string() == "auth_required" => {
+                        roster.auth_seen(&agent, hennery_proto::frames::AgentAuth::Missing)
+                    }
+                    Err(error) => tracing::warn!(%agent, %error, "the sign-in check after the install did not answer"),
+                }
+            });
+        }));
+    }
     // Ends only when the collector says this host is revoked.
     let serve = async {
         let mut backoff = cfg.reconnect_min;
@@ -237,6 +252,9 @@ pub async fn run_until(cfg: HostConfig, shutdown: impl Future<Output = ()>) -> R
                     tracing::warn!(error = %err, "collector connection ended");
                 }
             }
+            // The collector that asked for the agents is gone: nothing is
+            // queued for the next one until it asks itself.
+            cfg.roster.new_connection();
             let sample = jitter_sample(backoff, cfg.reconnect_min);
             tokio::time::sleep(reconnect_delay(backoff, cfg.reconnect_min, sample, retry_after)).await;
             backoff = (backoff * 2).min(cfg.reconnect_max);
@@ -434,6 +452,7 @@ async fn handshake(
                 Capability::HookSets,
                 Capability::UnstableQuota,
                 Capability::WorkspacePrepare,
+                Capability::AgentSwitch,
             ]),
             mcp_isolation: announce.mcp_isolation,
             runtime_profiles: announce.runtime_profiles,
@@ -490,6 +509,8 @@ async fn connect_once(
     }
     let _cancel_catalogs = CancelCatalogs(probes.catalog.clone());
     let (cfg, transport) = configured;
+    // Nothing of the agents goes to this collector until it asks.
+    cfg.roster.new_connection();
     let (mut sink, mut stream, answer) = handshake(
         transport,
         &cfg.host_id,
@@ -497,11 +518,7 @@ async fn connect_once(
         Announce {
             workspace_roots: cfg.reported_roots(),
             mcp_isolation: cfg.mcp_isolation(),
-            runtime_profiles: cfg
-                .agents
-                .keys()
-                .map(|id| (id.clone(), cfg.profile(id).runtime_profile()))
-                .collect(),
+            runtime_profiles: cfg.roster.runtime_profiles(),
         },
         || attached_sessions(uplink, sessions),
         cfg.connect_timeout,
@@ -532,7 +549,11 @@ async fn connect_once(
 
     // Resend everything unacked, then tell the collector we are done.
     let mut sent: HashMap<String, u64> = HashMap::new();
-    send_pending(&mut sink, uplink, &mut sent).await?;
+    let seen = AuthSeen {
+        roster: &cfg.roster,
+        sessions,
+    };
+    send_pending(&mut sink, uplink, &mut sent, &seen).await?;
     send(&mut sink, &HostFrame::ResendComplete).await?;
 
     let mut ping = tokio::time::interval(cfg.ping_interval);
@@ -554,8 +575,8 @@ async fn connect_once(
                 proven = true;
                 *backoff = cfg.reconnect_min;
             }
-            _ = uplink.changed() => send_pending(&mut sink, uplink, &mut sent).await?,
-            Some(frame) = replies.recv() => send_reply(&mut sink, uplink, &mut sent, &frame).await?,
+            _ = uplink.changed() => send_pending(&mut sink, uplink, &mut sent, &seen).await?,
+            Some(frame) = replies.recv() => send_reply(&mut sink, uplink, &mut sent, &seen, &frame).await?,
             _ = ping.tick() => sink.send(Message::Ping(Default::default())).await?,
             _ = tokio::time::sleep_until(deadline) => bail!("no frame from collector within {:?}", cfg.read_timeout),
             msg = stream.next() => {
@@ -597,6 +618,8 @@ fn attached_sessions(uplink: &Uplink, sessions: &Sessions) -> Result<Vec<Attache
     let live: Vec<(String, SessionHandle)> = {
         let mut map = sessions.lock().expect("sessions lock");
         map.handles.retain(|_, handle| !handle.is_ended());
+        let SessionMap { handles, agents, .. } = &mut *map;
+        agents.retain(|id, _| handles.contains_key(id));
         map.handles.iter().map(|(id, h)| (id.clone(), h.clone())).collect()
     };
     let mut out = Vec::new();
@@ -654,11 +677,21 @@ fn attach(
     homes: &Arc<Registry>,
     req: AttachRequest,
 ) -> Result<()> {
-    let Some(command) = cfg.agents.get(&req.agent).cloned() else {
+    let Some(command) = cfg.roster.command(&req.agent) else {
+        // An agent the owner turned off is not unknown: no new session and
+        // no resume until it is on again (redesign 2026-12 §9.1).
+        let (code, message) = if cfg.roster.is_off(&req.agent) {
+            ("agent_off", format!("{} is turned off on this host", req.agent))
+        } else {
+            (
+                "unknown_agent",
+                format!("agent {} is not configured on this host", req.agent),
+            )
+        };
         uplink.reply(HostFrame::Error {
             request_id: req.request_id,
-            code: "unknown_agent".into(),
-            message: format!("agent {} is not configured on this host", req.agent),
+            code: code.into(),
+            message,
         });
         return Ok(());
     };
@@ -856,6 +889,7 @@ fn spawn_or_restart(
         Some(generation) => session::launch_delegated_in(uplink.clone(), launch, options, generation, req.roots),
         None => session::launch(uplink.clone(), launch, options),
     };
+    map.agents.insert(req.session_id.clone(), req.agent);
     map.handles.insert(req.session_id, handle);
 }
 
@@ -935,7 +969,7 @@ fn handle(
                 });
                 return Ok(());
             };
-            let Some(command) = cfg.agents.get(&agent).cloned() else {
+            let Some(command) = cfg.roster.command(&agent) else {
                 uplink.reply(HostFrame::Error {
                     request_id,
                     code: "unknown_agent".into(),
@@ -943,11 +977,12 @@ fn handle(
                 });
                 return Ok(());
             };
-            let (catalogs, profile, roots, uplink) = (
+            let (catalogs, profile, roots, uplink, roster) = (
                 probes.catalog.clone(),
                 cfg.profile(&agent),
                 cfg.workspace_roots.clone(),
                 uplink.clone(),
+                cfg.roster.clone(),
             );
             tokio::spawn(async move {
                 let result = tokio::select! {
@@ -963,6 +998,15 @@ fn handle(
                         .await
                 } } => result,
                 };
+                // What the probe said of the agent's sign-in (redesign
+                // 2026-12 §9.1, "Check again").
+                match &result {
+                    Ok(_) => roster.auth_seen(&agent, hennery_proto::frames::AgentAuth::Ok),
+                    Err(error) if error.to_string() == "auth_required" => {
+                        roster.auth_seen(&agent, hennery_proto::frames::AgentAuth::Missing)
+                    }
+                    Err(_) => {}
+                }
                 uplink.reply(match result {
                     Ok(catalog) => HostFrame::Catalog { request_id, catalog },
                     Err(error) => HostFrame::Error {
@@ -1236,6 +1280,27 @@ fn handle(
         // anything else, and only once no adapter of that hat runs; until
         // then, deferred. Idempotent: it comes after every handshake.
         CollectorFrame::ForgetHat { hat_id } => tracing::info!(%hat_id, "the collector purged a hat"),
+        // The owner's switches (redesign 2026-12 §9.1): a collector that
+        // asks hears of every change on this connection from now on.
+        CollectorFrame::ListAgents { request_id } => {
+            cfg.roster.asked();
+            uplink.reply(cfg.roster.frame(Some(request_id)));
+        }
+        CollectorFrame::SetAgent {
+            request_id,
+            agent,
+            enabled,
+        } => {
+            cfg.roster.asked();
+            match cfg.roster.switch(&agent, enabled) {
+                Ok(()) => uplink.reply(cfg.roster.frame(Some(request_id))),
+                Err(refused) => uplink.reply(HostFrame::Error {
+                    request_id,
+                    code: refused.code.into(),
+                    message: refused.message,
+                }),
+            }
+        }
         CollectorFrame::ForgetSession {
             request_id,
             agent,
@@ -1320,13 +1385,13 @@ fn forget(
         *map.forgetting.entry(f.agent_session_id.clone()).or_default() += 1;
     }
     let ctx = ForgetContext {
-        agents: cfg.agents.clone(),
+        agents: cfg.roster.commands(),
         data_dir: cfg.data_dir.clone(),
         home: cfg.home.clone(),
         hooks: crate::walk::Hooks::default(),
         // Looked up in the forget's blocking task, not here.
         account: None,
-        codex_app_server: cfg.codex_app_server.clone(),
+        codex_app_server: cfg.roster.codex_app_server(),
         codex_pin: crate::runtime::manifest::Manifest::embedded().codex_app_server,
         deadline: crate::forget::FORGET_DEADLINE,
     };
@@ -1369,32 +1434,84 @@ fn answer(
     }
 }
 
-async fn send_pending<S>(sink: &mut S, uplink: &Uplink, sent: &mut HashMap<String, u64>) -> Result<()>
+async fn send_pending<S>(
+    sink: &mut S,
+    uplink: &Uplink,
+    sent: &mut HashMap<String, u64>,
+    seen: &AuthSeen<'_>,
+) -> Result<()>
 where
     S: futures::Sink<Message> + Unpin,
     S::Error: std::error::Error + Send + Sync + 'static,
 {
     for frame in uplink.pending()? {
-        if let HostFrame::Session { session_id, seq, .. } = &frame {
+        if let HostFrame::Session { session_id, seq, body } = &frame {
             if sent.get(session_id).is_some_and(|last| seq <= last) {
                 continue;
             }
             sent.insert(session_id.clone(), *seq);
+            seen.observe(session_id, body);
         }
         send(sink, &frame).await?;
     }
     Ok(())
 }
 
+/// What a session says of its agent's sign-in (redesign 2026-12 §9.1): a
+/// start refused as `agent_not_logged_in`, or a turn ended for
+/// `auth_required` (an expired login shows at the first prompt, not at a
+/// resume), means not signed in; a turn that completed means signed in. A
+/// start alone proves nothing. Read as the facts go out, so a resent fact
+/// says it again, harmlessly.
+struct AuthSeen<'a> {
+    roster: &'a crate::roster::Roster,
+    sessions: &'a Sessions,
+}
+
+impl AuthSeen<'_> {
+    fn observe(&self, session_id: &str, body: &hennery_proto::frames::SessionBody) {
+        use hennery_proto::frames::{AgentAuth, SessionBody, TurnOutcome};
+        let auth = match body {
+            SessionBody::StartFailed { code, .. } if code == "agent_not_logged_in" => AgentAuth::Missing,
+            SessionBody::TurnEnded {
+                outcome: TurnOutcome::Failed,
+                stop_reason,
+                ..
+            } if stop_reason.as_deref() == Some("auth_required") => AgentAuth::Missing,
+            SessionBody::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                ..
+            } => AgentAuth::Ok,
+            _ => return,
+        };
+        let agent = self
+            .sessions
+            .lock()
+            .expect("sessions lock")
+            .agents
+            .get(session_id)
+            .cloned();
+        if let Some(agent) = agent {
+            self.roster.auth_seen(&agent, auth);
+        }
+    }
+}
+
 /// A reply, after every fact already in the outbox: the `select!` above is
 /// unbiased, so without this a `not_attached` rejection could overtake the
 /// `session_parked`/`session_closed` its actor emitted just before it.
-async fn send_reply<S>(sink: &mut S, uplink: &Uplink, sent: &mut HashMap<String, u64>, frame: &HostFrame) -> Result<()>
+async fn send_reply<S>(
+    sink: &mut S,
+    uplink: &Uplink,
+    sent: &mut HashMap<String, u64>,
+    seen: &AuthSeen<'_>,
+    frame: &HostFrame,
+) -> Result<()>
 where
     S: futures::Sink<Message> + Unpin,
     S::Error: std::error::Error + Send + Sync + 'static,
 {
-    send_pending(sink, uplink, sent).await?;
+    send_pending(sink, uplink, sent, seen).await?;
     send(sink, frame).await
 }
 
@@ -1588,9 +1705,15 @@ mod tests {
         };
         let (mut sink, mut wire) = futures::channel::mpsc::unbounded::<Message>();
         let mut sent = HashMap::new();
-        send_reply(&mut sink, &uplink, &mut sent, &reply).await.unwrap();
+        let roster = crate::roster::Roster::default();
+        let sessions: Sessions = Arc::default();
+        let seen = AuthSeen {
+            roster: &roster,
+            sessions: &sessions,
+        };
+        send_reply(&mut sink, &uplink, &mut sent, &seen, &reply).await.unwrap();
         // A fact already on the wire is not sent twice.
-        send_reply(&mut sink, &uplink, &mut sent, &reply).await.unwrap();
+        send_reply(&mut sink, &uplink, &mut sent, &seen, &reply).await.unwrap();
         drop(sink);
         let mut kinds = Vec::new();
         while let Some(Message::Text(text)) = wire.next().await {

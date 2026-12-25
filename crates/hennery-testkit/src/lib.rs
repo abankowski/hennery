@@ -60,6 +60,10 @@ pub struct FakeScript {
     /// Answer `session/new` with this JSON-RPC error code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub new_session_error: Option<i32>,
+    /// `new_session_error` only while this file does not exist: an agent
+    /// signed in later (its file made by the test).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_session_error_until: Option<String>,
     /// `new_session_error`'s message quotes the request's `mcpServers` (an
     /// adapter that echoes the config it refuses, plan 8c).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -453,6 +457,7 @@ impl Default for FakeScript {
             replay: Vec::new(),
             load_error: None,
             new_session_error: None,
+            new_session_error_until: None,
             new_session_error_echoes: false,
             prompt_error: None,
             config_error: None,

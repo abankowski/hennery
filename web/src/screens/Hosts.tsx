@@ -13,6 +13,8 @@ import { useSessionScope } from '../components/SessionScope'
 import { Button, Icon, type IconName } from '../components/ui'
 import type { HatItem, HostItem } from '../generated/protocol'
 import { useResource } from '../hooks/useResource'
+import { agentLabel } from '../lib/agent'
+import { agentsRunning } from '../lib/agents'
 import { HOST_STATE_LABEL, hostState, platformLabel, whenLabel, type HostState } from '../lib/manage'
 import { Text, visible } from '../lib/text'
 import { navigate, useLocation } from '../router'
@@ -189,6 +191,13 @@ export default function Hosts() {
  *  gone. */
 type Back = () => HTMLElement | null
 
+/** "Runs Claude, Codex": the agents on and ready there, from the host's
+ *  own report (redesign 2026-12 §9.1); none says so. */
+function runs(host: HostItem): string {
+  const agents = agentsRunning(host)
+  return agents.length > 0 ? `Runs ${agents.map(agentLabel).join(', ')}` : 'Runs no agent'
+}
+
 const STATUS: Record<HostState, { tone: string; icon: IconName | null }> = { online: { tone: 'run', icon: 'play-circle' }, offline: { tone: 'idle', icon: 'minus-circle' }, revoked: { tone: 'fail', icon: null } }
 
 interface RowProps {
@@ -261,6 +270,7 @@ function HostRow({ host, hats, hatName, sessions, onRename, onDefaultHat, onRevo
           <h2 id={titleId} ref={title} tabIndex={-1}><Text>{host.name}</Text></h2>
         )}
         <small title={platform === host.platform ? undefined : visible(host.platform)}><Text>{platform}</Text>, {since}</small>
+        {state !== 'revoked' && <small className="hr-agents">{runs(host)}</small>}
       </div>
       <span className={`ui-status ui-status-${STATUS[state].tone}`}>{STATUS[state].icon && <Icon name={STATUS[state].icon} size={12} />}{HOST_STATE_LABEL[state]}</span>
       <span className="hr-v"><Text>{host.host_version}</Text></span>

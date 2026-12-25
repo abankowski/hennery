@@ -25,6 +25,13 @@ type Catalogue = Arc<Mutex<Vec<SessionConfigOption>>>;
 
 #[tokio::main]
 async fn main() -> agent_client_protocol::Result<()> {
+    // As a real agent's program answers its first run after an install
+    // (`programs::install` runs it once with `--version`).
+    if std::env::args().skip(1).any(|arg| arg == "--version") {
+        println!("hennery-fake-acp {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+
     let script: FakeScript = std::env::var(SCRIPT_ENV)
         .ok()
         .map(|s| serde_json::from_str(&s).expect("valid fake script JSON"))
@@ -174,7 +181,11 @@ async fn main() -> agent_client_protocol::Result<()> {
                         write_stdout_line(line);
                     }
                     let id = script.session_id.clone().unwrap_or_else(|| "fake-session-1".into());
-                    match script.new_session_error {
+                    let gated = script
+                        .new_session_error_until
+                        .as_deref()
+                        .is_some_and(|path| std::path::Path::new(path).exists());
+                    match script.new_session_error.filter(|_| !gated) {
                         Some(code) => {
                             let message = if script.new_session_error_echoes {
                                 format!("scripted: {}", serde_json::to_string(&req.mcp_servers).unwrap())

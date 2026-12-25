@@ -32,6 +32,11 @@ export interface HostOptions {
   agent?: string
   /** More of the host's environment, which its agents inherit. */
   agentEnv?: NodeJS.ProcessEnv
+  /** No `--agent`: the managed runtime, with its packages served from
+   *  `registry` (a loopback URL) and a debug build's manifest from
+   *  `manifest` (redesign 2026-12 §9.1). The pinned set is not served, so
+   *  the host runs without it; a program the test serves can be turned on. */
+  managed?: { registry: string; manifest: string }
 }
 
 /** `hennery-fake-acp` as the agent `name`, following `script` (its
@@ -55,7 +60,7 @@ export function hostEnv(agentEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
       throw new Error(`a test host's agents may not be given ${key}`)
     }
   }
-  return { ...agentEnv, RUST_LOG: 'warn' }
+  return { ...agentEnv, RUST_LOG: process.env.E2E_HOST_RUST_LOG ?? 'warn' }
 }
 
 /** SIGTERM, then SIGKILL if it has not gone within 5 s. One that never
@@ -90,6 +95,11 @@ export function testHost(options: HostOptions = {}): TestHost {
   // and its data directory is the default under that home, as for anyone
   // who runs the command as the page shows it.
   const env = hostEnv(options.agentEnv)
+  // The host's own variables, not an agent's: a debug build's manifest for
+  // a managed host, and its log as a file under `E2E_HOST_LOG_DIR` when a
+  // run needs reading.
+  if (options.managed) env.HENNERY_ADAPTER_MANIFEST = options.managed.manifest
+  if (process.env.E2E_HOST_LOG_DIR) env.HENNERY_LOG_DIR = process.env.E2E_HOST_LOG_DIR
   const agent = options.agent ?? `stand-in=${BIN}`
   const children: ChildProcess[] = []
   let runner: ChildProcess | undefined
@@ -120,7 +130,10 @@ export function testHost(options: HostOptions = {}): TestHost {
     run() {
       // The default stand-in agent is never started (no session runs);
       // any path that exists will do, and the binary's own does everywhere.
-      const child = spawnHennery(['host', 'run', '--agent', agent], dir, env)
+      const args = options.managed
+        ? ['host', 'run', '--npm-registry', options.managed.registry, '--node-mirror', options.managed.registry]
+        : ['host', 'run', '--agent', agent]
+      const child = spawnHennery(args, dir, env)
       let stderr = ''
       child.stderr?.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
       child.once('error', (err) => console.error(`host run failed to start: ${err}`))

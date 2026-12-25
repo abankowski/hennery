@@ -8,6 +8,7 @@ import { authDevices } from '../api/device'
 import { hosts as listHosts } from '../api/manage'
 import { useClient } from '../app-client'
 import { LABEL, MENU_LABEL, PATH, settingsGroups, type View } from '../lib/views'
+import { hostsWith } from '../lib/agents'
 import { Link, navigate } from '../router'
 import SignOut from '../components/SignOut'
 import VersionInfo, { CollectorVersionContext } from '../components/VersionInfo'
@@ -41,11 +42,19 @@ function useStatusLines(views: readonly View[]): Partial<Record<View, string>> {
   }, [client, full])
   const r = reads.data
   const lines: Partial<Record<View, string>> = {
-    browser: 'Theme and notifications', claude: 'What a new Claude session starts with', codex: 'What a new Codex session starts with', mcp: 'Tools your agents can use',
+    browser: 'Theme and notifications', claude: 'What a new Claude session starts with', codex: 'What a new Codex session starts with', grok: 'What a new Grok session starts with', mcp: 'Tools your agents can use',
     skills: 'Instructions and commands for hosts', limits: 'Idle and child sessions', usage: 'How much of each plan is used',
   }
   if (r?.keys && r.devices) lines.settings = `${plural(r.keys.length, 'passkey')}, ${plural(r.devices.length, 'device')}`
-  if (r?.hosts) { const live = r.hosts.filter(h => !h.revoked_at); lines.hosts = `${live.filter(h => h.connected).length} of ${live.length} online` }
+  if (r?.hosts) {
+    const live = r.hosts.filter(h => !h.revoked_at); lines.hosts = `${live.filter(h => h.connected).length} of ${live.length} online`
+    // An agent on no host says so (redesign 2026-12 §9.1).
+    for (const agent of ['claude', 'codex', 'grok'] as const) {
+      const on = hostsWith(live, agent).length
+      if (on === 0) lines[agent] = 'Not on any host'
+      else if (agent === 'grok') lines.grok = `On ${plural(on, 'host')}`
+    }
+  }
   if (r?.grants) { const n = r.grants.filter(g => !g.revoked).length; lines.apps = n ? `${n} can use your sessions` : 'None connected' }
   if (r?.worktrees) { const n = r.worktrees.filter(w => w.state === 'blocked' && w.users === 0).length; lines.worktrees = n ? `${n} need${n === 1 ? 's' : ''} a decision` : 'Nothing to do' }
   if (version?.collector_version) lines.collector = version.collector_version

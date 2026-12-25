@@ -195,8 +195,9 @@ describe('SessionView: the footer of a session that is not running', () => {
   })
 
   it.each([
-    ['claude', 'Run `claude` in a terminal there and sign in (`/login`), then resume.'],
-    ['codex', 'Run `codex login` in a terminal there, then resume.'],
+    ['claude', 'Run `hennery host login claude` in a terminal there, sign in with your own account, then resume.'],
+    ['codex', 'Run `hennery host login codex` in a terminal there, sign in with your own account, then resume.'],
+    ['grok', 'Run `hennery host login grok` in a terminal there, sign in with your own account, then resume.'],
     ['my-agent', 'Sign the agent’s command-line tool in there, then resume. `hennery doctor` on that host checks it.'],
   ])('a failed %s session that is not logged in says how to log it in on its host, then offers Resume', async (agent, steps) => {
     const r = await show({ lifecycle: 'failed', failure_reason: 'agent_not_logged_in', agent })
@@ -404,7 +405,7 @@ describe('SessionView: a refused resume, in words', () => {
   it('agent_not_logged_in (the host’s 502) says how to log in on the host', async () => {
     const r = await refused(json({ code: 'agent_not_logged_in', message: 'm' }, 502))
     expect(text(r.alert)).toBe(
-      'The agent is not logged in on build-box. Run `claude` in a terminal there and sign in (`/login`), then resume.',
+      'The agent is not logged in on build-box. Run `hennery host login claude` in a terminal there, sign in with your own account, then resume.',
     )
   })
 

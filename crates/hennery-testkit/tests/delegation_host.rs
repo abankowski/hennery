@@ -758,11 +758,11 @@ async fn host_wire_routes_catalog_attach_and_fenced_prompt() {
         HostKey::from_seed([8; 32]),
         cwd.join("host"),
     );
-    cfg.agents.insert("chosen".into(), fake(script(), &cwd));
+    cfg.roster.add("chosen".into(), fake(script(), &cwd));
     let cancelled_pid = cwd.join("cancelled.pid");
     let disconnected_pid = cwd.join("disconnected.pid");
     for (agent, pid_file) in [("hanging", &cancelled_pid), ("hanging-disconnect", &disconnected_pid)] {
-        cfg.agents.insert(
+        cfg.roster.add(
             agent.into(),
             AgentCommand {
                 program: "sh".into(),
@@ -773,7 +773,7 @@ async fn host_wire_routes_catalog_attach_and_fenced_prompt() {
     }
     let mut signed_out = script();
     signed_out.new_session_error = Some(-32000);
-    cfg.agents.insert("signed-out".into(), fake(signed_out, &cwd));
+    cfg.roster.add("signed-out".into(), fake(signed_out, &cwd));
     cfg.workspace_roots = vec![cwd.clone()];
     cfg.git = Some(hennery_host::git::find_git().expect("git in dev shell"));
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();

@@ -8,7 +8,7 @@
 use base64::Engine;
 use hennery_host::runtime::download::Sources;
 use hennery_host::runtime::install::Layout;
-use hennery_host::runtime::manifest::{Adapter, File, Manifest, Node, NodeArchive, Platform};
+use hennery_host::runtime::manifest::{Adapter, File, Manifest, Node, NodeArchive, Platform, Program, ProgramFile};
 use sha2::{Digest, Sha256, Sha512};
 use std::collections::{BTreeMap, HashMap};
 use std::io::Write;
@@ -70,6 +70,8 @@ struct State {
     cut_once: HashMap<String, usize>,
     /// Paths answered with a redirect to this location.
     redirects: HashMap<String, String>,
+    /// Paths whose body is held back this long after the headers.
+    delays: HashMap<String, std::time::Duration>,
     /// How a `Range` request is answered.
     range: RangeMode,
     /// Every request: its path and its `Range` header.
@@ -99,6 +101,12 @@ impl Server {
 
     pub fn cut_once(&self, path: &str, after: usize) {
         self.state.lock().unwrap().cut_once.insert(path.to_string(), after);
+    }
+
+    /// Hold `path`'s body back for `delay` after its headers: a download
+    /// that takes a while, for what happens meanwhile.
+    pub fn delay(&self, path: &str, delay: std::time::Duration) {
+        self.state.lock().unwrap().delays.insert(path.to_string(), delay);
     }
 
     pub fn range_mode(&self, mode: RangeMode) {
@@ -142,7 +150,7 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
         .lines()
         .find_map(|l| l.strip_prefix("range: ").or_else(|| l.strip_prefix("Range: ")))
         .map(str::to_string);
-    let (body, cut, redirect, mode) = {
+    let (body, cut, redirect, mode, delay) = {
         let mut state = state.lock().unwrap();
         state.requests.push((path.clone(), range.clone()));
         let cut = state.cut_once.remove(&path);
@@ -151,6 +159,7 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
             cut,
             state.redirects.get(&path).cloned(),
             state.range,
+            state.delays.get(&path).copied(),
         )
     };
     if let Some(location) = redirect {
@@ -194,6 +203,9 @@ async fn serve(mut stream: tokio::net::TcpStream, state: Arc<Mutex<State>>) {
     }
     response.push_str("\r\n");
     let _ = stream.write_all(response.as_bytes()).await;
+    if let Some(delay) = delay {
+        tokio::time::sleep(delay).await;
+    }
     let end = cut.map_or(body.len(), |c| (from + c).min(body.len()));
     let _ = stream.write_all(&body[from..end]).await;
     let _ = stream.flush().await;
@@ -228,6 +240,7 @@ impl Fixture {
                 },
                 adapters: BTreeMap::new(),
                 codex_app_server: None,
+                programs: BTreeMap::new(),
             },
             bodies: BTreeMap::new(),
         };
@@ -328,6 +341,49 @@ impl Fixture {
         fixture
     }
 
+    /// With a program `agent` (redesign 2026-12 §9.1): one platform package
+    /// per platform holding `bin/<agent>.br`, the brotli-compressed
+    /// `program_body` script, started with `--stdio`.
+    pub fn with_program(mut self, agent: &str, version: &str) -> Self {
+        let body = program_body();
+        let br = program_br();
+        let mut platforms = BTreeMap::new();
+        for platform in Platform::ALL {
+            let key = platform.key();
+            let name = format!("@x/{agent}-{key}");
+            let tarball = tgz(&[
+                ("package/package.json", 0o644, b"{}".as_slice()),
+                (&format!("package/bin/{agent}.br"), 0o644, &br),
+            ]);
+            let rest = format!("{name}/-/{agent}-{key}-{version}.tgz");
+            platforms.insert(
+                key.to_string(),
+                ProgramFile {
+                    package: name.clone(),
+                    url: format!("https://registry.npmjs.org/{rest}"),
+                    integrity: sri(&tarball),
+                    archive_size: tarball.len() as u64,
+                    unpacked_size: 2 + br.len() as u64,
+                    compressed: format!("bin/{agent}.br"),
+                    sha256: hex::encode(Sha256::digest(&body)),
+                    size: body.len() as u64,
+                },
+            );
+            self.bodies.insert(format!("/npm/{rest}"), tarball);
+        }
+        self.manifest.programs.insert(
+            agent.to_string(),
+            Program {
+                package: format!("@x/{agent}"),
+                version: version.to_string(),
+                args: vec!["--stdio".into()],
+                platforms,
+            },
+        );
+        self.manifest.validate().unwrap();
+        self
+    }
+
     fn package(&mut self, path: &str, name: &str, version: &str, files: &[(&str, u32, &[u8])], cli: bool) -> File {
         let body = tgz(files);
         let rest = format!("{name}/-/{}-{version}.tgz", name.rsplit('/').next().unwrap());
@@ -367,6 +423,16 @@ impl Fixture {
     pub fn hash(&self) -> String {
         Manifest::hash_of(&self.manifest.to_json())
     }
+}
+
+/// A program's bytes: a script that answers `--version`.
+pub fn program_body() -> Vec<u8> {
+    b"#!/bin/sh\necho program\n".to_vec()
+}
+
+/// `program_body`, brotli-compressed (by Node's zlib, once).
+pub fn program_br() -> Vec<u8> {
+    hex::decode("0b0b8023212f62696e2f73680a6563686f2070726f6772616d0a03").unwrap()
 }
 
 /// The platform these tests run on.

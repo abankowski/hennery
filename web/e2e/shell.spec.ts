@@ -303,7 +303,7 @@ for (const width of [390, 1280]) for (const theme of ['light', 'dark'] as const)
     await capture('agent-placeholder')
     defaults = true
     await visual.goto(collector.origin + '/more')
-    await expect(more.getByRole('link')).toHaveCount(13)
+    await expect(more.getByRole('link')).toHaveCount(14) // with Claude, Codex and Grok (redesign 2026-12 §9.1)
     await more.getByRole('link', { name: /^Codex/ }).click()
     await expect(visual.getByRole('heading', { name: 'Codex', exact: true })).toBeVisible()
     await expect(visual.getByRole('region', { name: 'Codex for all hats', exact: true }).getByRole('heading', { name: 'For all hats', exact: true })).toBeVisible()

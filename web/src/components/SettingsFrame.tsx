@@ -4,7 +4,8 @@
 // page alone.
 import { useState, type ReactNode } from 'react'
 import { Link, navigate } from '../router'
-import { LABEL, MENU_LABEL, PATH, settingsGroups, type View } from '../lib/views'
+import { isAgentView, LABEL, MENU_LABEL, PATH, settingsGroups, type View } from '../lib/views'
+import { hostsWith } from '../lib/agents'
 import { Icon } from './ui'
 import { McpBadge } from './McpScope'
 import { NAV_ICON } from './NavigationRail'
@@ -17,11 +18,14 @@ import { HatDot } from '../screens/settings/shared'
 export function SettingsMenu({ views, current, hatId }: { views: readonly View[]; current: View | null; hatId?: string }) {
   const scope = useSessionScope()
   const [creating, setCreating] = useState(false)
+  // "Off" beside an agent on for no host (redesign 2026-12 §9.1): only once
+  // there is a host it could be on.
+  const live = (scope?.hosts ?? []).filter(h => !h.revoked_at)
   return <nav className="settings-menu" aria-label="Settings">
     {settingsGroups(views).map(group => <div key={group.title} className="settings-menu-group">
       <p className="nav-section-label">{group.title}</p>
       {group.items.map(view => view === 'hats' ? <HatsMenu key="hats" hats={scope?.hats ?? null} current={current === 'hats' ? hatId : undefined} onNew={() => setCreating(true)} />
-        : <Link key={view} to={PATH[view]} className={'nav-item' + (current === view ? ' on' : '')} aria-current={current === view ? 'page' : undefined}><Icon name={NAV_ICON[view]} size={18} /><span className="nav-label">{MENU_LABEL[view] ?? LABEL[view]}</span>{view === 'mcp' && <McpBadge />}</Link>)}
+        : <Link key={view} to={PATH[view]} className={'nav-item' + (current === view ? ' on' : '')} aria-current={current === view ? 'page' : undefined}><Icon name={NAV_ICON[view]} size={18} /><span className="nav-label">{MENU_LABEL[view] ?? LABEL[view]}</span>{view === 'mcp' && <McpBadge />}{isAgentView(view) && live.length > 0 && hostsWith(live, view).length === 0 && <span className="ag-off" title={`${LABEL[view]} is on no host`}>Off</span>}</Link>)}
     </div>)}
     {creating && <NewHatDialog hosts={scope?.hosts ?? null} onCreated={hat => { setCreating(false); scope?.reloadHats(); navigate(`/settings/hats/${encodeURIComponent(hat.id)}`) }} onClose={() => setCreating(false)} />}
   </nav>

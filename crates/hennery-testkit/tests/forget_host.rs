@@ -214,13 +214,13 @@ impl Setup {
             .push((SCRIPT_ENV.into(), serde_json::to_string(&script).unwrap()));
         fake.env
             .push(("CLAUDE_CONFIG_DIR".into(), self.root().to_string_lossy().into_owned()));
-        let mut cfg = HostConfig::new(
+        let cfg = HostConfig::new(
             format!("ws://{}/api/hosts/ws", self.listener.local_addr().unwrap()),
             "host-1",
             HostKey::from_seed([1; 32]),
             self.data_dir(),
         );
-        cfg.agents.insert("claude".into(), fake);
+        cfg.roster.add("claude".into(), fake);
         tokio::spawn(async move {
             let _ = hennery_host::run(cfg).await;
         });

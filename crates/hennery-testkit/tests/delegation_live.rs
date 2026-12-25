@@ -554,14 +554,16 @@ impl Harness {
         );
         config.workspace_roots = vec![root.clone()];
         config.git = None;
+        let (mut agents, mut profiles) = (std::collections::HashMap::new(), std::collections::HashMap::new());
         for runtime in ["claude", "codex"]
             .into_iter()
             .filter(|runtime| *runtime == parent_runtime || Some(*runtime) == child_runtime)
         {
             let (command, profile) = command(&root, runtime, native_probe)?;
-            config.agents.insert(runtime.into(), command);
-            config.profiles.insert(runtime.into(), profile);
+            agents.insert(runtime.to_string(), command);
+            profiles.insert(runtime.to_string(), profile);
         }
+        config.roster = hennery_host::roster::Roster::fixed(agents, profiles, None);
         let (shutdown, signal) = tokio::sync::oneshot::channel();
         let host = tokio::spawn(hennery_host::run_until(config, async {
             let _ = signal.await;

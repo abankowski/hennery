@@ -382,7 +382,7 @@ fn host_with_fake(addr: std::net::SocketAddr, name: &str, program: hennery_host:
     );
     cfg.reconnect_min = Duration::from_millis(50);
     cfg.reconnect_max = Duration::from_millis(200);
-    cfg.agents.insert("fake".into(), program);
+    cfg.roster.add("fake".into(), program);
     cfg
 }
 
@@ -854,6 +854,7 @@ async fn a_host_announces_that_it_can_park_take_images_and_serve_projects() {
             Capability::HookSets,
             Capability::UnstableQuota,
             Capability::WorkspacePrepare,
+            Capability::AgentSwitch,
         ])
     );
 }
@@ -1510,11 +1511,11 @@ async fn hello_announces_mcp_servers_and_how_each_agent_is_isolated() {
     use hennery_proto::frames::{Capability, McpIsolation};
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let mut cfg = host_with_fake(addr, "mcp-hello", slow_fake());
-    cfg.agents.insert("claude".into(), slow_fake());
-    cfg.agents.insert("own-cli".into(), slow_fake());
-    cfg.profiles.insert("claude".into(), Profile::Claude);
-    cfg.profiles.insert("own-cli".into(), Profile::ClaudeOwnCli);
+    let cfg = host_with_fake(addr, "mcp-hello", slow_fake());
+    cfg.roster.add("claude".into(), slow_fake());
+    cfg.roster.add("own-cli".into(), slow_fake());
+    cfg.roster.set_profile("claude".into(), Profile::Claude);
+    cfg.roster.set_profile("own-cli".into(), Profile::ClaudeOwnCli);
     tokio::spawn(run(cfg));
     let (tcp, _) = tokio::time::timeout(Duration::from_secs(10), listener.accept())
         .await
@@ -1552,10 +1553,10 @@ async fn servers_an_agent_cannot_be_kept_to_are_refused_before_any_spawn() {
     let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let spawns = dir.path().join("spawns");
-    let mut cfg = host_with_fake(addr, "mcp-refuse", counting_fake(&spawns));
-    cfg.agents.insert("claude".into(), counting_fake(&spawns));
-    cfg.profiles
-        .insert("claude".into(), hennery_host::profile::Profile::Claude);
+    let cfg = host_with_fake(addr, "mcp-refuse", counting_fake(&spawns));
+    cfg.roster.add("claude".into(), counting_fake(&spawns));
+    cfg.roster
+        .set_profile("claude".into(), hennery_host::profile::Profile::Claude);
     tokio::spawn(run(cfg));
     let (mut sink, mut stream, _) = accept_host(&listener).await;
 
@@ -1609,10 +1610,10 @@ async fn a_delivered_start_reaches_the_adapter_with_its_servers_and_profile() {
     let addr = listener.local_addr().unwrap();
     let dir = tempfile::tempdir().unwrap();
     let log = dir.path().join("sessions.jsonl");
-    let mut cfg = host_with_fake(addr, "mcp-deliver", logging_fake(&log));
-    cfg.agents.insert("claude".into(), logging_fake(&log));
-    cfg.profiles
-        .insert("claude".into(), hennery_host::profile::Profile::Claude);
+    let cfg = host_with_fake(addr, "mcp-deliver", logging_fake(&log));
+    cfg.roster.add("claude".into(), logging_fake(&log));
+    cfg.roster
+        .set_profile("claude".into(), hennery_host::profile::Profile::Claude);
     tokio::spawn(run(cfg));
     let (mut sink, mut stream, _) = accept_host(&listener).await;
 
@@ -1657,4 +1658,82 @@ async fn a_delivered_start_reaches_the_adapter_with_its_servers_and_profile() {
         logged[1].1
     );
     assert_eq!(logged[2].1["_meta"], strict, "{}", logged[2].1);
+}
+
+/// Redesign 2026-12 §9.1: a collector that asks hears where the agents
+/// stand, with `fixed` for a `--agent` list, which no switch changes; and
+/// what a start says of an agent's sign-in reaches it unasked.
+#[tokio::test]
+async fn a_fixed_hosts_agents_are_reported_and_cannot_be_switched() {
+    use hennery_proto::frames::{AgentAuth, AgentState, Capability};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let mut fake = hennery_host::AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-acp")).unwrap();
+    let script = hennery_testkit::FakeScript {
+        new_session_error: Some(-32000),
+        ..Default::default()
+    };
+    fake.env.push((
+        hennery_testkit::SCRIPT_ENV.into(),
+        serde_json::to_string(&script).unwrap(),
+    ));
+    let cfg = host_with_fake(addr, "fixed-agents", fake);
+    let host = tokio::spawn(hennery_host::run_until(cfg, std::future::pending()));
+    let (tcp, _) = listener.accept().await.unwrap();
+    let ws = accept(tcp).await.unwrap();
+    let (mut sink, mut stream) = ws.split();
+    let HostFrame::Hello { capabilities, .. } = read_host_frame(&mut stream).await else {
+        panic!("expected hello");
+    };
+    assert!(capabilities.has(Capability::AgentSwitch));
+    send_frame(&mut sink, &hello_ack()).await;
+    read_until(&mut stream, |f| matches!(f, HostFrame::ResendComplete)).await;
+    // Nothing of the agents before the collector asks.
+    send_frame(
+        &mut sink,
+        &CollectorFrame::ListAgents {
+            request_id: "la-1".into(),
+        },
+    )
+    .await;
+    let HostFrame::Agents {
+        request_id,
+        fixed,
+        agents,
+    } = read_until(&mut stream, |f| matches!(f, HostFrame::Agents { .. })).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(request_id.as_deref(), Some("la-1"));
+    assert!(fixed);
+    assert_eq!(agents.len(), 1);
+    assert_eq!(agents[0].agent, "fake");
+    assert!(agents[0].enabled);
+    assert_eq!(agents[0].state, AgentState::Ready);
+    assert_eq!(agents[0].auth, AgentAuth::Unknown);
+    send_frame(
+        &mut sink,
+        &CollectorFrame::SetAgent {
+            request_id: "sa-1".into(),
+            agent: "fake".into(),
+            enabled: false,
+        },
+    )
+    .await;
+    let HostFrame::Error { code, .. } = read_until(&mut stream, error_for("sa-1")).await else {
+        unreachable!()
+    };
+    assert_eq!(code, "fixed_agents");
+    // A start the agent refuses as not signed in: the collector hears it of
+    // the agent, unasked, once the fact itself went out.
+    send_frame(&mut sink, &start("r1", "s1")).await;
+    read_until(&mut stream, body_is("s1", "start_failed")).await;
+    let HostFrame::Agents { request_id, agents, .. } =
+        read_until(&mut stream, |f| matches!(f, HostFrame::Agents { .. })).await
+    else {
+        unreachable!()
+    };
+    assert_eq!(request_id, None);
+    assert_eq!(agents[0].auth, AgentAuth::Missing);
+    host.abort();
 }

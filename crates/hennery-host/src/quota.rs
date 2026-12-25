@@ -120,6 +120,83 @@ pub fn legacy_account(value: &Value) -> Option<Option<AgentAccount>> {
     }))
 }
 
+/// Whether the adapter is Grok Build (redesign 2026-12 §9.1, stage 4b):
+/// its `initialize` answers `_meta.grokShell: true`. Never inferred from a
+/// program's name.
+pub fn grok_advertised(initialize: &Value) -> bool {
+    initialize.pointer("/_meta/grokShell").and_then(Value::as_bool) == Some(true)
+}
+
+/// Grok's `_x.ai/billing` and `_x.ai/auth/info` as a report (stage 4b):
+/// the usage percent, the period and its reset, and the plan's name; never
+/// the balance or an amount. `None` when the billing answer has not that
+/// shape (no tile, never a session error). The account is the signed-in
+/// one (`methodId` set), named by its plan, with its e-mail so that the
+/// usage page joins one account's sessions across hosts.
+pub fn grok_report(billing: &Value, info: Option<&Value>) -> Option<(Option<Option<AgentAccount>>, Vec<QuotaPool>)> {
+    let config = billing.get("config")?.as_object()?;
+    let used_percent = number(config.get("creditUsagePercent"))?;
+    let period = config.get("currentPeriod");
+    let kind = period.and_then(|p| text(p.get("type")));
+    let resets_at = period.and_then(|p| text(p.get("end")));
+    let window = kind.as_deref().and_then(|kind| {
+        let kind = kind.to_ascii_lowercase();
+        if kind.contains("month") {
+            Some("P1M")
+        } else if kind.contains("week") {
+            Some("P7D")
+        } else if kind.contains("day") {
+            Some("P1D")
+        } else {
+            None
+        }
+    });
+    let tier = text(billing.get("subscription_tier"));
+    // The period's type is an enum name (`USAGE_PERIOD_TYPE_WEEKLY`): the
+    // label comes from the window read out of it, not from the name.
+    let label = match window {
+        Some("P1M") => "Monthly usage",
+        Some("P7D") => "Weekly usage",
+        Some("P1D") => "Daily usage",
+        _ => "Plan usage",
+    }
+    .to_string();
+    let pools = vec![QuotaPool {
+        pool_id: "plan".into(),
+        label: Some("Plan usage".into()),
+        state: Some(
+            if used_percent >= 100.0 {
+                "exhausted"
+            } else {
+                "available"
+            }
+            .into(),
+        ),
+        meters: vec![QuotaMeter {
+            meter_id: "credits".into(),
+            label: Some(label),
+            used_percent: Some(used_percent),
+            window: window.map(str::to_string),
+            resets_at,
+            status: Some(if used_percent >= 100.0 { "exceeded" } else { "ok" }.into()),
+            ..QuotaMeter::default()
+        }],
+    }];
+    let account = info.map(|info| {
+        text(info.get("methodId")).map(|_| AgentAccount {
+            label: match &tier {
+                Some(tier) if !tier.to_ascii_lowercase().starts_with("grok") => format!("Grok {tier}"),
+                Some(tier) => tier.clone(),
+                None => "Grok".into(),
+            },
+            email: text(info.get("email")),
+            organization: text(info.get("organizationName")).or_else(|| text(info.get("teamName"))),
+            plan: tier.clone(),
+        })
+    });
+    Some((account, pools))
+}
+
 /// What the actor knows of the session's account and limits, and what it
 /// last told the collector.
 #[derive(Default)]
@@ -219,6 +296,46 @@ pub fn advertised(response: &Value) -> (bool, bool) {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// Stage 4b: Grok's billing becomes one plan meter, never an amount.
+    #[test]
+    fn groks_billing_is_a_plan_meter_with_its_period_and_the_signed_in_account() {
+        let billing = json!({"config":{"creditUsagePercent":37.5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","start":"2026-12-01T00:00:00Z","end":"2027-01-01T00:00:00Z"},"prepaidBalance":{"val":1234},"isUnifiedBillingUser":true,"billingPeriodStart":"2026-12-01T00:00:00Z","billingPeriodEnd":"2027-01-01T00:00:00Z"},"subscription_tier":"SuperGrok Heavy"});
+        let info = json!({"methodId":"grok.com","email":"a@example.com","firstName":"A","teamName":null,"organizationName":null});
+        let (account, pools) = grok_report(&billing, Some(&info)).unwrap();
+        let account = account.unwrap().unwrap();
+        assert_eq!(account.label, "Grok SuperGrok Heavy");
+        assert_eq!(account.plan.as_deref(), Some("SuperGrok Heavy"));
+        assert_eq!(account.email.as_deref(), Some("a@example.com"));
+        assert_eq!(pools.len(), 1);
+        let meter = &pools[0].meters[0];
+        assert_eq!(meter.used_percent, Some(37.5));
+        assert_eq!(meter.window.as_deref(), Some("P1M"));
+        assert_eq!(meter.label.as_deref(), Some("Monthly usage"));
+        assert_eq!(meter.resets_at.as_deref(), Some("2027-01-01T00:00:00Z"));
+        assert_eq!(meter.status.as_deref(), Some("ok"));
+        assert!(
+            meter.used.is_none() && meter.limit.is_none() && meter.remaining.is_none(),
+            "no amount"
+        );
+        assert!(!serde_json::to_string(&pools).unwrap().contains("1234"));
+        // Signed out: an answer that names no account.
+        let out = json!({"methodId":null,"email":null});
+        assert_eq!(grok_report(&billing, Some(&out)).unwrap().0, Some(None));
+        // Over the limit, with a weekly period, and a tier that names Grok already.
+        let over = json!({"config":{"creditUsagePercent":100,"currentPeriod":{"type":"weekly","end":"2026-12-28T00:00:00Z"}},"subscription_tier":"Grok Pro"});
+        let (account, pools) = grok_report(&over, Some(&info)).unwrap();
+        assert_eq!(account.unwrap().unwrap().label, "Grok Pro");
+        assert_eq!(pools[0].state.as_deref(), Some("exhausted"));
+        assert_eq!(pools[0].meters[0].status.as_deref(), Some("exceeded"));
+        assert_eq!(pools[0].meters[0].window.as_deref(), Some("P7D"));
+        // Another shape: no report.
+        assert!(grok_report(&json!({"config":{}}), None).is_none());
+        assert!(grok_report(&json!({"error":"x"}), None).is_none());
+        assert!(grok_advertised(&json!({"_meta":{"grokShell":true}})));
+        assert!(!grok_advertised(&json!({"_meta":{"grokShell":false}})));
+        assert!(!grok_advertised(&json!({})));
+    }
 
     #[test]
     fn pools_are_read_from_the_wire_shape_and_bounded() {

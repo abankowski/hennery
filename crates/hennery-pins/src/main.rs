@@ -142,6 +142,40 @@ async fn extract_all(manifest: &Manifest) -> Result<()> {
         std::fs::remove_dir_all(&dest)?;
         std::fs::remove_file(&tgz)?;
     }
+    for (name, program) in &manifest.programs {
+        for (platform, file) in &program.platforms {
+            eprintln!("[program] {name} on {platform}: {}", file.url);
+            let bytes = client.get(&file.url).send().await?.error_for_status()?.bytes().await?;
+            if bytes.len() as u64 != file.archive_size {
+                bail!(
+                    "{}: {} bytes, the manifest says {}",
+                    file.url,
+                    bytes.len(),
+                    file.archive_size
+                );
+            }
+            if <[u8; 64]>::from(sha2::Sha512::digest(&bytes)) != manifest::sri_sha512(&file.integrity)? {
+                bail!("{} does not match its integrity", file.url);
+            }
+            let tgz = scratch.path().join("program.tgz");
+            std::fs::write(&tgz, &bytes)?;
+            let dest = scratch.path().join("program");
+            hennery_host::runtime::extract::package(
+                &tgz,
+                &dest,
+                file.unpacked_size + hennery_host::runtime::extract::SIZE_ALLOWANCE,
+            )
+            .with_context(|| format!("extract {}", file.url))?;
+            let mut sha256 = [0u8; 32];
+            hex::decode_to_slice(&file.sha256, &mut sha256)?;
+            let binary = scratch.path().join(format!("{name}-{platform}"));
+            hennery_host::runtime::extract::brotli_program(&dest.join(&file.compressed), &binary, file.size, &sha256)
+                .with_context(|| format!("{name} on {platform}"))?;
+            std::fs::remove_file(&binary)?;
+            std::fs::remove_dir_all(&dest)?;
+            std::fs::remove_file(&tgz)?;
+        }
+    }
     eprintln!("{total} packages download, verify and extract as pinned");
     Ok(())
 }
@@ -300,7 +334,37 @@ async fn generate(adapters: &Path, pins: &Pins, node_shasums: Option<&Path>) -> 
             },
         );
     }
-    hennery_pins::build(pins, &locks, &registry, &node)
+    let mut programs = BTreeMap::new();
+    for (name, pin) in &pins.programs {
+        let mut packages = BTreeMap::new();
+        for platform in Platform::ALL {
+            let package = &pin.platforms[platform.key()];
+            let doc_url = format!("{NPM_REGISTRY}{package}/{}", pin.version);
+            let doc: VersionDoc = client
+                .get(&doc_url)
+                .send()
+                .await?
+                .error_for_status()?
+                .json()
+                .await
+                .with_context(|| format!("parse {doc_url}"))?;
+            if !doc.dist.tarball.starts_with(NPM_REGISTRY) {
+                bail!("{} is not on {NPM_REGISTRY}", doc.dist.tarball);
+            }
+            eprintln!("downloading {}", doc.dist.tarball);
+            let archive = client
+                .get(&doc.dist.tarball)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await?
+                .to_vec();
+            packages.insert(platform, hennery_pins::ProgramPackage { doc, archive });
+        }
+        programs.insert(name.clone(), hennery_pins::build_program(name, pin, &packages)?);
+    }
+    hennery_pins::build(pins, &locks, &registry, &node, &programs)
 }
 
 /// A tarball's size without downloading it: the total of a one-byte range.

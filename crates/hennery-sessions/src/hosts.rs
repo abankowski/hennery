@@ -8,7 +8,7 @@ use crate::api::{error, internal};
 use axum::extract::{Path, State};
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, post, put};
 use axum::{Json, Router, middleware};
 use hennery_kernel::hats::HostChange;
 use hennery_kernel::hosts::{EnrollOutcome, Enrollment, HostRecord, Revoke, TooManyPairingCodes};
@@ -16,8 +16,10 @@ use hennery_kernel::json::ApiJson;
 use hennery_kernel::lifecycle::LifecycleHooks;
 use hennery_kernel::secret::{rfc3339, unix_now};
 use hennery_proto::frames::Capability;
+use hennery_proto::frames::CollectorFrame;
 use hennery_proto::rest::{
-    EnrollRequest, EnrollResponse, HostItem, McpAgentDelivery, PairingCodeResponse, UpdateHostRequest,
+    EnrollRequest, EnrollResponse, HostItem, McpAgentDelivery, PairingCodeResponse, SetHostAgentRequest,
+    UpdateHostRequest,
 };
 use std::time::{Duration, Instant};
 
@@ -43,6 +45,10 @@ pub fn router(state: AppState) -> Router {
                 delete(revoke_host)
                     .patch(update_host)
                     .route_layer(middleware::from_fn(hennery_kernel::auth::require_step_up)),
+            )
+            .route(
+                "/api/hosts/{id}/agents/{agent}",
+                put(set_agent).route_layer(middleware::from_fn(hennery_kernel::auth::require_step_up)),
             ),
         state.operator.clone(),
     );
@@ -183,8 +189,112 @@ async fn update_host(
     }
 }
 
+/// How long a switch waits for the host to take it: the host answers at
+/// once, a download still running.
+const SWITCH_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// An agent name as the hosts spell them: lowercase letters, digits and
+/// dashes, 32 at most.
+fn is_agent_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.len() <= 32
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+}
+
+/// `PUT /api/hosts/{id}/agents/{agent}` (redesign 2026-12 §9.1): turn an
+/// agent on or off for a host, 200 with the host's entry once the host
+/// took the switch (a download may still be running: the entry says so).
+/// Only the owner, stepped up; never a plugin or an MCP client. The host
+/// gets the agent's name and the switch, nothing else, and refuses a name
+/// its own manifest does not pin (`unknown_agent`), a fixed list
+/// (`fixed_agents`) or a switch it could not record (`switch_failed`).
+async fn set_agent(
+    State(state): State<AppState>,
+    Path((host_id, agent)): Path<(String, String)>,
+    ApiJson(req): ApiJson<SetHostAgentRequest>,
+) -> Response {
+    if !is_agent_name(&agent) {
+        return error(StatusCode::BAD_REQUEST, "invalid", "not an agent name");
+    }
+    match state.hosts.host(&host_id) {
+        Ok(Some(record)) if record.revoked_at.is_none() => {}
+        Ok(Some(_)) => return error(StatusCode::CONFLICT, "revoked", "this host is revoked"),
+        Ok(None) => return error(StatusCode::NOT_FOUND, "not_found", "no such host"),
+        Err(err) => return internal(err),
+    }
+    if !state.hub.is_ready(&host_id) {
+        return error(
+            StatusCode::CONFLICT,
+            "host_offline",
+            "the host is offline: turn the agent on or off when it is back",
+        );
+    }
+    if !state.hub.has_capability(&host_id, Capability::AgentSwitch) {
+        return error(
+            StatusCode::CONFLICT,
+            "host_needs_update",
+            "Hennery on this host is too old to switch agents: update it there first",
+        );
+    }
+    let request_id = format!("agent-{}", uuid::Uuid::now_v7());
+    let outcome = state
+        .hub
+        .probe(
+            &host_id,
+            &request_id,
+            CollectorFrame::SetAgent {
+                request_id: request_id.clone(),
+                agent: agent.clone(),
+                enabled: req.enabled,
+            },
+            SWITCH_TIMEOUT,
+        )
+        .await;
+    match outcome {
+        Ok(_) => {}
+        Err(crate::hub::RequestError::Rejected { code, message }) => {
+            let code = match code.as_str() {
+                "fixed_agents" | "unknown_agent" | "switch_failed" => code,
+                _ => "switch_failed".to_string(),
+            };
+            let message = if hennery_kernel::hosts::is_displayable_text(&message, 512) {
+                message
+            } else {
+                "the host refused the switch".to_string()
+            };
+            return error(StatusCode::CONFLICT, &code, message);
+        }
+        Err(crate::hub::RequestError::NotConnected) => {
+            return error(StatusCode::CONFLICT, "host_offline", "the host went offline");
+        }
+        Err(crate::hub::RequestError::Unsupported) => {
+            return error(
+                StatusCode::CONFLICT,
+                "host_needs_update",
+                "Hennery on this host is too old to switch agents: update it there first",
+            );
+        }
+        Err(_) => {
+            return error(
+                StatusCode::CONFLICT,
+                "timeout",
+                "the host did not answer in time: read the hosts again",
+            );
+        }
+    }
+    match state.hosts.host(&host_id) {
+        Ok(Some(record)) => Json(host_item(&state, record)).into_response(),
+        Ok(None) => error(StatusCode::NOT_FOUND, "not_found", "no such host"),
+        Err(err) => internal(err),
+    }
+}
+
 /// A registry entry as the API shows it, with whether it is connected.
 pub(crate) fn host_item(state: &AppState, record: HostRecord) -> HostItem {
+    let agents = state.store.host_agents(&record.id).ok().flatten();
     // Plan 8e decision E7: per agent, from the latest accepted `hello`, and
     // only for a host that takes servers at all (one without says so by
     // its capabilities). The one mapping, `McpAgentDelivery::of`.
@@ -219,6 +329,9 @@ pub(crate) fn host_item(state: &AppState, record: HostRecord) -> HostItem {
                 .collect()
         });
     HostItem {
+        agents_fixed: agents.as_ref().map(|a| a.fixed),
+        agents_reported_at: agents.as_ref().map(|a| rfc3339(a.reported_at)),
+        agents: agents.map(|a| a.agents),
         mcp_source_policies: Some(mcp_source_policies),
         mcp_delivery,
         connected: state.hub.is_ready(&record.id),

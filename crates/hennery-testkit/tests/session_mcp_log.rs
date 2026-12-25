@@ -88,7 +88,7 @@ async fn run_sessions_with_the_token() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let data = tempfile::tempdir().unwrap();
-    let mut cfg = HostConfig::new(
+    let cfg = HostConfig::new(
         format!("ws://{addr}/api/hosts/ws"),
         "host1",
         HostKey::from_seed([1; 32]),
@@ -106,7 +106,7 @@ async fn run_sessions_with_the_token() {
         hennery_testkit::SCRIPT_ENV.into(),
         serde_json::to_string(&claude_script).unwrap(),
     ));
-    cfg.agents.insert("claude".into(), claude);
+    cfg.roster.add("claude".into(), claude);
     let mut echo = hennery_host::AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-acp")).unwrap();
     let script = hennery_testkit::FakeScript {
         new_session_error: Some(-32603),
@@ -117,10 +117,10 @@ async fn run_sessions_with_the_token() {
         hennery_testkit::SCRIPT_ENV.into(),
         serde_json::to_string(&script).unwrap(),
     ));
-    cfg.agents.insert("echo".into(), echo);
+    cfg.roster.add("echo".into(), echo);
     for agent in ["claude", "echo"] {
-        cfg.profiles
-            .insert(agent.into(), hennery_host::profile::Profile::Claude);
+        cfg.roster
+            .set_profile(agent.into(), hennery_host::profile::Profile::Claude);
     }
     let host = tokio::spawn(run(cfg));
 

@@ -560,7 +560,7 @@ fn host(addr: std::net::SocketAddr, name: &str, program: AgentCommand) -> HostCo
     );
     cfg.reconnect_min = Duration::from_millis(50);
     cfg.reconnect_max = Duration::from_millis(200);
-    cfg.agents.insert("fake".into(), program);
+    cfg.roster.add("fake".into(), program);
     cfg
 }
 

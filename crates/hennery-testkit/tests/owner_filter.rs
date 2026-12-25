@@ -41,6 +41,11 @@ const SOURCES: &[(&str, &str, usize)] = &[
         1,
     ),
     (
+        "hennery-sessions/src/host_agents.rs",
+        include_str!("../../hennery-sessions/src/host_agents.rs"),
+        3,
+    ),
+    (
         "hennery-sessions/src/work_runner/config_batch.rs",
         include_str!("../../hennery-sessions/src/work_runner/config_batch.rs"),
         1,

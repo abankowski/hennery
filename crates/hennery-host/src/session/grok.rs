@@ -170,3 +170,79 @@ async fn grok_live_background_task() {
     });
     handle.finished().await;
 }
+
+/// Stage 4b: a signed-in Grok's plan usage reaches the collector as a
+/// `quota_status` report with the percent, the period and the plan's name,
+/// never an amount; no prompt is sent.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires GROK_BIN and a Grok login in the host user's home"]
+async fn grok_live_quota() {
+    use super::{HomeRecorder, SessionCmd, SessionOptions};
+    use crate::{
+        agent_home::Registry,
+        outbox::Outbox,
+        runtime::agents::{Agents, GROK},
+        uplink::Uplink,
+    };
+    use hennery_proto::frames::{HostFrame, SessionBody};
+    use std::{collections::BTreeMap, time::Duration};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut agents = Agents::default();
+    let path = std::env::var_os("GROK_BIN").unwrap();
+    agents.add_standalone(&BTreeMap::from([(GROK.into(), path.into())]));
+    let (uplink, _replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let options = SessionOptions {
+        home: Some(HomeRecorder {
+            agent: GROK.into(),
+            registry: Registry::open_in_memory().unwrap().into(),
+        }),
+        ..Default::default()
+    };
+    let handle = super::spawn(
+        uplink.clone(),
+        "start".into(),
+        "s".into(),
+        agents.agents.remove(GROK).unwrap(),
+        dir.path().to_owned(),
+        options,
+    );
+    let run = async {
+        let mut seen = 0;
+        loop {
+            let frames = uplink.pending().unwrap();
+            for frame in &frames[seen..] {
+                let HostFrame::Session { body, .. } = frame else {
+                    continue;
+                };
+                match body {
+                    SessionBody::QuotaStatus { report } => {
+                        let meter = &report.pools[0].meters[0];
+                        assert!(meter.used_percent.is_some_and(|p| (0.0..=999.0).contains(&p)));
+                        assert!(meter.resets_at.is_some(), "the period's end");
+                        assert!(
+                            meter.used.is_none() && meter.limit.is_none() && meter.remaining.is_none(),
+                            "no amount"
+                        );
+                        let account = report.account.as_ref().expect("signed in");
+                        assert!(account.label.starts_with("Grok"), "named by its plan");
+                        assert!(account.plan.is_some());
+                        return;
+                    }
+                    SessionBody::StartFailed { .. } | SessionBody::AdapterExited { .. } => panic!("Grok unavailable"),
+                    _ => {}
+                }
+            }
+            seen = frames.len();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), run)
+        .await
+        .expect("expected a quota report from a signed-in Grok");
+    handle.send(SessionCmd::Close {
+        request_id: "close".into(),
+    });
+    handle.finished().await;
+}
