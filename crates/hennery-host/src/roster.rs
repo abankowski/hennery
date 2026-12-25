@@ -431,9 +431,17 @@ impl Roster {
         };
         if enabled && !installed && !downloading {
             let Some((program, _)) = Platform::current().and_then(|p| programs::pinned(manifest, agent, p)) else {
+                // A set adapter can only be missing with its set.
+                let message = if manifest.adapters.contains_key(agent) {
+                    format!(
+                        "{agent} comes with the adapter set, which is not installed on this host: run `hennery host adapters update` there"
+                    )
+                } else {
+                    format!("{agent} has no program for this platform")
+                };
                 return Err(Refused {
                     code: "switch_failed",
-                    message: format!("{agent} has no program for this platform"),
+                    message,
                 });
             };
             let Some(sources) = managed.sources.clone() else {
