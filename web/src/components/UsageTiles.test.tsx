@@ -98,7 +98,7 @@ describe('the rail\'s usage rings', () => {
     fireEvent.mouseEnter(plus)
     const card = await screen.findByRole('dialog', { name: 'ChatGPT Plus' })
     expect(within(card).getAllByRole('meter').map(m => [m.getAttribute('aria-label'), m.getAttribute('aria-valuenow')])).toEqual([['Weekly limit', '4']])
-    expect(within(card).queryByText(/balanc|credits/i)).toBeNull()
+    expect(card).not.toHaveTextContent(/balanc|credits/i)
     fireEvent.keyDown(card, { key: 'Escape' })
     // Credits left beside a reached limit: the ring is full, the card has the line.
     const pro = screen.getByRole('link', { name: /^ChatGPT Pro, limit reached, works again \w.*, 120 credits left\.$/ })

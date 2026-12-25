@@ -84,8 +84,8 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
       await expect(plus).toBeVisible()
       await expect(plus.getByRole('meter')).toHaveCount(1)
       await expect(plus.getByRole('meter', { name: 'Week' })).toHaveAttribute('aria-valuenow', '4')
-      await expect(plus.getByText('4%')).toBeVisible()
-      await expect(plus.getByText(/balanc|credits|Limit reached|Full/i)).toHaveCount(0)
+      await expect(plus.getByText('4%', { exact: true })).toBeVisible()
+      await expect(plus).not.toContainText(/balanc|credits|Limit reached|Full/i)
       await expect(plus.getByRole('alert')).toHaveCount(0)
       await expect(page.getByRole('region', { name: /^(Claude Max|ChatGPT Plus)$/ })).toHaveText([/^Claude Max/, /^ChatGPT Plus/])
       if (width >= 768) {

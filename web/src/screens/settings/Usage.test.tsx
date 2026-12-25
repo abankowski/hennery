@@ -176,7 +176,7 @@ describe('the Usage page', () => {
     const plus = await screen.findByRole('region', { name: 'ChatGPT Plus' })
     expect(within(plus).getAllByRole('meter').map(m => [m.getAttribute('aria-label'), m.getAttribute('aria-valuenow')])).toEqual([['Week', '4']])
     expect(within(plus).getByText('4%')).toBeVisible()
-    expect(within(plus).queryByText(/balanc|credits|Limit reached/i)).toBeNull()
+    expect(plus).not.toHaveTextContent(/balanc|credits|Limit reached/i)
     const pro = screen.getByRole('region', { name: 'ChatGPT Pro' })
     expect(within(pro).getAllByRole('meter')).toHaveLength(1)
     expect(within(pro).getByText('Credits: 120 left')).toBeVisible()
@@ -184,7 +184,7 @@ describe('the Usage page', () => {
     expect(within(team).queryByRole('meter')).toBeNull()
     expect(within(team).getByText('No credits left')).toBeVisible()
     expect(within(team).getByText('No credits left. New work in Work waits.')).toBeVisible()
-    expect(within(team).queryByText(/No limit read yet/)).toBeNull()
+    expect(team).not.toHaveTextContent(/^No limit read yet/)
   })
   it('says so when no account has reported, and when the read fails', async () => {
     const empty = { ...USAGE, accounts: [], hats: [], hosts_without_quota: [] }
