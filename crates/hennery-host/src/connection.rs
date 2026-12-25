@@ -1434,10 +1434,12 @@ where
     Ok(())
 }
 
-/// What a session's start says of its agent's sign-in (redesign 2026-12
-/// §9.1): a start refused as `agent_not_logged_in` means not signed in, a
-/// session that started means signed in. Read as the facts go out, so a
-/// resent fact says it again, harmlessly.
+/// What a session says of its agent's sign-in (redesign 2026-12 §9.1): a
+/// start refused as `agent_not_logged_in`, or a turn ended for
+/// `auth_required` (an expired login shows at the first prompt, not at a
+/// resume), means not signed in; a turn that completed means signed in. A
+/// start alone proves nothing. Read as the facts go out, so a resent fact
+/// says it again, harmlessly.
 struct AuthSeen<'a> {
     roster: &'a crate::roster::Roster,
     sessions: &'a Sessions,
@@ -1445,11 +1447,18 @@ struct AuthSeen<'a> {
 
 impl AuthSeen<'_> {
     fn observe(&self, session_id: &str, body: &hennery_proto::frames::SessionBody) {
+        use hennery_proto::frames::{AgentAuth, SessionBody, TurnOutcome};
         let auth = match body {
-            hennery_proto::frames::SessionBody::StartFailed { code, .. } if code == "agent_not_logged_in" => {
-                hennery_proto::frames::AgentAuth::Missing
-            }
-            hennery_proto::frames::SessionBody::SessionStarted { .. } => hennery_proto::frames::AgentAuth::Ok,
+            SessionBody::StartFailed { code, .. } if code == "agent_not_logged_in" => AgentAuth::Missing,
+            SessionBody::TurnEnded {
+                outcome: TurnOutcome::Failed,
+                stop_reason,
+                ..
+            } if stop_reason.as_deref() == Some("auth_required") => AgentAuth::Missing,
+            SessionBody::TurnEnded {
+                outcome: TurnOutcome::Completed,
+                ..
+            } => AgentAuth::Ok,
             _ => return,
         };
         let agent = self
