@@ -40,6 +40,7 @@ pub mod forget;
 pub mod hats;
 pub mod history;
 pub mod host_agents;
+pub mod host_quota;
 pub mod hosts;
 pub mod hub;
 pub mod idle_hold;
