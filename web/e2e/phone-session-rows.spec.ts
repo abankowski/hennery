@@ -78,17 +78,18 @@ async function capture(page: Page, name: string) {
 }
 
 /** The boxes of what can be tapped in the list, by a selector: each clipped
- *  by its scrolling ancestors (a tab scrolled out of the strip is not a tap). */
-const boxes = (page: Page, selector: string) => page.evaluate(selector => [...document.querySelectorAll<HTMLElement>(selector)].map(el => {
+ *  by its scrolling ancestors (a tab scrolled out of the strip is not a tap)
+ *  unless `whole`, for a size that holds wherever the page is scrolled. */
+const boxes = (page: Page, selector: string, whole = false) => page.evaluate(([selector, whole]) => [...document.querySelectorAll<HTMLElement>(selector)].map(el => {
   let { left, top, right, bottom } = el.getBoundingClientRect()
-  for (let node = el.parentElement; node; node = node.parentElement) {
+  for (let node = whole ? null : el.parentElement; node; node = node.parentElement) {
     const css = getComputedStyle(node)
     if (css.overflowX === 'visible' && css.overflowY === 'visible') continue
     const r = node.getBoundingClientRect()
     left = Math.max(left, r.left); top = Math.max(top, r.top); right = Math.min(right, r.right); bottom = Math.min(bottom, r.bottom)
   }
   return { x: left, y: top, w: right - left, h: bottom - top, label: el.getAttribute('aria-label') || el.textContent?.trim().slice(0, 30) || el.className }
-}).filter(b => b.w > 0 && b.h > 0), selector)
+}).filter(b => b.w > 0 && b.h > 0), [selector, whole] as const)
 type Box = Awaited<ReturnType<typeof boxes>>[number]
 const overlaps = (a: Box, b: Box) => a.x < b.x + b.w - 0.5 && b.x < a.x + a.w - 0.5 && a.y < b.y + b.h - 0.5 && b.y < a.y + a.h - 0.5
 
@@ -105,7 +106,20 @@ for (const width of [390, 360]) for (const theme of ['light', 'dark'] as const) 
     await expect(page.locator('.srow')).toHaveCount(7)
     await expect(page.locator('.srow-phone')).toHaveCount(7)
     // Every row at rest: at most 56 px.
-    for (const box of await boxes(page, '.srow')) expect(box.h, box.label).toBeLessThanOrEqual(56)
+    for (const box of await boxes(page, '.srow', true)) expect(box.h, box.label).toBeLessThanOrEqual(56)
+    // 8-10 px between the state icon and the title (and the box before it when selecting); the unseen dot 6 px before its title.
+    const gaps = () => page.evaluate(() => [...document.querySelectorAll<HTMLElement>('.srow')].map(row => {
+      const edge = (selector: string, side: 'left' | 'right') => row.querySelector(selector)?.getBoundingClientRect()[side]
+      return { id: row.dataset.sessionId!, iconToTitle: edge('.sess-row1', 'left')! - edge('.s-i', 'right')!, boxToIcon: row.querySelector('.srow-check input') ? edge('.s-i', 'left')! - edge('.srow-check input', 'right')! : undefined, dotToTitle: row.querySelector('.unseen-dot') ? edge('.sess-name', 'left')! - edge('.unseen-dot', 'right')! : undefined, dotFromIcon: row.querySelector('.unseen-dot') ? edge('.unseen-dot', 'left')! - edge('.s-i', 'right')! : undefined }
+    }))
+    const spaced = async (selecting: boolean) => { for (const gap of await gaps()) {
+      expect(gap.iconToTitle, `${gap.id} icon to title`).toBeGreaterThanOrEqual(8); expect(gap.iconToTitle, `${gap.id} icon to title`).toBeLessThanOrEqual(10)
+      if (selecting) { expect(gap.boxToIcon, `${gap.id} box to icon`).toBeGreaterThanOrEqual(8); expect(gap.boxToIcon, `${gap.id} box to icon`).toBeLessThanOrEqual(10) }
+      if (gap.dotToTitle !== undefined) { expect(Math.abs(gap.dotToTitle - 6), `${gap.id} dot to title`).toBeLessThanOrEqual(1); expect(gap.dotFromIcon!, `${gap.id} dot from icon`).toBeGreaterThanOrEqual(8) }
+    } }
+    await spaced(false)
+    // One space around the dot after the agent, the same as after the model.
+    expect(await page.locator('[data-session-id="claude-run"] .sess-meta').evaluate(el => { const agent = el.querySelector('.sess-meta-agent')!.getBoundingClientRect(), rest = el.querySelector('.sess-meta-rest')!.getBoundingClientRect(); return rest.left - agent.right })).toBeLessThanOrEqual(0.5)
     // Line two: the agent, the model, the host where the project spans hosts, a state that says something.
     const meta = (id: string) => page.locator(`[data-session-id="${id}"] .sess-meta`)
     await expect(meta('claude-run')).toHaveText('Claude · Opus 4.5 · dev-one · Running')
@@ -153,7 +167,7 @@ for (const width of [390, 360]) for (const theme of ['light', 'dark'] as const) 
     expect((await page.locator('.list-hats').boundingBox())!.height).toBeLessThanOrEqual(52)
     for (const box of await boxes(page, '.ui-tab')) expect(box.h).toBeGreaterThanOrEqual(44)
     // Project headings: one line; the path only for the two "parser" projects, its end in view; the counts in few words.
-    for (const box of await boxes(page, '.project-toggle')) expect(box.h).toBeLessThanOrEqual(36)
+    for (const box of await boxes(page, '.project-toggle', true)) expect(box.h).toBeLessThanOrEqual(36)
     await expect(page.locator('.grp-path')).toHaveCount(2)
     await expect(page.locator('.grp-path')).toHaveText(['/srv/alpha/', '/srv/beta/'])
     expect(await page.locator('.grp-path').evaluateAll(els => els.map(el => getComputedStyle(el).direction))).toEqual(['rtl', 'rtl'])
@@ -170,7 +184,8 @@ for (const width of [390, 360]) for (const theme of ['light', 'dark'] as const) 
     await expect(page.locator('.sess-child')).toHaveCount(2)
     await expect(page.locator('[data-session-id="child-a"] .sess-meta')).toHaveText('Codex · gpt-5.2-codex · Running')
     await expect(page.locator('[data-session-id="child-a"] .sess-branch')).toHaveText('↳')
-    for (const box of await boxes(page, '.sess-child')) expect(box.h).toBeLessThanOrEqual(56)
+    for (const box of await boxes(page, '.sess-child', true)) expect(box.h).toBeLessThanOrEqual(56)
+    await spaced(false)
     // Why it failed: a 44 px tap beside both lines; the reason opens under them and the row grows only then.
     const why = page.getByRole('button', { name: 'Why it failed', exact: true })
     expect((await why.boundingBox())!.height).toBeGreaterThanOrEqual(44)
@@ -183,9 +198,15 @@ for (const width of [390, 360]) for (const theme of ['light', 'dark'] as const) 
     // Selecting: the boxes take the menu's place; the rows keep their height.
     await page.getByRole('button', { name: 'Select sessions', exact: true }).click()
     await expect(page.locator('.srow.sel')).toHaveCount(9)
-    for (const box of await boxes(page, '.srow')) expect(box.h, box.label).toBeLessThanOrEqual(56)
-    for (const box of await boxes(page, '.srow-check')) expect(box.h).toBeGreaterThanOrEqual(44)
+    for (const box of await boxes(page, '.srow', true)) expect(box.h, box.label).toBeLessThanOrEqual(56)
+    for (const box of await boxes(page, '.srow-check', true)) expect(box.h).toBeGreaterThanOrEqual(44)
+    await spaced(true)
     await page.getByRole('checkbox', { name: 'Select Coordinator', exact: true }).check()
+    // The selection bar: one line within the viewport, 44 px taps, the full names kept.
+    const bar = page.getByRole('group', { name: 'Selected session actions', exact: true })
+    const barBox = (await bar.boundingBox())!
+    expect(barBox.height).toBeLessThanOrEqual(60); expect(barBox.x).toBeGreaterThanOrEqual(0); expect(barBox.x + barBox.width).toBeLessThanOrEqual(width)
+    for (const name of ['Close selected', 'Clear selection', 'Done']) expect((await bar.getByRole('button', { name, exact: true }).boundingBox())!.height).toBeGreaterThanOrEqual(44)
     await expect(page.locator('.srow.sel.on')).toHaveCount(0)
     await capture(page, `after-select-${width}-${theme}`)
     await page.getByRole('button', { name: 'Done', exact: true }).click()
@@ -201,7 +222,7 @@ for (const width of [390, 360]) for (const theme of ['light', 'dark'] as const) 
     await page.getByRole('combobox', { name: 'Group', exact: true }).selectOption('host')
     await page.getByRole('button', { name: 'Close filters', exact: true }).click()
     await expect(page.locator('.srow .ui-hat-letter')).toHaveCount(9)
-    for (const box of await boxes(page, '.srow')) expect(box.h, box.label).toBeLessThanOrEqual(56)
+    for (const box of await boxes(page, '.srow', true)) expect(box.h, box.label).toBeLessThanOrEqual(56)
     expect(unmatched).toEqual([])
   } finally { for (const stream of streams) await stream.abort().catch(() => {}); await ctx.close() }
 })
