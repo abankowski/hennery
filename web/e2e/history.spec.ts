@@ -106,16 +106,88 @@ test.describe('a turn of thousands of entries', () => {
     // The whole turn through the host and the collector.
     await expect(page.getByText(ANSWER, { exact: true })).toBeVisible({ timeout: 120_000 })
     await expect(page.locator('.session-head .badge')).toHaveText('Idle', { timeout: 30_000 })
-    // Opened by entries, a page of them, not the turn's 3,000: the end in view.
+    // Opened by entries, a page of them, not the turn's 3,000: the end in
+    // view; two more pages come by themselves after it (the next test).
+    const pages: string[] = []
+    const onRequest = (request: import('@playwright/test').Request) => { const url = new URL(request.url()); if (/^\/api\/view\/sessions\/[^/]+$/.test(url.pathname) && url.searchParams.has('entries')) pages.push(url.search) }
+    page.on('request', onRequest)
     await page.reload()
     await expect(page.getByText(ANSWER, { exact: true })).toBeInViewport({ timeout: 30_000 })
-    await expect.poll(() => page.locator('.entry').count()).toBeLessThan(140)
-    expect(await page.locator('.entry').count()).toBeGreaterThan(40)
+    expect(pages[0]).toBe('?entries=100')
+    await expect.poll(() => pages.length, { timeout: 15_000 }).toBe(3)
+    expect(pages.slice(1).every(query => query.startsWith('?entries=100&before='))).toBe(true)
+    await expect.poll(() => page.locator('.entry').count()).toBeGreaterThan(140)
+    expect(await page.locator('.entry').count()).toBeLessThan(340)
+    page.off('request', onRequest)
     await expect(page.locator('.turn-strip-button')).toContainText('Address the review comments on #854')
     await expect(page.locator('.turn-strip-button .turn-strip-when')).toHaveText(/, (under a minute|\d+ min|\d+ h)/)
     await expect(page.getByRole('button', { name: 'Load older entries' })).toBeAttached()
     // The strip's message is not loaded: the first row is deep in the turn.
     await expect(page.locator('.bubble.user')).toHaveCount(0)
+  })
+
+  test('two older pages come by themselves once the first is shown, and the view stays where it is', async () => {
+    test.setTimeout(120_000)
+    const transcript = page.locator('.transcript')
+    const rows = () => page.locator('.entry').count()
+    const olderPages = /\/api\/view\/sessions\/[^/?]+\?.*before=/
+    const asked: string[] = []
+    const onRequest = (request: import('@playwright/test').Request) => { if (olderPages.test(request.url())) asked.push(request.url()) }
+    page.on('request', onRequest)
+    // Each older page takes a moment: long enough to look between them.
+    await page.route(olderPages, async route => { await new Promise(r => setTimeout(r, 600)); await route.fallback() })
+    try {
+      // At the end: before, between the pages and after, the end is in
+      // view, and nothing says a page is on its way.
+      await page.reload()
+      await expect(page.getByText(ANSWER, { exact: true })).toBeInViewport({ timeout: 30_000 })
+      const first = await rows()
+      const gap = () => transcript.evaluate(el => el.scrollHeight - el.scrollTop - el.clientHeight)
+      expect(await gap()).toBeLessThanOrEqual(1)
+      await expect.poll(() => asked.length, { timeout: 10_000 }).toBe(1)
+      await expect(page.locator('.history-skeleton')).toHaveCount(0)
+      await expect(page.getByRole('button', { name: 'Load older entries' })).toBeAttached()
+      await expect(page.getByRole('button', { name: 'Load older entries' })).not.toHaveAttribute('aria-busy')
+      await expect.poll(rows, { timeout: 30_000 }).toBeGreaterThan(first + 150)
+      await expect.poll(() => asked.length, { timeout: 10_000 }).toBe(2)
+      await page.evaluate(() => new Promise(requestAnimationFrame))
+      expect(await gap()).toBeLessThanOrEqual(1)
+      await expect(page.locator('.history-skeleton')).toHaveCount(0)
+      // Two pages, and no third.
+      await page.waitForTimeout(1500)
+      expect(asked).toHaveLength(2)
+
+      // Scrolled up before the pages come: the row at the top of the view
+      // stays where it is, and so do the focus and the selection.
+      asked.length = 0
+      await page.reload()
+      await expect(page.getByText(ANSWER, { exact: true })).toBeInViewport({ timeout: 30_000 })
+      const before = await rows()
+      // A way up, but not near the top (that would ask for the page itself).
+      await transcript.evaluate(el => { el.scrollTop = el.scrollHeight - 2 * el.clientHeight })
+      await page.locator('.composer textarea').focus()
+      const was = await anchor(page)
+      const selected = await page.evaluate((id) => {
+        const row = document.querySelector<HTMLElement>(`.entry[data-item-id="${id}"]`)!
+        document.getSelection()!.selectAllChildren(row)
+        return document.getSelection()!.toString()
+      }, was.id)
+      expect(selected.length).toBeGreaterThan(0)
+      await expect.poll(rows, { timeout: 30_000 }).toBeGreaterThan(before + 150)
+      await page.evaluate(() => new Promise(requestAnimationFrame))
+      expect(Math.abs((await topOf(page, was.id)) - was.top)).toBeLessThanOrEqual(1)
+      expect(await page.evaluate(() => document.activeElement?.tagName)).toBe('TEXTAREA')
+      expect(await page.evaluate(() => document.getSelection()!.toString())).toBe(selected)
+      await page.waitForTimeout(1500)
+      expect(asked).toHaveLength(2)
+      // Back at the end, as the next test expects to find the view.
+      await page.evaluate(() => document.getSelection()?.removeAllRanges())
+      await transcript.evaluate(el => { el.scrollTop = el.scrollHeight })
+      await expect.poll(gap).toBeLessThanOrEqual(1)
+    } finally {
+      page.off('request', onRequest)
+      await page.unroute(olderPages)
+    }
   })
 
   test('older entries load on scrolling up, and the rows on screen stay where they were', async () => {

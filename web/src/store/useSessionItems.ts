@@ -435,7 +435,8 @@ export class SessionItemsController {
         const first = firstEntryOf(this.snapshot.store)
         if (first === undefined) return undefined
         if (first <= target) return itemAt(this.snapshot.store, target)
-        if (!this.canLoadOlder()) return undefined
+        // A page in flight (the background's) is joined, like any other.
+        if (!this.older && !this.canLoadOlder()) return undefined
         const page = Math.min(JUMP_PAGE, Math.max(ENTRY_PAGE, first - target))
         const got = await this.loadOlder(page)
         if (seq !== this.jumpSeq || run !== this.run) return undefined

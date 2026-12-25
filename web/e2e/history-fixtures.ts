@@ -25,13 +25,16 @@ export function at(n: number): string {
 }
 
 /** Entry `n` of the turn `t1`: the prompt at 1, then tool calls and
- *  messages in turn, every fourth message a little longer. */
-export function entry(n: number): Item {
+ *  messages in turn, every fourth message a little longer. With `long`,
+ *  every fourth tool call's output runs to about that many characters (a
+ *  test's log, a file read), as the measurement wants. */
+export function entry(n: number, long = 0): Item {
   const base = { version: n, ts: at(n), turn_id: 't1', entry: n }
   if (n === 1) return { ...base, id: 'prompt', kind: 'user_turn', content: [{ type: 'text', text: PROMPT }] } as Item
   if (n % 2 === 0) {
     const command = COMMANDS[(n / 2) % COMMANDS.length]
-    return { ...base, id: `call-${n}`, kind: 'tool_call', tool_call_id: `call-${n}`, title: TITLES[(n / 2) % TITLES.length], status: 'completed', tool_kind: 'execute', input: { command }, output: `ok (${n})` } as unknown as Item
+    const output = long > 0 && n % 8 === 0 ? Array.from({ length: Math.ceil(long / 64) }, (_, i) => `[${String(i).padStart(4, '0')}] test parser_tests::case_${i} ... ok (${n}) in 0.${String(i % 100).padStart(2, '0')}s`).join('\n') : `ok (${n})`
+    return { ...base, id: `call-${n}`, kind: 'tool_call', tool_call_id: `call-${n}`, title: TITLES[(n / 2) % TITLES.length], status: 'completed', tool_kind: 'execute', input: { command }, output } as unknown as Item
   }
   return { ...base, id: `msg-${n}`, kind: 'message', text: MESSAGES[((n - 1) / 2) % MESSAGES.length] } as Item
 }
@@ -51,6 +54,8 @@ export interface HistoryOptions {
   /** What an older page does: served, held open for ever (the skeleton),
    *  or failed (the error). */
   older?: 'serve' | 'hold' | 'fail'
+  /** About how long every fourth tool call's output runs (`entry`). */
+  longOutput?: number
 }
 
 export interface HistoryFixture {
@@ -68,7 +73,7 @@ export interface HistoryFixture {
 export function pageOf(options: HistoryOptions, before: number | undefined, n: number): EntryPage {
   const to = before ?? options.entries + 1
   const from = Math.max(1, to - Math.min(options.serve ?? n, options.pageMax ?? 1000))
-  const items = Array.from({ length: to - from }, (_, i) => entry(from + i))
+  const items = Array.from({ length: to - from }, (_, i) => entry(from + i, options.longOutput))
   const older = from > 1
   return {
     items, pinned: [], revision: options.entries, epoch: 'fixture', older,

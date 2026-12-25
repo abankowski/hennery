@@ -8,6 +8,7 @@
 - Add Grok to the Settings menu after Codex, with "Off" while it is on for no host; a Hosts tab on every agent page (off, downloading with progress, sign in with the command and "Check again", ready, download failed with "Try again", offline, Hennery on the host too old); a confirmation before turning an agent off where sessions use it; which agents each host runs on the Hosts page; New session, "Use X instead", Jump to and the hat pages take the agents from the hosts' reports.
 - Show Grok's plan usage in the rail, under Settings › Usage and in New session, from its billing answer: the usage percent, the period and its reset, and the plan's name, never the balance.
 - Link synced skills into `~/.grok/skills` too, where a `~/.grok` exists.
+- Read two more pages of a session's history in the background once its newest page is shown: the session opens as fast as before, and the way up is three pages long before anything loads. The pages come one at a time when the browser is idle and the tab is shown, within the hat's limit, with no spinner and nothing announced; what is on screen stays where it is; a page that fails leaves no error, and scrolling up loads as before. A jump, a resync or leaving the session ends them.
 
 ## 0.18.1
 

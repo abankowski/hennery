@@ -1109,6 +1109,28 @@ describe('useSessionItems by entries', () => {
       }
     })
 
+    it('a jump that starts while a page comes in the background joins it, then goes on by itself', async () => {
+      const all = range(1, 600)
+      const held = deferred<Response>()
+      const s = entriesServer(all, { hold: { c501: held.promise } })
+      const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+      await waitFor(() => expect(result.current.stream).toBe('open'))
+      act(() => { void result.current.prefetchOlder() })
+      await waitFor(() => expect(result.current.prefetching).toBe(true))
+      let reached!: Promise<Item | undefined>
+      act(() => { reached = result.current.loadUntil(200) })
+      expect(result.current.jump).toEqual({ target: 200, loaded: 0, total: 301 })
+      // The page in flight is the jump's now: no second request for it.
+      expect(result.current.loadingOlder).toBe(true)
+      expect(result.current.prefetching).toBe(false)
+      expect(s.entriesOf()).toHaveLength(2)
+      await act(async () => { held.resolve(json(entryPage(all.filter(i => i.entry! < 501).slice(-100)))) })
+      await act(async () => expect((await reached)?.entry).toBe(200))
+      expect(s.entriesOf().slice(1).map(u => u.search)).toEqual(['?entries=100&before=c501', '?entries=201&before=c401'])
+      expect(result.current.jump).toBeNull()
+      expect(result.current.items[0].entry).toBe(200)
+    })
+
     it('asks for nothing when nothing is older, or while the session is read by turns', async () => {
       const s = entriesServer(range(1, 100))
       const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
