@@ -9,7 +9,14 @@
 //! pair joins the one in flight. A pair read more recently than
 //! `MIN_INTERVAL` (or the caller's `max_age`, when longer) is not read
 //! again. A host runs at most `READS_PER_HOST` reads at once; the rest
-//! wait their turn. A failed or empty answer changes nothing in the store.
+//! wait their turn. Each read runs in its own task: the one who asked may
+//! go (a closed page, a locked phone) and the answer is still kept. A
+//! failed or empty answer changes nothing in the store; an account that
+//! answers with no limits keeps the limits it last reported, from a host
+//! or a session, and the read counts as `empty`.
+//! After a host connects, a pair tried within `ON_CONNECT_MAX_AGE`, with
+//! whatever outcome, is not tried again (the collector remembers its
+//! attempts while it runs); Refresh tries a failed pair again at once.
 //! A host of 0.19.0 or earlier announces no `quota_read`: it is sent no
 //! frame and its sessions' reports stand as before.
 
@@ -21,7 +28,7 @@ use hennery_proto::frames::{Capability, CollectorFrame, HostFrame};
 use hennery_proto::usage::{QuotaRead, QuotaReadOutcome};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 use tokio::sync::Semaphore;
@@ -33,8 +40,8 @@ pub const MIN_INTERVAL: Duration = Duration::from_secs(30);
 /// host's own bound (`hennery_host::quota_read::READ_BOUND`, 40 s), so
 /// the host's verdict arrives first.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(45);
-/// After a host connects, only pairs without a reading this recent are
-/// read (decision 5).
+/// After a host connects, only pairs without a reading, or an attempt,
+/// this recent are read (decision 5).
 pub const ON_CONNECT_MAX_AGE: Duration = Duration::from_secs(5 * 60);
 /// Reads in flight on one host at once; the rest queue.
 pub const READS_PER_HOST: usize = 2;
@@ -49,6 +56,8 @@ pub struct QuotaReads {
     timeout: Duration,
     inflight: Arc<Mutex<BTreeMap<Pair, Pending>>>,
     slots: Arc<Mutex<BTreeMap<String, Arc<Semaphore>>>>,
+    /// When each pair was last tried, whatever came of it.
+    attempts: Arc<Mutex<BTreeMap<Pair, Instant>>>,
     /// The connection each host was last read for on connect.
     connections: Mutex<BTreeMap<String, u64>>,
 }
@@ -66,6 +75,7 @@ impl QuotaReads {
             timeout,
             inflight: Arc::default(),
             slots: Arc::default(),
+            attempts: Arc::default(),
             connections: Mutex::default(),
         }
     }
@@ -75,6 +85,18 @@ impl QuotaReads {
     /// `MIN_INTERVAL`, when longer). The outcome of each pair, read or
     /// not, in no particular order.
     pub async fn refresh(&self, state: &AppState, max_age: Option<Duration>, only: Option<&str>) -> Vec<QuotaRead> {
+        self.refresh_skipping(state, max_age, only, None).await
+    }
+
+    /// `refresh`, leaving out pairs tried within `skip_tried_within`
+    /// whatever the outcome; those get no entry in the answer.
+    async fn refresh_skipping(
+        &self,
+        state: &AppState,
+        max_age: Option<Duration>,
+        only: Option<&str>,
+        skip_tried_within: Option<Duration>,
+    ) -> Vec<QuotaRead> {
         let hosts: Vec<String> = match only {
             Some(host) => vec![host.to_string()],
             None => state.hub.connected_hosts(),
@@ -82,6 +104,14 @@ impl QuotaReads {
         let floor = max_age.unwrap_or(Duration::ZERO).max(self.min_interval);
         let newest = newest_readings(state);
         let now = OffsetDateTime::now_utc();
+        let tried: BTreeMap<Pair, Instant> = match skip_tried_within {
+            Some(_) => self
+                .attempts
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone(),
+            None => BTreeMap::new(),
+        };
         let mut fresh = Vec::new();
         let mut reads = Vec::new();
         for host in hosts {
@@ -97,9 +127,13 @@ impl QuotaReads {
                 }
             };
             for agent in agents.into_iter().filter(|a| a.enabled && a.launchable) {
-                let age = newest
-                    .get(&(host.clone(), agent.agent.clone()))
-                    .map(|at| (now - *at).unsigned_abs());
+                let pair = (host.clone(), agent.agent.clone());
+                if let Some(within) = skip_tried_within
+                    && tried.get(&pair).is_some_and(|at| at.elapsed() < within)
+                {
+                    continue;
+                }
+                let age = newest.get(&pair).map(|at| (now - *at).unsigned_abs());
                 if age.is_some_and(|age| age < floor) {
                     fresh.push(QuotaRead {
                         host_id: host.clone(),
@@ -117,7 +151,9 @@ impl QuotaReads {
         out
     }
 
-    /// The read of `agent` on `host` in flight, or a new one.
+    /// The read of `agent` on `host` in flight, or a new one. The read
+    /// itself runs in its own task, whoever waits for it: its answer is
+    /// kept and its entry and slot freed when it ends, however it ends.
     pub fn read(&self, state: &AppState, host: &str, agent: &str) -> Pending {
         let key = (host.to_string(), agent.to_string());
         let mut inflight = self.inflight.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -125,18 +161,29 @@ impl QuotaReads {
             return pending.clone();
         }
         let slots = self.slots.clone();
-        let done = self.inflight.clone();
         let state = state.clone();
         let timeout = self.timeout;
         let host = host.to_string();
         let agent = agent.to_string();
-        let finished = key.clone();
+        let over = Over {
+            inflight: self.inflight.clone(),
+            attempts: self.attempts.clone(),
+            key: key.clone(),
+        };
+        let task = tokio::spawn({
+            let (host, agent) = (host.clone(), agent.clone());
+            async move {
+                let _over = over;
+                perform(&state, &host, &agent, slots, timeout).await
+            }
+        });
         let pending: Pending = async move {
-            let out = perform(&state, &host, &agent, slots, timeout).await;
-            done.lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .remove(&finished);
-            out
+            task.await.unwrap_or_else(|_| QuotaRead {
+                host_id: host,
+                agent,
+                outcome: QuotaReadOutcome::Failed,
+                code: Some("collector".to_string()),
+            })
         }
         .boxed()
         .shared();
@@ -145,7 +192,8 @@ impl QuotaReads {
     }
 
     /// `host`'s connection `conn_id` reported its agents: read what is
-    /// stale there, once per connection, off this task.
+    /// stale there and was not tried lately, once per connection, off
+    /// this task.
     pub fn on_agents(&self, state: &AppState, host: &str, conn_id: u64) {
         {
             let mut connections = self
@@ -165,7 +213,7 @@ impl QuotaReads {
         tokio::spawn(async move {
             let reads = state
                 .quota_reads
-                .refresh(&state, Some(ON_CONNECT_MAX_AGE), Some(&host))
+                .refresh_skipping(&state, Some(ON_CONNECT_MAX_AGE), Some(&host), Some(ON_CONNECT_MAX_AGE))
                 .await;
             for read in reads.iter().filter(|r| r.outcome == QuotaReadOutcome::Failed) {
                 tracing::info!(%host, agent = %read.agent, code = ?read.code, "limits not read after connect");
@@ -180,6 +228,50 @@ impl QuotaReads {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&(host.to_string(), agent.to_string()))
     }
+}
+
+/// A read's end, on its task: the attempt noted and the pair free again,
+/// whether the read answered or panicked.
+struct Over {
+    inflight: Arc<Mutex<BTreeMap<Pair, Pending>>>,
+    attempts: Arc<Mutex<BTreeMap<Pair, Instant>>>,
+    key: Pair,
+}
+
+impl Drop for Over {
+    fn drop(&mut self) {
+        self.attempts
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(self.key.clone(), Instant::now());
+        self.inflight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
+/// The account has limits on record, from a host or a session: an answer
+/// without any must not take their place.
+fn has_limits_on_record(state: &AppState, key: &str) -> bool {
+    let with_meters = |pools: &[hennery_proto::usage::QuotaPool]| pools.iter().any(|p| !p.meters.is_empty());
+    let hosts = state.store.host_quota_rows().unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "reading the hosts' limits failed");
+        Vec::new()
+    });
+    if hosts
+        .iter()
+        .any(|row| row.account_key.as_deref() == Some(key) && with_meters(&row.report.pools))
+    {
+        return true;
+    }
+    let sessions = state.store.quota_rows().unwrap_or_else(|err| {
+        tracing::warn!(error = %err, "reading the sessions' limits failed");
+        Vec::new()
+    });
+    sessions
+        .iter()
+        .any(|row| row.account_key.as_deref() == Some(key) && with_meters(&row.report.pools))
 }
 
 /// When each host and agent was last read, from either source.
@@ -238,6 +330,16 @@ async fn perform(
     match state.hub.probe(host, &request_id, frame, timeout).await {
         Ok(HostFrame::QuotaRead { report, .. }) => {
             if !report.valid() {
+                return read(QuotaReadOutcome::Failed, Some("empty"));
+            }
+            // An account with no limits this time: what it last reported
+            // stays, with its own time. An account that never had any (an
+            // API key, say) is kept as it is, and that is no failure.
+            let no_limits = report.pools.iter().all(|p| p.meters.is_empty());
+            if no_limits
+                && let Some(key) = crate::account_usage::account_key(agent, report.account.as_ref())
+                && has_limits_on_record(state, &key)
+            {
                 return read(QuotaReadOutcome::Failed, Some("empty"));
             }
             match state

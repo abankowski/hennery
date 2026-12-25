@@ -94,6 +94,22 @@ fn fake(script: &FakeScript) -> AgentCommand {
 /// A host whose agents are `agents`, each the fake adapter with its
 /// script. Aborting the task is a host restart.
 fn start_host(collector: SocketAddr, data_dir: &Path, agents: &[(&str, &FakeScript)]) -> tokio::task::JoinHandle<()> {
+    start_host_with(
+        collector,
+        data_dir,
+        agents
+            .iter()
+            .map(|(name, script)| (name.to_string(), fake(script)))
+            .collect(),
+    )
+}
+
+/// `start_host` with the agents' commands given.
+fn start_host_with(
+    collector: SocketAddr,
+    data_dir: &Path,
+    agents: Vec<(String, AgentCommand)>,
+) -> tokio::task::JoinHandle<()> {
     let mut cfg = HostConfig::new(
         format!("ws://{collector}/api/hosts/ws"),
         HOST,
@@ -102,14 +118,7 @@ fn start_host(collector: SocketAddr, data_dir: &Path, agents: &[(&str, &FakeScri
     );
     cfg.reconnect_min = Duration::from_millis(100);
     cfg.reconnect_max = Duration::from_millis(500);
-    cfg.roster = hennery_host::roster::Roster::fixed(
-        agents
-            .iter()
-            .map(|(name, script)| (name.to_string(), fake(script)))
-            .collect(),
-        Default::default(),
-        None,
-    );
+    cfg.roster = hennery_host::roster::Roster::fixed(agents.into_iter().collect(), Default::default(), None);
     tokio::spawn(async move {
         hennery_host::run(cfg).await.unwrap();
     })
@@ -139,6 +148,15 @@ async fn wait_host_connected(c: &reqwest::Client, collector: &Collector) {
     wait_for("host connection", || async {
         let hosts: Vec<HostItem> = c.get(&url).send().await.ok()?.json().await.ok()?;
         hosts.iter().any(|h| h.host_id == HOST && h.connected).then_some(())
+    })
+    .await;
+}
+
+async fn wait_host_gone(c: &reqwest::Client, collector: &Collector) {
+    let url = collector.url("/api/hosts");
+    wait_for("host disconnection", || async {
+        let hosts: Vec<HostItem> = c.get(&url).send().await.ok()?.json().await.ok()?;
+        hosts.iter().all(|h| h.host_id != HOST || !h.connected).then_some(())
     })
     .await;
 }
@@ -566,6 +584,174 @@ async fn an_adapter_without_limits_is_quiet_and_an_empty_answer_stores_nothing()
     assert_eq!(hollow.code.as_deref(), Some("empty"));
     assert!(usage.accounts.is_empty());
     assert!(usage.hats.is_empty());
+    host.abort();
+    collector.stop().await;
+}
+
+/// After a host connects, an agent whose adapter has no limits is tried
+/// once; a reconnect within five minutes launches its adapter for no
+/// second try (decision 5: a minimum interval after host start), while
+/// Refresh tries it again at once.
+#[tokio::test]
+async fn a_reconnect_soon_after_does_not_try_an_adapter_without_limits_again() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let collector = Collector::start_eager(&dir.path().join("hennery.db")).await;
+    let c = client(&collector);
+    let spawns = dir.path().join("spawns");
+    // Counts adapter launches, then becomes the fake adapter.
+    let counting = AgentCommand {
+        program: "sh".into(),
+        args: vec![
+            "-c".into(),
+            format!(
+                "echo spawned >> {}; exec {}",
+                spawns.display(),
+                env!("CARGO_BIN_EXE_hennery-fake-acp")
+            ),
+        ],
+        env: vec![(
+            SCRIPT_ENV.into(),
+            serde_json::to_string(&FakeScript::default()).unwrap(),
+        )],
+    };
+    let launches = || std::fs::read_to_string(&spawns).map(|s| s.lines().count()).unwrap_or(0);
+    let host = start_host_with(
+        collector.addr,
+        &dir.path().join("host"),
+        vec![("fake".to_string(), counting.clone())],
+    );
+    wait_host_connected(&c, &collector).await;
+    wait_agents_known(&collector, 1).await;
+    wait_for("the try at connect", || async { (launches() == 1).then_some(()) }).await;
+    wait_for("the try over", || async {
+        (!collector.state.quota_reads.is_reading(HOST, "fake")).then_some(())
+    })
+    .await;
+    host.abort();
+    let _ = host.await;
+    wait_host_gone(&c, &collector).await;
+    let host = start_host_with(
+        collector.addr,
+        &dir.path().join("host"),
+        vec![("fake".to_string(), counting)],
+    );
+    wait_host_connected(&c, &collector).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(launches(), 1, "no second try on the reconnect");
+    let usage = refresh(&c, &collector, json!({})).await;
+    assert_eq!(read_of(&usage, "fake").outcome, QuotaReadOutcome::Unsupported);
+    assert_eq!(launches(), 2, "Refresh tries again");
+    host.abort();
+    collector.stop().await;
+}
+
+/// The one who asked for a refresh may be gone before the read is over
+/// (a closed page, a locked phone): the read still ends on its own, its
+/// answer is kept, and the next read of the pair is not blocked by it.
+#[tokio::test]
+async fn an_abandoned_refresh_still_finishes_the_read() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let collector = Collector::start_eager(&dir.path().join("hennery.db")).await;
+    let c = client(&collector);
+    let slow = FakeScript {
+        quota_delay_ms: Some(1200),
+        ..reporting(33.0, &log)
+    };
+    let host = start_host(collector.addr, &dir.path().join("host"), &[("fake", &slow)]);
+    wait_host_connected(&c, &collector).await;
+    let first = wait_for_card(&c, &collector).await;
+    let abandoned = tokio::spawn({
+        let state = collector.state.clone();
+        async move { state.quota_reads.refresh(&state, Some(Duration::ZERO), None).await }
+    });
+    wait_for("the read under way", || async {
+        collector.state.quota_reads.is_reading(HOST, "fake").then_some(())
+    })
+    .await;
+    abandoned.abort();
+    assert!(abandoned.await.unwrap_err().is_cancelled());
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while collector.state.quota_reads.is_reading(HOST, "fake") {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the read ends with nobody waiting for it");
+    let rows = collector.state.store.host_quota_rows().unwrap();
+    assert_eq!(rows.len(), 1);
+    assert!(
+        rows[0].reported_at > first.accounts[0].reported_at,
+        "the answer was kept"
+    );
+    let again = refresh(&c, &collector, json!({})).await;
+    assert_eq!(read_of(&again, "fake").outcome, QuotaReadOutcome::Read);
+    host.abort();
+    collector.stop().await;
+}
+
+/// An account that answers with no limits keeps the limits it last
+/// reported, with their own time, and the read is `empty`; an account
+/// never seen with any is kept as it answered, with no failure.
+#[tokio::test]
+async fn an_answer_without_limits_leaves_the_accounts_last_ones() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let collector = Collector::start_eager(&dir.path().join("hennery.db")).await;
+    let c = client(&collector);
+    let host = start_host(
+        collector.addr,
+        &dir.path().join("host"),
+        &[("fake", &reporting(44.0, &log)), ("other", &reporting(44.0, &log))],
+    );
+    wait_host_connected(&c, &collector).await;
+    let good = wait_for("both cards", || async {
+        let usage = usage(&c, &collector).await;
+        (usage.accounts.len() == 2).then_some(usage)
+    })
+    .await;
+    host.abort();
+    wait_for("host gone", || async {
+        (!collector.state.hub.is_ready(HOST)).then_some(())
+    })
+    .await;
+    // The same accounts, now with no limits; `other` signed in elsewhere.
+    let hollow = FakeScript {
+        quota_status: Some(json!({"pools": []})),
+        ..reporting(44.0, &log)
+    };
+    let elsewhere = FakeScript {
+        auth_status: Some(json!({"state":"authenticated","accounts":[
+            {"label":"Claude Team","email":"other@example.com","active":true}
+        ]})),
+        ..hollow.clone()
+    };
+    let host = start_host(
+        collector.addr,
+        &dir.path().join("host"),
+        &[("fake", &hollow), ("other", &elsewhere)],
+    );
+    wait_host_connected(&c, &collector).await;
+    wait_agents_known(&collector, 2).await;
+    let after = refresh(&c, &collector, json!({})).await;
+    let kept = read_of(&after, "fake");
+    assert_eq!(kept.outcome, QuotaReadOutcome::Failed, "{kept:?}");
+    assert_eq!(kept.code.as_deref(), Some("empty"));
+    assert_eq!(read_of(&after, "other").outcome, QuotaReadOutcome::Read);
+    let card = |usage: &UsageAccounts, id: &str| usage.accounts.iter().find(|a| a.id == id).cloned();
+    let fake = card(&after, "fake:me@example.com").expect("the card stays");
+    let before = card(&good, "fake:me@example.com").unwrap();
+    assert_eq!(fake.pools[0].meters[0].used_percent, Some(44.0));
+    assert_eq!(fake.reported_at, before.reported_at, "with its own time");
+    assert!(
+        card(&after, "other:me@example.com").is_none(),
+        "another account than before: replaced"
+    );
+    let other = card(&after, "other:other@example.com").expect("an account never seen with limits is kept");
+    assert!(other.pools.is_empty());
     host.abort();
     collector.stop().await;
 }
