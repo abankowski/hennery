@@ -10,7 +10,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { brotliCompressSync, gzipSync } from 'node:zlib'
+import { brotliCompressSync, constants, gzipSync } from 'node:zlib'
 import { startCollector, type Collector } from './collector'
 import { FAKE_ACP, testHost, type TestHost } from './host'
 
@@ -48,7 +48,10 @@ interface Fixture { dir: string; server: Server; registry: string; manifest: str
 async function fixture(): Promise<Fixture> {
   const dir = mkdtempSync(join(tmpdir(), 'hennery-e2e-agents-'))
   const program = readFileSync(FAKE_ACP)
-  const br = brotliCompressSync(program)
+  // The lowest quality: the default (11) takes minutes over a debug
+  // binary of tens of megabytes, and blocks the runner's whole process;
+  // the archive is only a little larger, and the download is paced below.
+  const br = brotliCompressSync(program, { params: { [constants.BROTLI_PARAM_QUALITY]: 1 } })
   const archive = tgzOf([['package/package.json', Buffer.from(JSON.stringify({ name: '@x/grok-test', version: '1.0.116' })), 0o644], ['package/bin/grok.br', br, 0o644]])
   const file = (key: string) => ({
     package: `@x/grok-${key}`,
