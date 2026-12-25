@@ -222,11 +222,17 @@ pub fn hat_ids(hosts: &hennery_kernel::hosts::Hosts) -> anyhow::Result<Vec<Strin
 }
 
 /// The answer as it stands: both kinds of rows from the store, composed.
+/// A host's own readings go with the host: a revoked one's are left out.
 pub fn current(state: &AppState) -> anyhow::Result<UsageAccounts> {
     let hosts = state.hosts.list()?;
     let hat_ids = hat_ids(&state.hosts)?;
     let rows = state.store.quota_rows()?;
-    let host_rows = state.store.host_quota_rows()?;
+    let host_rows: Vec<HostQuotaRow> = state
+        .store
+        .host_quota_rows()?
+        .into_iter()
+        .filter(|row| hosts.iter().any(|h| h.id == row.host_id && h.revoked_at.is_none()))
+        .collect();
     Ok(compose(&rows, &host_rows, &hat_ids, &hosts, crate::store::now()))
 }
 
@@ -565,7 +571,8 @@ mod tests {
             ),
         ];
         let usage = compose(&rows, &host_rows, &hats, &[], "now".into());
-        let table: Vec<(&str, &str, &str, Option<&str>, Option<&str>, &str)> = usage
+        type Row<'a> = (&'a str, &'a str, &'a str, Option<&'a str>, Option<&'a str>, &'a str);
+        let table: Vec<Row> = usage
             .hats
             .iter()
             .map(|h| {
