@@ -310,6 +310,17 @@ pub struct FakeScript {
     /// with this `{state, accounts}`; with `None`, as `quota_status`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_status: Option<serde_json::Value>,
+    /// Answer `quota/status` with `{"pools": []}` until a `session/new` or
+    /// `session/load` succeeded on this connection, as Claude's adapter,
+    /// which reads its usage through a live session (usage on demand).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_needs_session: bool,
+    /// Wait this long before answering `quota/status`: a slow adapter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quota_delay_ms: Option<u64>,
+    /// Exit instead of answering `quota/status`: an adapter that crashes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quota_exit: bool,
 }
 
 /// What the fake answers `_codex/hooks/list` and `_codex/hooks/trust` with.
@@ -506,6 +517,9 @@ impl Default for FakeScript {
             quota_status: None,
             quota_update: None,
             auth_status: None,
+            quota_needs_session: false,
+            quota_delay_ms: None,
+            quota_exit: false,
         }
     }
 }

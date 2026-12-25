@@ -108,6 +108,8 @@ async fn main() -> agent_client_protocol::Result<()> {
     // The latest `session/new` or `session/load`'s `mcpServers`, as JSON, for
     // `echo_servers`.
     let servers: Arc<Mutex<String>> = Arc::default();
+    // A session was made or loaded on this connection (`quota_needs_session`).
+    let session_open = Arc::new(AtomicBool::new(false));
     Agent
         .v1()
         .name("hennery-fake-acp")
@@ -174,6 +176,7 @@ async fn main() -> agent_client_protocol::Result<()> {
                 let script = script.clone();
                 let announced = announced.clone();
                 let servers = servers.clone();
+                let session_open = session_open.clone();
                 async move |req: NewSessionRequest, responder, cx| {
                     log_session(&script, "session/new", &req);
                     *servers.lock().unwrap() = serde_json::to_string(&req.mcp_servers).unwrap();
@@ -185,6 +188,9 @@ async fn main() -> agent_client_protocol::Result<()> {
                         .new_session_error_until
                         .as_deref()
                         .is_some_and(|path| std::path::Path::new(path).exists());
+                    if script.new_session_error.filter(|_| !gated).is_none() {
+                        session_open.store(true, Ordering::SeqCst);
+                    }
                     match script.new_session_error.filter(|_| !gated) {
                         Some(code) => {
                             let message = if script.new_session_error_echoes {
@@ -217,9 +223,11 @@ async fn main() -> agent_client_protocol::Result<()> {
                 let announced = announced.clone();
                 let forms = forms.clone();
                 let servers = servers.clone();
+                let session_open = session_open.clone();
                 async move |req: LoadSessionRequest, responder, cx| {
                     log_session(&script, "session/load", &req);
                     *servers.lock().unwrap() = serde_json::to_string(&req.mcp_servers).unwrap();
+                    session_open.store(true, Ordering::SeqCst);
                     // Owned locals: the captured fields sit behind `&mut
                     // self` (this handler is called via a shared/mut
                     // reference, reused for every `session/load`), so
@@ -628,6 +636,22 @@ async fn main() -> agent_client_protocol::Result<()> {
                     && let Some(answer) = script.quota_status.clone()
                 {
                     log_session(&script, req.method(), req.params());
+                    if script.quota_exit {
+                        crash().await;
+                    }
+                    // Nothing before a session, as Claude's adapter
+                    // (`quota_needs_session`); slowly, if scripted so.
+                    let answer = if script.quota_needs_session && !session_open.load(Ordering::SeqCst) {
+                        serde_json::json!({"pools": []})
+                    } else {
+                        answer
+                    };
+                    if let Some(delay) = script.quota_delay_ms {
+                        return cx.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(delay)).await;
+                            responder.respond(answer)
+                        });
+                    }
                     return responder.respond(answer);
                 }
                 if req.method() == "auth/status"
