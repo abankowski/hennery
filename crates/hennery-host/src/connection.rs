@@ -618,6 +618,8 @@ fn attached_sessions(uplink: &Uplink, sessions: &Sessions) -> Result<Vec<Attache
     let live: Vec<(String, SessionHandle)> = {
         let mut map = sessions.lock().expect("sessions lock");
         map.handles.retain(|_, handle| !handle.is_ended());
+        let SessionMap { handles, agents, .. } = &mut *map;
+        agents.retain(|id, _| handles.contains_key(id));
         map.handles.iter().map(|(id, h)| (id.clone(), h.clone())).collect()
     };
     let mut out = Vec::new();
