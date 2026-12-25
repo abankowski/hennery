@@ -106,9 +106,9 @@ function SessionRow({ session, selected, selection, hostName, hat, now, phone = 
       <span className="s-m sess-meta">
         <span className="sess-meta-agent"><bdi>{agentLabel(session.agent)}</bdi></span>
         <span className="sess-meta-rest">
-          {session.model && <>{' · '}<span className="sess-meta-model" title={session.model}><bdi>{modelLabel(session.model)}</bdi></span></>}
-          {hostName && <>{' · '}<span className="sess-meta-host"><bdi>{hostName}</bdi></span></>}
-          {said && <>{' · '}<span className={'sess-meta-state row-status row-status-' + status.tone + (status.tone === 'attn' ? ' s-ask' : '')}>{status.tone === 'attn' && needsOperator(session) ? <AttentionLine session={session} /> : said}</span></>}
+          {session.model && <><span className="sess-sep">{' · '}</span><span className="sess-meta-model" title={session.model}><bdi>{modelLabel(session.model)}</bdi></span></>}
+          {hostName && <><span className="sess-sep">{' · '}</span><span className="sess-meta-host"><bdi>{hostName}</bdi></span></>}
+          {said && <><span className="sess-sep">{' · '}</span><span className={'sess-meta-state row-status row-status-' + status.tone + (status.tone === 'attn' ? ' s-ask' : '')}>{status.tone === 'attn' && needsOperator(session) ? <AttentionLine session={session} /> : said}</span></>}
         </span>
         <BackgroundCount value={session.background} stale={session.presumed_parked} />
       </span>

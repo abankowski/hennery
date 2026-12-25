@@ -353,6 +353,8 @@
   .srow-phone .sess-meta { grid-column:2; grid-row:2; display:flex; align-items:center; gap:0; min-width:0; font:400 12px/17px var(--font-body); color:var(--hn-fg-3); }
   .srow-phone .sess-meta-agent { flex:none; font-weight:500; color:var(--hn-fg-2); }
   .srow-phone .sess-meta-rest { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  /* " · " keeps its spaces where a line starts: the first one is not collapsed away. */
+  .srow-phone .sess-sep { white-space:pre; }
   .srow-phone .sess-meta-state.s-ask { color:var(--st-wait-fg); font-weight:500; }
   .srow-phone .sess-meta-state.row-status-fail { color:var(--st-fail-fg); }
   .srow-phone .sess-meta .background-count { flex:none; margin-left:6px; font-size:11px; color:var(--hn-fg-3); white-space:nowrap; }

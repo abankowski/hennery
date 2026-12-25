@@ -118,8 +118,19 @@ for (const width of [390, 360]) for (const theme of ['light', 'dark'] as const) 
       if (gap.dotToTitle !== undefined) { expect(Math.abs(gap.dotToTitle - 6), `${gap.id} dot to title`).toBeLessThanOrEqual(1); expect(gap.dotFromIcon!, `${gap.id} dot from icon`).toBeGreaterThanOrEqual(8) }
     } }
     await spaced(false)
-    // One space around the dot after the agent, the same as after the model.
-    expect(await page.locator('[data-session-id="claude-run"] .sess-meta').evaluate(el => { const agent = el.querySelector('.sess-meta-agent')!.getBoundingClientRect(), rest = el.querySelector('.sess-meta-rest')!.getBoundingClientRect(); return rest.left - agent.right })).toBeLessThanOrEqual(0.5)
+    // "Claude · Opus 4.5 · dev-one": the same space on both sides of the first dot (after the agent, a flex item of its own) as of the second.
+    const dots = await page.locator('[data-session-id="claude-run"] .sess-meta').evaluate(el => {
+      const words = [...el.querySelectorAll<HTMLElement>('.sess-meta-agent, .sess-meta-model, .sess-meta-host, .sess-meta-state')].map(w => w.getBoundingClientRect())
+      return [...el.querySelectorAll<HTMLElement>('.sess-sep')].slice(0, 2).map((sep, i) => {
+        const range = document.createRange(); range.setStart(sep.firstChild!, 1); range.setEnd(sep.firstChild!, 2)
+        const dot = range.getBoundingClientRect()
+        return { before: dot.left - words[i].right, after: words[i + 1].left - dot.right }
+      })
+    })
+    expect(dots).toHaveLength(2)
+    for (const dot of dots) { expect(dot.before).toBeGreaterThanOrEqual(2); expect(Math.abs(dot.before - dot.after)).toBeLessThanOrEqual(1) }
+    expect(Math.abs(dots[0].before - dots[1].before)).toBeLessThanOrEqual(1)
+    expect(Math.abs(dots[0].after - dots[1].after)).toBeLessThanOrEqual(1)
     // Line two: the agent, the model, the host where the project spans hosts, a state that says something.
     const meta = (id: string) => page.locator(`[data-session-id="${id}"] .sess-meta`)
     await expect(meta('claude-run')).toHaveText('Claude · Opus 4.5 · dev-one · Running')
