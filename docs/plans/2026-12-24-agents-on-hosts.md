@@ -69,7 +69,8 @@ not as the exact revision.
    Codex, with no words of its own. "Isolation by observation" (Grok reports
    what it loaded in `_x.ai/mcp/server_status`) is out of scope.
 4. **Plan limits: yes, as an extension.** `_x.ai/billing` answers
-   `config.creditUsagePercent`, `currentPeriod {type, start, end}`,
+   `config.creditUsagePercent`, `currentPeriod {type, start, end}` (the type an
+   enum name such as `USAGE_PERIOD_TYPE_WEEKLY`, seen live),
    `prepaidBalance`, `billingPeriodStart/End` and `subscription_tier`
    (signed out: `-32000 Authentication required`). No `quota/status` or
    `auth/status` method of the adapters' kind, and `grok usage` without a

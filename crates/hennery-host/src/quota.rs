@@ -152,10 +152,15 @@ pub fn grok_report(billing: &Value, info: Option<&Value>) -> Option<(Option<Opti
         }
     });
     let tier = text(billing.get("subscription_tier"));
-    let label = kind
-        .as_deref()
-        .map(|k| format!("{} usage", capitalised(k)))
-        .unwrap_or_else(|| "Plan usage".into());
+    // The period's type is an enum name (`USAGE_PERIOD_TYPE_WEEKLY`): the
+    // label comes from the window read out of it, not from the name.
+    let label = match window {
+        Some("P1M") => "Monthly usage",
+        Some("P7D") => "Weekly usage",
+        Some("P1D") => "Daily usage",
+        _ => "Plan usage",
+    }
+    .to_string();
     let pools = vec![QuotaPool {
         pool_id: "plan".into(),
         label: Some("Plan usage".into()),
@@ -190,14 +195,6 @@ pub fn grok_report(billing: &Value, info: Option<&Value>) -> Option<(Option<Opti
         })
     });
     Some((account, pools))
-}
-
-fn capitalised(word: &str) -> String {
-    let mut chars = word.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect(),
-        None => String::new(),
-    }
 }
 
 /// What the actor knows of the session's account and limits, and what it
@@ -303,7 +300,7 @@ mod tests {
     /// Stage 4b: Grok's billing becomes one plan meter, never an amount.
     #[test]
     fn groks_billing_is_a_plan_meter_with_its_period_and_the_signed_in_account() {
-        let billing = json!({"config":{"creditUsagePercent":37.5,"currentPeriod":{"type":"monthly","start":"2026-12-01T00:00:00Z","end":"2027-01-01T00:00:00Z"},"prepaidBalance":{"val":1234},"isUnifiedBillingUser":true,"billingPeriodStart":"2026-12-01T00:00:00Z","billingPeriodEnd":"2027-01-01T00:00:00Z"},"subscription_tier":"SuperGrok Heavy"});
+        let billing = json!({"config":{"creditUsagePercent":37.5,"currentPeriod":{"type":"USAGE_PERIOD_TYPE_MONTHLY","start":"2026-12-01T00:00:00Z","end":"2027-01-01T00:00:00Z"},"prepaidBalance":{"val":1234},"isUnifiedBillingUser":true,"billingPeriodStart":"2026-12-01T00:00:00Z","billingPeriodEnd":"2027-01-01T00:00:00Z"},"subscription_tier":"SuperGrok Heavy"});
         let info = json!({"methodId":"grok.com","email":"a@example.com","firstName":"A","teamName":null,"organizationName":null});
         let (account, pools) = grok_report(&billing, Some(&info)).unwrap();
         let account = account.unwrap().unwrap();
@@ -314,6 +311,7 @@ mod tests {
         let meter = &pools[0].meters[0];
         assert_eq!(meter.used_percent, Some(37.5));
         assert_eq!(meter.window.as_deref(), Some("P1M"));
+        assert_eq!(meter.label.as_deref(), Some("Monthly usage"));
         assert_eq!(meter.resets_at.as_deref(), Some("2027-01-01T00:00:00Z"));
         assert_eq!(meter.status.as_deref(), Some("ok"));
         assert!(
