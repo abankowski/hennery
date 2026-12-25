@@ -118,7 +118,7 @@ impl Selection {
             .context("the managed runtime supports macOS on Apple silicon and Linux on x86-64 or arm64 only")?;
         Self::new(
             &Manifest::embedded(),
-            &Manifest::hash_of(manifest::EMBEDDED),
+            &Manifest::hash_of(&Manifest::embedded_text()),
             platform,
             skip_cli,
         )

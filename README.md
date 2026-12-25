@@ -389,26 +389,42 @@ changing the service environment. See the [pnpm auth file locations](https://pnp
 
 ### Optional Grok Build agent
 
-Install [Grok Build](https://github.com/xai-org/grok-build) on the agent
-machine. As the user running the paired host, sign in with `grok login`.
-Register the executable with
-`hennery host adapters update --use-cli "grok=$(command -v grok)"`.
+Grok Build is pinned with each Hennery release, like Claude and Codex, but
+off by default. Turn it on per host in **Settings › Grok**: the host
+downloads the pinned version (about 62 MB), checks it against the digest
+Hennery pins, and keeps it beside the managed agents. No host restart, and
+running sessions go on. Later versions come with Hennery updates: a host
+with Grok on downloads the newly pinned version in the background after it
+starts, and runs the installed one meanwhile.
 
-Restart the host and select **Grok** in **New session**. The same
-`--use-cli` option works during `host join`. Explicit `--agent` commands
-replace the entire default list, including Grok.
+Sign in once, in a terminal on that host, as the user running the host:
 
-The host runs `grok agent --no-leader stdio` directly alongside the managed
-agents. You maintain the Grok installation. `hennery doctor` checks the ACP
-connection and cannot verify Grok login automatically. Grok uses the generic
-ACP profile and receives Hennery MCP servers only in the default hat.
+```sh
+hennery host login grok
+```
 
-Grok Build reports background shell tasks over ACP v1 extensions. Hennery
-shows active and completed tasks in the session, keeps the session awake
-while work runs and summarizes the results after the foreground turn ends.
+This runs Grok's own sign-in with the program the host uses (add
+`-- --device-auth` on a host without a browser). Hennery never reads,
+sends or stores a password, token or code; the same command signs in
+`claude` and `codex`. "Check again" on the Grok page asks the host whether
+Grok is signed in. `hennery doctor` cannot verify a Grok login itself and
+says so.
 
-To remove Grok, run `hennery host adapters update --use-cli grok=disabled`
-and restart the host.
+Turning Grok off keeps new sessions from using it on that host, and parked
+sessions cannot be resumed until it is on again; running sessions, the
+session history and the sign-in stay. A host started with explicit
+`--agent` commands has a fixed list of agents and no switches. A Grok
+registered with `hennery host adapters update --use-cli "grok=$(command -v grok)"`
+stays on and keeps your own program; `--use-cli grok=disabled` removes it.
+
+The host runs `grok agent --no-leader stdio` directly. Grok uses the
+generic ACP profile and receives Hennery MCP servers only in the default
+hat, as Codex does. Its plan usage shows in the rail and under
+**Settings › Usage**, read from Grok's own billing answer: the usage
+percent, the period and its reset, and the plan's name, never the balance.
+Grok reports background shell tasks over ACP v1 extensions. Hennery shows
+active and completed tasks in the session, keeps the session awake while
+work runs and summarizes the results after the foreground turn ends.
 
 ### Deployment modes
 

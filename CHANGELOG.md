@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- Turn agents on and off per host in Settings (`PUT /api/hosts/{id}/agents/{agent}`, the owner only, stepped up): the host takes the agent's name and the switch, nothing else, and reports where every agent stands (`agents` frames, capability `agent_switch`; the host list carries `agents`, `agents_fixed` and `agents_reported_at`). Claude and Codex stay on; a host started with `--agent` commands has a fixed list. Turning an agent off keeps new sessions and resumes from using it there; running sessions go on.
+- Pin Grok Build (1.0.116) as a program a host installs when it is turned on: downloaded from its npm platform package, checked against the pinned digest before and after decompression, run once, and kept beside the managed set; a failed download leaves the host as it was. A Hennery update that pins a newer version downloads it in the background after the host starts, while the installed one keeps running. `--use-cli grok=<path>` keeps working.
+- Add `hennery host login <agent>` (claude, codex, grok): the agent's own sign-in, in a terminal, with the program the host uses; Hennery sees none of it. Doctor and the session footer point at it.
+- Add Grok to the Settings menu after Codex, with "Off" while it is on for no host; a Hosts tab on every agent page (off, downloading with progress, sign in with the command and "Check again", ready, download failed with "Try again", offline, Hennery on the host too old); a confirmation before turning an agent off where sessions use it; which agents each host runs on the Hosts page; New session, "Use X instead", Jump to and the hat pages take the agents from the hosts' reports.
+- Show Grok's plan usage in the rail, under Settings › Usage and in New session, from its billing answer: the usage percent, the period and its reset, and the plan's name, never the balance.
+- Link synced skills into `~/.grok/skills` too, where a `~/.grok` exists.
+
 ## 0.18.1
 
 - Update managed Claude ACP to 0.119.2 with Claude Agent SDK 0.3.358. Preserve native ACP v2 steering.

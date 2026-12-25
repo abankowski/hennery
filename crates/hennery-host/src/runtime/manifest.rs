@@ -275,9 +275,29 @@ impl Manifest {
         Ok(manifest)
     }
 
-    /// The manifest compiled into this binary.
+    /// The manifest compiled into this binary. A debug build takes the file
+    /// `HENNERY_ADAPTER_MANIFEST` names instead, for a test that serves its
+    /// own packages; a release build never reads one.
     pub fn embedded() -> Self {
-        Self::parse(EMBEDDED).expect("the embedded adapter manifest is valid (tested)")
+        match Self::embedded_text() {
+            std::borrow::Cow::Borrowed(text) => {
+                Self::parse(text).expect("the embedded adapter manifest is valid (tested)")
+            }
+            std::borrow::Cow::Owned(text) => {
+                Self::parse(&text).expect("HENNERY_ADAPTER_MANIFEST names a valid manifest")
+            }
+        }
+    }
+
+    /// The text `embedded` parses: what `hash_of` is taken over.
+    pub fn embedded_text() -> std::borrow::Cow<'static, str> {
+        if cfg!(debug_assertions)
+            && let Some(path) = std::env::var_os("HENNERY_ADAPTER_MANIFEST")
+            && let Ok(text) = std::fs::read_to_string(&path)
+        {
+            return std::borrow::Cow::Owned(text);
+        }
+        std::borrow::Cow::Borrowed(EMBEDDED)
     }
 
     /// The manifest as the generator writes it: two-space indented JSON and

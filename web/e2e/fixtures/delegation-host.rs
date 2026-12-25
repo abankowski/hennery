@@ -17,7 +17,7 @@ fn main() {
         ("codex", Profile::Codex),
         ("custom", Profile::Generic),
     ] {
-        cfg.agents.insert(
+        cfg.roster.add(
             name.into(),
             AgentCommand {
                 program: args[3].clone(),
@@ -25,7 +25,7 @@ fn main() {
                 env: vec![("HENNERY_FAKE_ACP_SCRIPT".into(), args[4].clone())],
             },
         );
-        cfg.profiles.insert(name.into(), profile);
+        cfg.roster.set_profile(name.into(), profile);
     }
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)

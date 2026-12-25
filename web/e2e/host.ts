@@ -4,7 +4,7 @@
 // `--agent`, so no adapter is ever downloaded: a stand-in never started, or
 // the scripted `hennery-fake-acp`. Its directory is fresh, and every
 // process is stopped by its own id.
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { BIN, scratchEnv, spawnHennery, type ChildProcess } from './spawn'
@@ -32,6 +32,11 @@ export interface HostOptions {
   agent?: string
   /** More of the host's environment, which its agents inherit. */
   agentEnv?: NodeJS.ProcessEnv
+  /** No `--agent`: the managed runtime, with its packages served from
+   *  `registry` (a loopback URL) and a debug build's manifest from
+   *  `manifest` (redesign 2026-12 §9.1). The pinned set is not served, so
+   *  the host runs without it; a program the test serves can be turned on. */
+  managed?: { registry: string; manifest: string }
 }
 
 /** `hennery-fake-acp` as the agent `name`, following `script` (its
@@ -55,7 +60,7 @@ export function hostEnv(agentEnv: NodeJS.ProcessEnv = {}): NodeJS.ProcessEnv {
       throw new Error(`a test host's agents may not be given ${key}`)
     }
   }
-  return { ...agentEnv, RUST_LOG: 'warn' }
+  return { ...agentEnv, RUST_LOG: process.env.E2E_HOST_RUST_LOG ?? 'warn' }
 }
 
 /** SIGTERM, then SIGKILL if it has not gone within 5 s. One that never
@@ -120,9 +125,19 @@ export function testHost(options: HostOptions = {}): TestHost {
     run() {
       // The default stand-in agent is never started (no session runs);
       // any path that exists will do, and the binary's own does everywhere.
-      const child = spawnHennery(['host', 'run', '--agent', agent], dir, env)
+      const args = options.managed
+        ? ['host', 'run', '--npm-registry', options.managed.registry, '--node-mirror', options.managed.registry]
+        : ['host', 'run', '--agent', agent]
+      // `E2E_HOST_LOG`: the runner's own file for the host's log (its
+      // standard output), when a run needs reading.
+      const log = process.env.E2E_HOST_LOG
+      const child = spawnHennery(args, dir, options.managed ? { ...env, HENNERY_ADAPTER_MANIFEST: options.managed.manifest } : env, ['ignore', log ? 'pipe' : 'ignore', 'pipe'])
       let stderr = ''
-      child.stderr?.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
+      child.stderr?.on('data', (chunk: Buffer) => {
+        stderr += chunk.toString()
+        if (log) appendFileSync(log, chunk)
+      })
+      if (log) child.stdout?.on('data', (chunk: Buffer) => appendFileSync(log, chunk))
       child.once('error', (err) => console.error(`host run failed to start: ${err}`))
       child.once('exit', (code) => {
         if (code !== 0 && code !== null) console.error(`host run exited ${code}: ${stderr}`)

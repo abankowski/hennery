@@ -133,6 +133,20 @@ None of this undermines the design; the "not known yet" line of §9.1 stands.
 - **Live roster.** The host's agent list becomes a shared, replaceable
   roster (`HostConfig::roster`) rebuilt on every switch change; no restart,
   running sessions keep their adapters.
+- **What a report says.** Each agent's report carries, beside its switch
+  and state, `launchable`: whether the host can start it now, whatever a
+  download does, so an installed version keeps serving New session, the
+  Hosts page and "Use X instead" while a newer pinned one downloads or
+  failed to. During a first download the report is `downloading` with the
+  switch it lands with (`enabled`), off at once when turned off meanwhile.
+- **Sign-in as seen.** A start refused as `agent_not_logged_in`, or a turn
+  ended for `auth_required` (an expired login shows at the first prompt,
+  not at a resume), means not signed in; a completed turn means signed in;
+  a start alone proves nothing. Once a program lands switched on, the host
+  probes its sign-in once itself (the same probe as "Check again"), so the
+  row says "Sign in" or "Ready" rather than "not checked"; unchecked shows
+  one line and a small "Check sign-in", the terminal command only when
+  missing.
 - **Protocol.** `Capability::AgentSwitch`. Collector to host: `ListAgents
   {request_id}` and `SetAgent {request_id, agent, enabled}`, the only fields.
   Host to collector: `Agents {request_id?, fixed, agents: [AgentReport]}`
@@ -169,6 +183,15 @@ None of this undermines the design; the "not known yet" line of §9.1 stands.
 4b. Host: `_x.ai/billing` as `quota_status` for Grok (percent, period,
    reset, plan name).
 5. README, CHANGELOG, e2e, captures.
+
+Done: stages 0 to 5 on `feat/agents-on-hosts` (the fork). The browser
+checks run the real path on a real host and collector: a managed host whose
+packages come from a loopback server and a debug build's manifest
+(`HENNERY_ADAPTER_MANIFEST`, read by debug builds only) that pins the
+scripted stand-in agent as the program, brotli-compressed as xAI ships
+Grok. The real Grok download is checked by the host's own checks
+(`programs::install` with the embedded digests) and by hand on this host;
+its sign-in step and readiness need an account the checks do not have.
 
 Not checked: a user-level `[mcp_servers]` or plugin server merging into an
 ACP session (the operator's files hold none, and they are not to be
