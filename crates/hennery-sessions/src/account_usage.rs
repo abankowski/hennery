@@ -92,7 +92,8 @@ fn percent(meter: &hennery_proto::usage::QuotaMeter) -> Option<f64> {
         (Some(used), Some(limit)) if limit > 0.0 => Some(used / limit * 100.0),
         _ => None,
     });
-    read.map(|p| if exceeded { p.max(100.0) } else { p.min(999.0) }).or(exceeded.then_some(100.0))
+    read.map(|p| if exceeded { p.max(100.0) } else { p.min(999.0) })
+        .or(exceeded.then_some(100.0))
 }
 
 /// The fullest limit of some pools, in percent, as the web's `fullest`
@@ -752,7 +753,14 @@ mod tests {
         };
         assert_eq!(fullest(&codex.pools, None), Some(4.0));
         let rows = [
-            row("s1", "h", "x", "claude", report("Claude Max", Some("a@x"), Some(10.0)), "2"),
+            row(
+                "s1",
+                "h",
+                "x",
+                "claude",
+                report("Claude Max", Some("a@x"), Some(10.0)),
+                "2",
+            ),
             row("s2", "h", "y", "codex", codex, "1"),
         ];
         let usage = compose(&rows, &[], &[], &[], "now".into());

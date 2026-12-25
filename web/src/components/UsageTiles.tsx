@@ -27,7 +27,8 @@ function hatsOf(account: AccountUsage, hats: HatItem[] | null): HatItem[] {
 
 export function Ring({ percent, level, none = false, old = false }: { percent: number; level: number | null; none?: boolean; old?: boolean }) {
   const arc = none ? 0 : Math.max(0, Math.min(100, percent)) * RING / 100
-  return <svg className={'ring' + (level ? ` l${level}` : '') + (none ? ' none' : '') + (old ? ' old' : '')} width="28" height="28" viewBox="0 0 28 28" fill="none" strokeWidth="4" aria-hidden="true">
+  // Not `ring`: that is a Tailwind utility (a one-pixel box shadow), and it framed the svg.
+  return <svg className={'use-ring' + (level ? ` l${level}` : '') + (none ? ' none' : '') + (old ? ' old' : '')} width="28" height="28" viewBox="0 0 28 28" fill="none" strokeWidth="4" aria-hidden="true">
     <circle cx="14" cy="14" r="11" className="track" />
     {!none && <circle cx="14" cy="14" r="11" className="arc" strokeDasharray={`${arc.toFixed(1)} ${RING}`} transform="rotate(-90 14 14)" />}
   </svg>

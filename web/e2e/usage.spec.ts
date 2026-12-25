@@ -1,11 +1,15 @@
 // Usage on demand (plan 2026-12-25) against the real binary: two paired
 // hosts, each running the scripted stand-in agent, and no session ever
-// started. One agent reports its account and limits as Codex does; the
-// other answers slowly and with nothing. The page shows the first as a
-// card read from the host, names the second as not read, and Refresh
-// shows it is running, then the same cards. Nothing is mocked.
+// started. One agent reports its account and limits as Claude does; a
+// second answers slowly and with nothing; a third reports as Codex does
+// for an account with no bought credits (Artur's report of 2026-12-25).
+// The page shows the first and the third as cards read from the hosts,
+// the credits as no limit, names the second as not read, and Refresh
+// shows it is running, then the same cards. Nothing is mocked. With
+// `HENNERY_USAGE_CAPTURES` naming a directory, the 1280 px run saves
+// screenshots of the Codex ring and card, light and dark.
 import { expect, test, type APIRequestContext, type Page } from '@playwright/test'
-import { readFileSync, realpathSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { startCollector, type Collector } from './collector'
 import { defaultHostDir, fakeAgent, testHost, type TestHost } from './host'
@@ -19,6 +23,18 @@ const REPORTING = {
 }
 /** Slow, and with nothing to show: each answer after 1.5 s, and empty. */
 const HOLLOW = { chunks: [], quota_status: { pools: [] }, quota_delay_ms: 1500 }
+/** codex-acp 2.18.0's answer for an account at 4% of its week with no
+ *  bought credits: the `balance` meter has nothing remaining and the
+ *  status `exceeded`, which is no limit. */
+const CODEX_NO_CREDITS = {
+  chunks: [],
+  quota_status: { pools: [
+    { poolId: 'codex', meters: [{ meterId: 'primary', label: 'Weekly limit', usedPercent: 4, window: 'P7D', resetsAt: new Date(Date.now() + 3 * 86_400_000).toISOString() }] },
+    { poolId: 'credits', label: 'Credits', state: 'exhausted', meters: [{ meterId: 'balance', unit: 'credits', remaining: 0, status: 'exceeded' }] },
+  ] },
+  auth_status: { state: 'authenticated', accounts: [{ label: 'ChatGPT Plus', email: 'codex@example.com', active: true, _meta: { codex: { plan: 'plus' } } }] },
+}
+const CAPTURES = process.env.HENNERY_USAGE_CAPTURES
 
 async function setup(page: Page, collector: Collector) {
   await page.goto(collector.setupLink)
@@ -47,12 +63,14 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
     const collector = await startCollector()
     const reporting = testHost(fakeAgent('claude', REPORTING))
     const hollow = testHost(fakeAgent('codex', HOLLOW))
-    const context = await browser.newContext({ baseURL: collector.origin, viewport: { width, height: width < 768 ? 844 : 900 }, reducedMotion: 'reduce', colorScheme: appearance })
+    const codex = testHost(fakeAgent('codex', CODEX_NO_CREDITS))
+    const context = await browser.newContext({ baseURL: collector.origin, viewport: { width, height: width < 768 ? 844 : 900 }, reducedMotion: 'reduce', colorScheme: appearance, deviceScaleFactor: CAPTURES && width >= 768 ? 2 : 1 })
     const page = await context.newPage()
     try {
       await setup(page, collector)
       await pair(context.request, collector, reporting, 'dev-box')
       await pair(context.request, collector, hollow, 'studio')
+      await pair(context.request, collector, codex, 'laptop')
       await page.goto('/settings/usage')
       // The card, read from the host after it connected: no session exists.
       const card = page.getByRole('region', { name: 'Claude Max', exact: true })
@@ -60,9 +78,40 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
       await expect(card.getByRole('meter', { name: '5 hours' })).toHaveAttribute('aria-valuenow', '62')
       await expect(card.getByText(/^Reported /)).toBeVisible()
       expect(await (await context.request.get(`${collector.origin}/api/sessions`)).json()).toMatchObject({ sessions: [] })
+      // Codex with no bought credits: the week at 4% is its only meter, the
+      // credits no limit, no warning; and it is not first, Claude's 62% is.
+      const plus = page.getByRole('region', { name: 'ChatGPT Plus', exact: true })
+      await expect(plus).toBeVisible()
+      await expect(plus.getByRole('meter')).toHaveCount(1)
+      await expect(plus.getByRole('meter', { name: 'Week' })).toHaveAttribute('aria-valuenow', '4')
+      await expect(plus.getByText('4%')).toBeVisible()
+      await expect(plus.getByText(/balanc|credits|Limit reached|Full/i)).toHaveCount(0)
+      await expect(plus.getByRole('alert')).toHaveCount(0)
+      await expect(page.getByRole('region', { name: /^(Claude Max|ChatGPT Plus)$/ })).toHaveText([/^Claude Max/, /^ChatGPT Plus/])
+      if (width >= 768) {
+        const rail = page.getByRole('region', { name: 'Usage by account' })
+        const ring = rail.getByRole('link', { name: /^ChatGPT Plus, 4% of Weekly limit used/ })
+        await expect(ring).toBeVisible()
+        await expect(ring).toHaveText(/4%/)
+        await expect(ring).not.toHaveText(/—/)
+        // The svg carries no frame: its class is not Tailwind's `ring` utility.
+        await expect(ring.locator('svg')).toHaveCSS('box-shadow', 'none')
+      }
       // The slow, empty agent on the other host: named, once the read ends.
       const status = page.getByRole('status')
       await expect(status).toHaveText('Could not read Codex on studio.', { timeout: 20_000 })
+      if (CAPTURES && width >= 768) {
+        const rail = page.getByRole('region', { name: 'Usage by account' })
+        mkdirSync(CAPTURES, { recursive: true })
+        for (const theme of ['light', 'dark'] as const) {
+          await page.emulateMedia({ colorScheme: theme })
+          await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
+          await page.screenshot({ path: join(CAPTURES, `usage-codex-page-${width}-${theme}.png`) })
+          await plus.screenshot({ path: join(CAPTURES, `usage-codex-card-${width}-${theme}.png`) })
+          await rail.screenshot({ path: join(CAPTURES, `usage-codex-rings-${width}-${theme}.png`) })
+        }
+        await page.emulateMedia({ colorScheme: appearance })
+      }
       const table = page.getByRole('table', { name: 'Accounts by hat' })
       await expect(table.getByRole('row').filter({ hasText: 'dev-box' })).toContainText('Max, me@example.com')
       // Refresh shows it is running, then the same card, and the failure again.
@@ -80,7 +129,7 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true)
     } finally {
       await context.close()
-      await Promise.all([reporting.stop(), hollow.stop()])
+      await Promise.all([reporting.stop(), hollow.stop(), codex.stop()])
       await collector.stop()
     }
   })
