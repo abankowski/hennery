@@ -46,6 +46,13 @@ pub struct FakeScript {
     /// host) in the adapter's process group and write its pid to this file.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grandchild_pid_file: Option<String>,
+    /// Spawn the grandchild at the first `session/new` or `session/load`
+    /// instead of at startup: a probe that opens no session (the host's
+    /// limits read of an adapter that answers connection-wide, or of one
+    /// without limits) then spawns none and the file stays the session
+    /// adapter's.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grandchild_at_session: bool,
     /// Test the documented process-group boundary by calling setsid in the child.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub grandchild_detached: bool,
@@ -469,6 +476,7 @@ impl Default for FakeScript {
             stderr_lines: Vec::new(),
             stdout_lines: Vec::new(),
             grandchild_pid_file: None,
+            grandchild_at_session: false,
             grandchild_detached: false,
             replay: Vec::new(),
             load_error: None,
