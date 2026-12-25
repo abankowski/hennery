@@ -269,3 +269,35 @@ async fn limits_without_a_named_account_are_no_reading() {
     // It did ask the one way left, a session, before giving up.
     assert!(logged(&log).iter().any(|m| m == "session/new"));
 }
+
+/// The session a read opens for Claude's adapter is started with no
+/// settings sources (`_meta.claudeCode.options.settingSources: []`), so
+/// the operator's SessionStart hooks do not run for a read that comes
+/// often; the strict MCP flag of every Hennery session stays.
+#[tokio::test]
+async fn claudes_probe_session_runs_without_the_operators_settings() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let script = FakeScript {
+        quota_status: Some(pools(7.0)),
+        quota_needs_session: true,
+        auth_status: Some(signed_in()),
+        session_log: Some(log.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let report = QuotaReads::default()
+        .read("claude", fake(&script), Profile::Claude, dir.path().to_path_buf())
+        .await
+        .unwrap();
+    assert_eq!(report.pools[0].meters[0].used_percent, Some(7.0));
+    let new_session = std::fs::read_to_string(&log)
+        .unwrap()
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|line| line["method"] == "session/new")
+        .expect("a session was opened");
+    let options = &new_session["params"]["_meta"]["claudeCode"]["options"];
+    assert_eq!(options["settingSources"], json!([]), "{new_session}");
+    assert_eq!(options["extraArgs"]["strict-mcp-config"], json!(""), "{new_session}");
+}

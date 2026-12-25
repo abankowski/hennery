@@ -3206,11 +3206,12 @@ pub(crate) async fn probe_quota_read(
         }
         // Nothing yet of the limits, or of the account an adapter can name:
         // Claude's adapter has them only once a session exists, so one is
-        // opened (never prompted) and both read again.
+        // opened (never prompted, and without the operator's settings and
+        // hooks: `Profile::quota_probe_meta`) and both read again.
         let wanting = pools.as_ref().is_none_or(Vec::is_empty) || (auth && account.is_none());
         if wanting && account != Some(None) {
             let session = conn
-                .send_request(NewSessionRequest::new(cwd.clone()).meta(profile.session_meta()))
+                .send_request(NewSessionRequest::new(cwd.clone()).meta(profile.quota_probe_meta()))
                 .block_task()
                 .await;
             match session {
