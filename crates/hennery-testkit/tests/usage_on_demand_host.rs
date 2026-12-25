@@ -48,6 +48,32 @@ async fn read(reads: &QuotaReads, script: &FakeScript) -> Result<hennery_proto::
         .await
 }
 
+/// codex-acp 2.18.0's way: `auth/status` answers `unknown`, then the
+/// account arrives as an `auth/status_update`; the limits come before any
+/// session. The read takes the pushed account and opens no session.
+#[tokio::test]
+async fn an_account_pushed_after_an_unknown_status_is_taken_without_a_session() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let script = FakeScript {
+        quota_status: Some(pools(4.0)),
+        auth_status: Some(json!({"state": "unknown"})),
+        auth_push: Some(signed_in()),
+        session_log: Some(log.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let report = read(&QuotaReads::default(), &script).await.unwrap();
+    assert_eq!(
+        report.account.as_ref().map(|a| a.label.as_str()),
+        Some("Claude Max"),
+        "{report:?}"
+    );
+    assert_eq!(report.pools[0].meters[0].used_percent, Some(4.0));
+    let methods = logged(&log);
+    assert!(!methods.iter().any(|m| m == "session/new"), "{methods:?}");
+}
+
 /// Codex's way: the limits come before any session, so none is opened.
 #[tokio::test]
 async fn an_adapter_that_answers_before_a_session_gets_no_session() {

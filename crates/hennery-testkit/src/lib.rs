@@ -318,6 +318,11 @@ pub struct FakeScript {
     /// Wait this long before answering `quota/status`: a slow adapter.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub quota_delay_ms: Option<u64>,
+    /// After answering `auth/status`, push this as an `auth/status_update`
+    /// notification a moment later: codex-acp's way, whose answer is
+    /// `{"state":"unknown"}` until the update.
+    #[serde(default)]
+    pub auth_push: Option<serde_json::Value>,
     /// Exit instead of answering `quota/status`: an adapter that crashes.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quota_exit: bool,
@@ -519,6 +524,7 @@ impl Default for FakeScript {
             auth_status: None,
             quota_needs_session: false,
             quota_delay_ms: None,
+            auth_push: None,
             quota_exit: false,
         }
     }

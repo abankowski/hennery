@@ -658,6 +658,13 @@ async fn main() -> agent_client_protocol::Result<()> {
                     && let Some(answer) = script.auth_status.clone()
                 {
                     log_session(&script, req.method(), req.params());
+                    if let Some(push) = script.auth_push.clone() {
+                        let cx2 = cx.clone();
+                        cx.spawn(async move {
+                            tokio::time::sleep(Duration::from_millis(50)).await;
+                            cx2.send_notification(UntypedMessage::new("auth/status_update", push)?)
+                        })?;
+                    }
                     return responder.respond(answer);
                 }
                 if req.method() != "_session/steering" || !steering {

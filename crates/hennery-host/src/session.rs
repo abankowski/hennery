@@ -681,6 +681,10 @@ struct Question {
 /// How long the adapter has to answer `auth/status` or `quota/status`
 /// (Claude's reads its usage through a live session, itself bounded at 5 s).
 const QUOTA_READ_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a quota read outside a session waits for the account an
+/// adapter pushes after answering `auth/status` with `unknown`
+/// (codex-acp: within milliseconds).
+const AUTH_PUSH_WAIT: Duration = Duration::from_millis(1500);
 
 /// The `Inbound::Quota` of a pushed account or limit change
 /// (`quota/status_update`, `auth/status_update`, and the adapters' older
@@ -3115,8 +3119,13 @@ async fn disposable_connection(
             .name(name)
             .on_receive_notification(
                 async move |msg: UntypedMessage, _cx| {
+                    // Session updates, and pushed account or limit changes
+                    // (`quota_push`): a quota read takes the account
+                    // codex-acp pushes after an `unknown` status.
                     if msg.method == "session/update" {
                         let _ = updates_tx.send(Inbound::Update(msg.params));
+                    } else if let Some(push) = quota_push(&msg.method, &msg.params) {
+                        let _ = updates_tx.send(push);
                     }
                     Ok(())
                 },
@@ -3162,7 +3171,7 @@ pub(crate) async fn probe_quota_read(
 ) -> anyhow::Result<hennery_proto::usage::QuotaReport> {
     let (mut adapter, io) = Adapter::spawn(command, &cwd)?;
     let result = tokio::time::timeout(bound, async {
-        let (_acp, conn, _updates, _stop) = disposable_connection(io, "hennery-quota-probe").await?;
+        let (_acp, conn, mut updates, _stop) = disposable_connection(io, "hennery-quota-probe").await?;
         conn.send_request(InitializeRequest::new(ProtocolVersion::V1).client_capabilities(client_capabilities()))
             .block_task()
             .await
@@ -3171,7 +3180,33 @@ pub(crate) async fn probe_quota_read(
         let billing = conn.billing_advertised();
         anyhow::ensure!(quota || auth || billing, "quota_unsupported");
         let (mut account, mut pools) = read_quota_parts(&conn, quota, auth, billing).await;
-        if pools.as_ref().is_none_or(Vec::is_empty) && account != Some(None) {
+        // An adapter whose `auth/status` said nothing yet (codex-acp's
+        // `unknown`) pushes the account a moment later: taken from the
+        // pushes, for a bounded while, along with any limit it pushes.
+        if auth && account.is_none() {
+            let until = tokio::time::Instant::now() + AUTH_PUSH_WAIT;
+            while account.is_none()
+                && let Ok(Some(inbound)) = tokio::time::timeout_at(until, updates.recv()).await
+            {
+                if let Inbound::Quota {
+                    account: pushed_account,
+                    pools: pushed_pools,
+                } = inbound
+                {
+                    if pushed_account.is_some() {
+                        account = pushed_account;
+                    }
+                    if pushed_pools.as_ref().is_some_and(|p| !p.is_empty()) && pools.as_ref().is_none_or(Vec::is_empty) {
+                        pools = pushed_pools;
+                    }
+                }
+            }
+        }
+        // Nothing yet of the limits, or of the account an adapter can name:
+        // Claude's adapter has them only once a session exists, so one is
+        // opened (never prompted) and both read again.
+        let wanting = pools.as_ref().is_none_or(Vec::is_empty) || (auth && account.is_none());
+        if wanting && account != Some(None) {
             let session = conn
                 .send_request(NewSessionRequest::new(cwd.clone()).meta(profile.session_meta()))
                 .block_task()
