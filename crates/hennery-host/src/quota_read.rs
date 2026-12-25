@@ -45,8 +45,8 @@ impl QuotaReads {
     /// Read `agent`'s account and limits with `command` in `cwd`. The
     /// error is one of a few words, for the collector: `busy` (this agent
     /// is being read, or the host runs its two reads already), `timeout`,
-    /// `quota_unsupported`, `empty`, `adapter_failed`; the cause stays in
-    /// this host's log.
+    /// `quota_unsupported`, `empty`, `no_account`, `adapter_failed`; the
+    /// cause stays in this host's log.
     pub async fn read(
         &self,
         agent: &str,
@@ -63,6 +63,7 @@ impl QuotaReads {
                 match error.to_string().as_str() {
                     "quota_unsupported" => "quota_unsupported",
                     "empty" => "empty",
+                    "no_account" => "no_account",
                     "quota read timed out" => "timeout",
                     _ => "adapter_failed",
                 }

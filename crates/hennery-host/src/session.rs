@@ -3159,10 +3159,12 @@ async fn disposable_connection(
 /// `cwd` (no MCP servers, the profile's `_meta`) and the reads again
 /// (Claude's adapter reads its usage through a live session). An adapter
 /// that refuses the session for want of a sign-in is read as signed out:
-/// a report with no account and no limit. The errors are words:
+/// a report with no account and no limit. Limits without an account the
+/// adapter named are no reading either: `None` (not known) is not
+/// `Some(None)` (signed out, said in so many words). The errors are words:
 /// `quota_unsupported` (the adapter advertises no limits), `empty` (it
-/// answered with none), `quota read timed out`; anything else is the
-/// adapter's failure.
+/// answered with none), `no_account` (limits, but no word of whose),
+/// `quota read timed out`; anything else is the adapter's failure.
 pub(crate) async fn probe_quota_read(
     command: &AgentCommand,
     cwd: PathBuf,
@@ -3237,8 +3239,13 @@ pub(crate) async fn probe_quota_read(
         anyhow::ensure!(adapter.exited_within(grace).await.is_none(), "the adapter exited");
         let answered = account.is_some() || pools.as_ref().is_some_and(|p| !p.is_empty());
         anyhow::ensure!(answered, "empty");
+        // Whose limits these are was never said: not a reading, and not
+        // a sign-out, which only `Some(None)` is.
+        let Some(account) = account else {
+            anyhow::bail!("no_account");
+        };
         let report = hennery_proto::usage::QuotaReport {
-            account: account.flatten(),
+            account,
             pools: pools.unwrap_or_default(),
             observed_at: crate::quota::now(),
         };

@@ -1711,8 +1711,8 @@ pub enum CollectorFrame {
     /// only for an agent the host's `agents` report says is on and
     /// launchable. Answered by `quota_read` | `error` (`unknown_agent`: off
     /// or not installed; `busy`; `timeout`; `quota_unsupported`: the adapter
-    /// advertises no limits; `empty`: it answered with none;
-    /// `adapter_failed`).
+    /// advertises no limits; `empty`: it answered with none; `no_account`:
+    /// limits, but no word of whose; `adapter_failed`).
     ReadQuota {
         request_id: String,
         agent: String,

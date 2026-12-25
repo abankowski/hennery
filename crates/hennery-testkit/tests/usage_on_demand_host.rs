@@ -211,6 +211,7 @@ async fn reads_are_one_per_agent_and_two_per_host_at_once() {
     hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
     let script = FakeScript {
         quota_status: Some(pools(5.0)),
+        auth_status: Some(signed_in()),
         quota_delay_ms: Some(1_500),
         ..Default::default()
     };
@@ -246,4 +247,25 @@ async fn reads_are_one_per_agent_and_two_per_host_at_once() {
     assert!(second.await.unwrap().is_ok());
     assert!(!reads.is_reading("fake") && !reads.is_reading("other"));
     assert!(reads.read("fake", fake(&script), Profile::Generic, cwd).await.is_ok());
+}
+
+/// Limits without an account the adapter named are no reading: an
+/// `unknown` status that no `auth/status_update` follows, and no
+/// session that names it either, is `no_account`, not a report that
+/// would show as signed out.
+#[tokio::test]
+async fn limits_without_a_named_account_are_no_reading() {
+    hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
+    let dir = tempfile::tempdir().unwrap();
+    let log = dir.path().join("log");
+    let script = FakeScript {
+        quota_status: Some(pools(4.0)),
+        auth_status: Some(json!({"state": "unknown"})),
+        session_log: Some(log.to_string_lossy().into_owned()),
+        ..Default::default()
+    };
+    let err = read(&QuotaReads::default(), &script).await.unwrap_err();
+    assert_eq!(err, "no_account");
+    // It did ask the one way left, a session, before giving up.
+    assert!(logged(&log).iter().any(|m| m == "session/new"));
 }

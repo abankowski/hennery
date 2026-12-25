@@ -2102,7 +2102,7 @@
           "type": "object"
         },
         {
-          "description": "Read an agent's account and limits on this host with no session\n(usage on demand): a disposable adapter, as `probe_catalog`, no\nprompt, nothing recorded. The agent only: the host's login for an\nagent is the same for every hat. Only to a host with `quota_read`;\nonly for an agent the host's `agents` report says is on and\nlaunchable. Answered by `quota_read` | `error` (`unknown_agent`: off\nor not installed; `busy`; `timeout`; `quota_unsupported`: the adapter\nadvertises no limits; `empty`: it answered with none;\n`adapter_failed`).",
+          "description": "Read an agent's account and limits on this host with no session\n(usage on demand): a disposable adapter, as `probe_catalog`, no\nprompt, nothing recorded. The agent only: the host's login for an\nagent is the same for every hat. Only to a host with `quota_read`;\nonly for an agent the host's `agents` report says is on and\nlaunchable. Answered by `quota_read` | `error` (`unknown_agent`: off\nor not installed; `busy`; `timeout`; `quota_unsupported`: the adapter\nadvertises no limits; `empty`: it answered with none; `no_account`:\nlimits, but no word of whose; `adapter_failed`).",
           "properties": {
             "agent": {
               "type": "string"
