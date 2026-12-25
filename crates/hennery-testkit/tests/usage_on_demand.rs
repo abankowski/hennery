@@ -358,8 +358,8 @@ async fn a_refresh_within_the_minimum_interval_reads_nothing_again() {
     collector.stop().await;
 }
 
-/// A host from before the capability: it announces its agents but not
-/// `quota_read`, so the collector sends it no `read_quota`, after it
+/// A host of 0.19.0 or earlier, from before the capability: it announces
+/// its agents but not `quota_read`, so the collector sends it no `read_quota`, after it
 /// connects or on refresh, and the refresh names no read of it.
 #[tokio::test]
 async fn a_host_without_the_capability_gets_no_frame() {

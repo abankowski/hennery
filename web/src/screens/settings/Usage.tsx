@@ -3,7 +3,7 @@
 // first; then which account each hat uses on each host. The readings come
 // from the hosts' agents, asked on demand (plan 2026-12-25): when the page
 // opens with data older than `OPEN_MAX_AGE_SECS`, and on Refresh; or from
-// the last session of each hat on an older host. The numbers are the
+// the last session of each hat on a host of 0.19.0 or earlier. The numbers are the
 // provider's own readings.
 import { useEffect, useRef, useState } from 'react'
 import { accountUsage, announceAccountUsage, refreshAccountUsage } from '../../api/usage'
@@ -80,7 +80,7 @@ export default function Usage({ now = Date.now() }: { now?: number }) {
 function Accounts({ usage, hats, hosts, hostName, hatOf, now }: { usage: UsageAccounts; hats: HatItem[] | null; hosts: HostItem[] | null; hostName: (id: string) => string; hatOf: (id: string) => HatItem | undefined; now: number }) {
   const older = usage.hosts_without_quota.filter(id => hosts?.some(h => h.host_id === id && h.connected) ?? true).map(hostName)
   return <>
-    {usage.accounts.length === 0 && <Callout>No account has reported its limits yet. They are read from the agents of each connected host that reports them; on an older host, after a session's first turn.</Callout>}
+    {usage.accounts.length === 0 && <Callout>No account has reported its limits yet. They are read from the agents of each connected host that reports them; on a host of Hennery 0.19.0 or earlier, after a session's first turn.</Callout>}
     {usage.accounts.map(account => <Card key={account.id} account={account} hatOf={hatOf} hostName={hostName} now={now} />)}
     {older.length > 0 && <Callout>{older.length === 1 ? `${older[0]} runs an older host and reports no limits.` : `${older.slice(0, -1).join(', ')} and ${older[older.length - 1]} run older hosts and report no limits.`}</Callout>}
     <HatTable usage={usage} hats={hats} hostName={hostName} />

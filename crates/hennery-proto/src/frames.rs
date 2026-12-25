@@ -85,6 +85,8 @@ pub enum Capability {
     AgentSwitch,
     /// An agent's account and limits read on demand, with no session
     /// (usage on demand, 2026-12-25): `read_quota` in, `quota_read` out.
+    /// A host of 0.19.0 or earlier announces nothing here and is sent no
+    /// `read_quota`.
     QuotaRead,
 }
 

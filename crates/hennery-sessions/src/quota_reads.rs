@@ -10,6 +10,8 @@
 //! `MIN_INTERVAL` (or the caller's `max_age`, when longer) is not read
 //! again. A host runs at most `READS_PER_HOST` reads at once; the rest
 //! wait their turn. A failed or empty answer changes nothing in the store.
+//! A host of 0.19.0 or earlier announces no `quota_read`: it is sent no
+//! frame and its sessions' reports stand as before.
 
 use crate::AppState;
 use crate::hub::RequestError;

@@ -46,7 +46,7 @@ top of `docs/design/redesign-2026-12/SPEC.md` §8 and §11.8 (fork,
 5. **Only enabled, installed agents.** The pairs come from the host's
    `agents` report (`enabled && launchable`); an adapter that advertises
    neither `quota` nor Grok's billing is `unsupported`, silently.
-6. **Compatibility.** Capability `quota_read`. A host without it is left as
+6. **Compatibility.** Capability `quota_read`. A host of 0.19.0 or earlier (without it) is left as
    today; the collector sends it no `read_quota`.
 7. **The host's read.** `initialize`, then `auth/status` + `quota/status`
    (or `_x.ai/auth/info` + `_x.ai/billing`) with no session; if that gave no
