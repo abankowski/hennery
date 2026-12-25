@@ -4,7 +4,7 @@
 // `--agent`, so no adapter is ever downloaded: a stand-in never started, or
 // the scripted `hennery-fake-acp`. Its directory is fresh, and every
 // process is stopped by its own id.
-import { appendFileSync, existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, isAbsolute, join } from 'node:path'
 import { BIN, scratchEnv, spawnHennery, type ChildProcess } from './spawn'
@@ -95,6 +95,11 @@ export function testHost(options: HostOptions = {}): TestHost {
   // and its data directory is the default under that home, as for anyone
   // who runs the command as the page shows it.
   const env = hostEnv(options.agentEnv)
+  // The host's own variables, not an agent's: a debug build's manifest for
+  // a managed host, and its log as a file under `E2E_HOST_LOG_DIR` when a
+  // run needs reading.
+  if (options.managed) env.HENNERY_ADAPTER_MANIFEST = options.managed.manifest
+  if (process.env.E2E_HOST_LOG_DIR) env.HENNERY_LOG_DIR = process.env.E2E_HOST_LOG_DIR
   const agent = options.agent ?? `stand-in=${BIN}`
   const children: ChildProcess[] = []
   let runner: ChildProcess | undefined
@@ -128,16 +133,9 @@ export function testHost(options: HostOptions = {}): TestHost {
       const args = options.managed
         ? ['host', 'run', '--npm-registry', options.managed.registry, '--node-mirror', options.managed.registry]
         : ['host', 'run', '--agent', agent]
-      // `E2E_HOST_LOG`: the runner's own file for the host's log (its
-      // standard output), when a run needs reading.
-      const log = process.env.E2E_HOST_LOG
-      const child = spawnHennery(args, dir, options.managed ? { ...env, HENNERY_ADAPTER_MANIFEST: options.managed.manifest } : env, ['ignore', log ? 'pipe' : 'ignore', 'pipe'])
+      const child = spawnHennery(args, dir, env)
       let stderr = ''
-      child.stderr?.on('data', (chunk: Buffer) => {
-        stderr += chunk.toString()
-        if (log) appendFileSync(log, chunk)
-      })
-      if (log) child.stdout?.on('data', (chunk: Buffer) => appendFileSync(log, chunk))
+      child.stderr?.on('data', (chunk: Buffer) => (stderr += chunk.toString()))
       child.once('error', (err) => console.error(`host run failed to start: ${err}`))
       child.once('exit', (code) => {
         if (code !== 0 && code !== null) console.error(`host run exited ${code}: ${stderr}`)

@@ -398,13 +398,8 @@ with Grok on downloads the newly pinned version in the background after it
 starts, and runs the installed one meanwhile.
 
 Sign in once, in a terminal on that host, as the user running the host:
-
-```sh
-hennery host login grok
-```
-
-This runs Grok's own sign-in with the program the host uses (add
-`-- --device-auth` on a host without a browser). Hennery never reads,
+`hennery host login grok`. This runs Grok's own sign-in with the program
+the host uses (add `-- --device-auth` on a host without a browser). Hennery never reads,
 sends or stores a password, token or code; the same command signs in
 `claude` and `codex`. "Check again" on the Grok page asks the host whether
 Grok is signed in. `hennery doctor` cannot verify a Grok login itself and

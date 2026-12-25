@@ -6,7 +6,7 @@
 // mocked: every row comes from what the host told the collector.
 import { expect, test, type Page } from '@playwright/test'
 import { createHash } from 'node:crypto'
-import { appendFileSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
@@ -15,13 +15,6 @@ import { startCollector, type Collector } from './collector'
 import { FAKE_ACP, testHost, type TestHost } from './host'
 
 const PASSWORD = 'correct horse battery staple'
-
-function logsUnder(dir: string): string[] {
-  const out: string[] = []
-  const walk = (at: string) => { for (const entry of readdirSync(at, { withFileTypes: true })) { const path = join(at, entry.name); if (entry.isDirectory()) walk(path); else if (/\.log$|\/log\//.test(path)) out.push(path) } }
-  try { walk(dir) } catch { /* gone already */ }
-  return out
-}
 
 /** A gzip tarball of regular files (ustar headers), as npm publishes
  *  packages: nothing of the runner's `tar` is run. */
@@ -117,9 +110,6 @@ test.beforeAll(async ({ browser }) => {
 })
 
 test.afterAll(async () => {
-  // The host's own log, for a run that needs reading (`E2E_HOST_LOG`).
-  const keep = process.env.E2E_HOST_LOG
-  if (keep && host) for (const file of logsUnder(host.dir)) appendFileSync(keep, `--- ${file}\n` + readFileSync(file))
   try { await page?.context().close() } finally {
     try { await host?.stop() } finally {
       try { await collector?.stop() } finally {
