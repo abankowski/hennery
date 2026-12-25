@@ -163,7 +163,7 @@ describe('the Usage page', () => {
     }
   })
   it('shows a balance as a line, never as a meter, and the credits as the state of an account with no other limit', async () => {
-    // Artur's report of 2026-12-25: Codex at 4% of the week with no bought
+    // A report of 2026-12-25: Codex at 4% of the week with no bought
     // credits, as codex-acp 2.18.0 reports it.
     const gone = { pool_id: 'credits', label: 'Credits', state: 'exhausted', meters: [{ meter_id: 'balance', unit: 'credits', remaining: 0, status: 'exceeded' }] }
     const week = { pool_id: 'codex', meters: [{ meter_id: 'primary', label: 'Weekly limit', used_percent: 4, window: 'P7D', resets_at: at(72) }] }

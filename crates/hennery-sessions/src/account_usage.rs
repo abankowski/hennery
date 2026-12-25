@@ -714,7 +714,7 @@ mod tests {
         }
     }
 
-    /// Artur's report of 2026-12-25: Codex at 4% of the week with no bought
+    /// A report of 2026-12-25: Codex at 4% of the week with no bought
     /// credits was ordered first, as if full.
     #[test]
     fn a_balance_is_not_a_limit_and_does_not_order_the_cards() {

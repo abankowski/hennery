@@ -2,7 +2,7 @@
 // hosts, each running the scripted stand-in agent, and no session ever
 // started. One agent reports its account and limits as Claude does; a
 // second answers slowly and with nothing; a third reports as Codex does
-// for an account with no bought credits (Artur's report of 2026-12-25).
+// for an account with no bought credits (a report of 2026-12-25).
 // The page shows the first and the third as cards read from the hosts,
 // the credits as no limit, names the second as not read, and Refresh
 // shows it is running, then the same cards. Nothing is mocked. With
@@ -109,6 +109,13 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
           await page.screenshot({ path: join(CAPTURES, `usage-codex-page-${width}-${theme}.png`) })
           await plus.screenshot({ path: join(CAPTURES, `usage-codex-card-${width}-${theme}.png`) })
           await rail.screenshot({ path: join(CAPTURES, `usage-codex-rings-${width}-${theme}.png`) })
+          // The rail's card, 232 px wide: the week's bar beside its short name.
+          await rail.getByRole('link', { name: /^ChatGPT Plus, 4% of Weekly limit used/ }).hover()
+          const pop = page.getByRole('dialog', { name: 'ChatGPT Plus', exact: true })
+          await expect(pop).toBeVisible()
+          await pop.screenshot({ path: join(CAPTURES, `usage-codex-pop-${width}-${theme}.png`) })
+          await page.mouse.move(width / 2, 300)
+          await expect(pop).toBeHidden()
         }
         await page.emulateMedia({ colorScheme: appearance })
       }

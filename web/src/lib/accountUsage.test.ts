@@ -120,7 +120,7 @@ describe('a balance beside the limits', () => {
     expect(shared.cases.length).toBeGreaterThanOrEqual(10)
     for (const c of shared.cases) expect(fullest(codex(c.pools as QuotaPool[]), NOW), c.name).toBe(c.fullest)
   })
-  it("is no meter, no headline, no warning and not shown when gone: Artur's report, 4% of the week with no bought credits", () => {
+  it("is no meter, no headline, no warning and not shown when gone: the report of 2026-12-25, 4% of the week with no bought credits", () => {
     const a = codex([week(4), credits(0)])
     expect(meters(a, NOW).map(m => [m.name, m.short, m.percent])).toEqual([['Week', 'Week', 4]])
     expect(ring(a, NOW)).toEqual({ percent: 4, level: 1, full: false, value: '4%' })
