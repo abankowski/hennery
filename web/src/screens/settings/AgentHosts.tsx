@@ -214,9 +214,8 @@ function HostRow({ agent, host, busy, using, onSwitch, onChecked }: {
       </div>
       break
     case 'ready':
-      line = <>{state.report.own_cli ? 'Your own program' : state.report.version ? <>Version <Text>{state.report.version}</Text></> : 'Ready'}, {state.report.auth === 'ok' ? 'signed in' : 'sign-in not checked'}{using > 0 ? `. ${using === 1 ? '1 session is' : `${using} sessions are`} using it.` : '.'}</>
+      line = <>{state.report.own_cli ? 'Your own program' : state.report.version ? <>Version <Text>{state.report.version}</Text></> : 'Ready'}, {state.report.auth === 'ok' ? 'signed in' : 'sign-in not checked'}{using > 0 ? `. ${using === 1 ? '1 session is' : `${using} sessions are`} using it.` : '.'}{state.report.auth !== 'ok' && <> <button type="button" className="btn btn-ghost btn-sm agh-check" disabled={checking} onClick={() => void check()}>{checking ? 'Checking…' : 'Check sign-in'}</button></>}</>
       chip = statusChip('run', 'play-circle', 'Ready')
-      if (state.report.auth !== 'ok') extra = <div className="agh-x"><div className="agh-a"><span>Sign-in not checked. If a session says it is not signed in, open a terminal on <Text>{host.name}</Text> and run <code>{command}</code>.</span><Button small disabled={checking} onClick={() => void check()}><Icon name="arrow-path" size={16} />{checking ? 'Checking…' : 'Check again'}</Button></div></div>
       break
   }
   return <li className="agh" aria-label={hostName}>

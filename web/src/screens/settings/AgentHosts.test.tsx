@@ -108,6 +108,7 @@ describe('an agent on a host', () => {
       devBox([report('grok', { state: 'failed', enabled: false, launchable: false, note: 'dev-box could not reach registry.npmjs.org. Check its network connection.' })]),
       studio([report('grok', { auth: 'missing' })]),
       host({ host_id: 'lab', name: 'lab', ...switching, agents: [report('grok', { auth: 'ok' })] }),
+      host({ host_id: 'edge', name: 'edge', ...switching, agents: [report('grok', { auth: 'unknown' })] }),
     ]
     const server = open(hosts, {
       'POST /api/hosts/studio/runtime-catalog?agent=grok&cwd=%2FUsers%2Fu': json(409, { code: 'auth_required', message: 'not signed in' }),
@@ -138,6 +139,12 @@ describe('an agent on a host', () => {
     expect(lab).toHaveTextContent('Version 1.0.116, signed in.')
     expect(within(lab).getByText('Ready')).toBeVisible()
     expect(within(lab).queryByText('hennery host login grok')).toBeNull()
+    // Not checked: one line and a small check, no command.
+    const edge = await row('edge')
+    expect(edge).toHaveTextContent('Version 1.0.116, sign-in not checked.')
+    expect(within(edge).getByRole('button', { name: 'Check sign-in' })).toBeVisible()
+    expect(within(edge).queryByText('hennery host login grok')).toBeNull()
+    expect(within(edge).queryByRole('button', { name: 'Copy the command for edge' })).toBeNull()
   })
 
   it('keeps an installed version launchable while a newer pinned one downloads, or failed to', async () => {
