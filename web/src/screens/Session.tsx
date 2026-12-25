@@ -20,6 +20,12 @@ import '../styles/session.css'
 //   (rows added, a group opened, an image that finished loading) moves the
 //   scroll position by as much. A page that fails shows "Could not load
 //   older entries." and "Try again", and nothing retries by itself.
+// - Once the first page is shown, `PREFETCH_PAGES` more come by themselves
+//   (useHistoryPrefetch): one at a time, when the browser is idle and the
+//   tab is shown, by entries only, within the hat's limit, with no spinner
+//   and nothing said, and a page that fails ends them quietly. The window
+//   shows them as they come (rows that went in above a window that showed
+//   everything held), so the way up is longer before anything loads.
 // - The hat's limit (`s.limit`): once that many entries of the first
 //   loaded turn are held and more are above, the limit card stands in for
 //   the button, and new entries of a running turn push the oldest held
@@ -116,6 +122,7 @@ import { newSessionHref, readStartNotice, startNoticeText } from '../lib/start'
 import { Link, navigate, useLocation } from '../router'
 import { useAnswering, useHostAway } from '../store/useAnswer'
 import { useSessionItems, type SessionItems, type Timing } from '../store/useSessionItems'
+import { PREFETCH_PAGES, useHistoryPrefetch } from '../hooks/useHistoryPrefetch'
 
 /** Within this many pixels of the end, the reader is at the end. */
 const STICK_PX = 80
@@ -137,6 +144,9 @@ interface Props {
   awaitSummary?: boolean
   /** The transcript's window (tests); `TAIL` by default. */
   tail?: number
+  /** Older pages read in the background after the first (tests);
+   *  `PREFETCH_PAGES` by default. */
+  prefetch?: number
   /** The item store's timing (tests). */
   timing?: Partial<Timing>
   /** The session was found gone (deleted from here or elsewhere, or a
@@ -353,7 +363,7 @@ export default function SessionView(props: Props) {
   return <SelectedSession key={props.id} {...props} />
 }
 
-function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL, timing, onRemoved }: Props) {
+function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL, prefetch = PREFETCH_PAGES, timing, onRemoved }: Props) {
   const client = useClient()
   const scope = useSessionScope()
   // Closed until asked for (redesign SPEC §4.3): the transcript has the width.
@@ -429,6 +439,17 @@ function SelectedSession({ id, work, summary, awaitSummary = false, tail = TAIL,
   const win = useTailWindow(s.items, s.loads, tail, targetQuestion)
   const turnEnds = useTurnEnds(id, win.visible, info?.activity, s.loads)
   const limit = useHistoryLimit(s, win.held)
+  // The pages after the first, in the background: by entries, while there
+  // is something older, nothing failed and the hat's limit is not reached
+  // (each page asks for what is left to it); a jump ends them.
+  useHistoryPrefetch({
+    ready: !s.loading && !s.removed && s.mode === 'entries' && s.older && !s.olderError && !limit.reached,
+    cancel: s.jump !== null,
+    loads: s.loads,
+    pages: prefetch,
+    entries: limit.remaining,
+    load: s.prefetchOlder,
+  })
   // The page by entries came while the session is read by turns: switch
   // once the first shown row stays (nothing moves), at once with none.
   const firstShown = win.visible[0]?.id

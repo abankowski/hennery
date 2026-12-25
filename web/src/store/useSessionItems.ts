@@ -18,6 +18,16 @@
 //   while the store let items kept aside go (`asideDropped` moved) may
 //   lack a change of theirs: it is read again, once, the higher version
 //   winning.
+// - Older pages in the background (`prefetchOlder`, the view's prefetch
+//   after the first page is shown): the same read, by entries only, with
+//   `prefetching` in place of `loadingOlder` (no spinner, nothing said)
+//   and no `olderError` when it fails (the next page the reader asks for
+//   loads as if nothing had happened); a stale cursor ends it quietly too,
+//   never refreshing (that would move the reader to the end), and leaves
+//   the reader's one refresh for a page of their own. One page is in
+//   flight at a time, whoever asked: a `loadOlder` meanwhile joins the
+//   page in flight, which is the reader's from then on (`loadingOlder`,
+//   the error or the refresh if it fails), and sends nothing of its own.
 // - `loadUntil(entry)` (a jump to an entry above the held ones) loads
 //   older pages of `JUMP_PAGE` until the entry is held, one request at a
 //   time, with progress, and stops at `cancelJump` or a failure.
@@ -127,7 +137,11 @@ export interface SessionItemsSnapshot {
   store: ItemsState
   /** The first page has not come yet. */
   loading: boolean
+  /** An older page the reader asked for is on its way. */
   loadingOlder: boolean
+  /** An older page is on its way in the background (`prefetchOlder`),
+   *  which the reader has not asked for. */
+  prefetching: boolean
   /** The last older page failed: "Try again" asks for it; nothing does
    *  by itself. */
   olderError: boolean
@@ -160,6 +174,7 @@ const INITIAL: SessionItemsSnapshot = {
   store: EMPTY_ITEMS,
   loading: true,
   loadingOlder: false,
+  prefetching: false,
   olderError: false,
   indexing: false,
   ready: false,
@@ -234,6 +249,9 @@ export class SessionItemsController {
   /** Stale cursors answered in a row: the first reads the newest page
    *  afresh, the second is a failure. */
   private stale = 0
+  /** The older page in flight, and whether the reader asked for it (or
+   *  joined it): one at a time, whoever asked. */
+  private older: { promise: Promise<boolean>; foreground: boolean } | null = null
   /** Bumped by `cancelJump` and by whatever ends a run: a jump's next
    *  page is dropped. */
   private jumpSeq = 0
@@ -273,6 +291,7 @@ export class SessionItemsController {
   stop(): void {
     this.run++
     this.jumpSeq++
+    this.older = null
     this.closeStream()
     clearTimeout(this.retryTimer)
     clearTimeout(this.resyncedTimer)
@@ -281,20 +300,51 @@ export class SessionItemsController {
 
   /** Whether an older page can be asked for now. */
   private canLoadOlder(): boolean {
-    const { store, loadingOlder, removed, loading } = this.snapshot
-    if (loadingOlder || removed || loading || !store.older) return false
+    const { store, removed, loading } = this.snapshot
+    if (this.older || removed || loading || !store.older) return false
     return store.mode === 'entries' ? store.before !== undefined : beforeTurnOf(store) !== undefined
   }
 
   /** The entries (or groups) before the first loaded one, prepended.
    *  `entries` is the page's size by entries (`ENTRY_PAGE` by default).
-   *  Answers whether a page was prepended. */
-  loadOlder = async (entries = ENTRY_PAGE): Promise<boolean> => {
-    if (!this.canLoadOlder()) return false
+   *  A page in flight (the reader's, or the background's) is joined, not
+   *  asked for again, and is the reader's from then on. Answers whether a
+   *  page was prepended. */
+  loadOlder = (entries = ENTRY_PAGE): Promise<boolean> => {
+    const inflight = this.older
+    if (inflight) {
+      if (!inflight.foreground) {
+        inflight.foreground = true
+        this.update({ loadingOlder: true, prefetching: false })
+      }
+      return inflight.promise
+    }
+    if (!this.canLoadOlder()) return Promise.resolve(false)
+    return this.readOlder(entries, true)
+  }
+
+  /** The page before the first loaded one, in the background: by entries
+   *  only (a page by turns has no size to speak of), with no spinner and
+   *  no error for the reader; one in flight is shared. Answers whether a
+   *  page was prepended. */
+  prefetchOlder = (entries = ENTRY_PAGE): Promise<boolean> => {
+    if (this.older) return this.older.promise
+    if (this.snapshot.store.mode !== 'entries' || !this.canLoadOlder()) return Promise.resolve(false)
+    return this.readOlder(entries, false)
+  }
+
+  private readOlder(entries: number, foreground: boolean): Promise<boolean> {
+    const inflight = { promise: Promise.resolve(false), foreground }
+    this.older = inflight
+    this.update(foreground ? { loadingOlder: true } : { prefetching: true })
+    inflight.promise = this.fetchOlder(entries, inflight)
+    return inflight.promise
+  }
+
+  private async fetchOlder(entries: number, inflight: { foreground: boolean }): Promise<boolean> {
     const run = this.run
     const generation = this.generation
     const { store } = this.snapshot
-    this.update({ loadingOlder: true })
     try {
       const read = (): Promise<Page> => store.mode === 'entries'
         ? entryPage(this.client, this.id, { entries, before: store.before })
@@ -329,16 +379,26 @@ export class SessionItemsController {
           this.resync()
           return false
         }
-        // The transcript was renumbered: the newest page afresh, once.
-        if (err.code === 'stale_cursor' && this.stale++ === 0) {
-          void this.refresh(run)
-          return false
+        // The transcript was renumbered: the newest page afresh, once,
+        // for the reader (the view goes to the end). A page nobody asked
+        // for may not move the reader: it ends quietly, and the stale
+        // cursors counted stay as they were, so the reader's own next page
+        // still gets its one refresh.
+        if (err.code === 'stale_cursor') {
+          if (!inflight.foreground) return false
+          if (this.stale++ === 0) {
+            void this.refresh(run)
+            return false
+          }
         }
       }
-      this.update({ olderError: true })
+      // A page nobody asked for fails quietly: the next one asked for
+      // loads as if nothing had happened.
+      if (inflight.foreground) this.update({ olderError: true })
       return false
     } finally {
-      if (run === this.run) this.update({ loadingOlder: false })
+      if (this.older === inflight) this.older = null
+      if (run === this.run) this.update({ loadingOlder: false, prefetching: false })
     }
   }
 
@@ -384,7 +444,8 @@ export class SessionItemsController {
         const first = firstEntryOf(this.snapshot.store)
         if (first === undefined) return undefined
         if (first <= target) return itemAt(this.snapshot.store, target)
-        if (!this.canLoadOlder()) return undefined
+        // A page in flight (the background's) is joined, like any other.
+        if (!this.older && !this.canLoadOlder()) return undefined
         const page = Math.min(JUMP_PAGE, Math.max(ENTRY_PAGE, first - target))
         const got = await this.loadOlder(page)
         if (seq !== this.jumpSeq || run !== this.run) return undefined
@@ -636,7 +697,8 @@ export class SessionItemsController {
     clearTimeout(this.retryTimer)
     clearTimeout(this.probeTimer)
     this.readyPage = null
-    this.update({ stream: 'reconnecting', loadingOlder: false, jump: null, ready: false })
+    this.older = null
+    this.update({ stream: 'reconnecting', loadingOlder: false, prefetching: false, jump: null, ready: false })
     const run = this.run
     const wait = this.backoff.next()
     if (wait === 0) void this.load(run, true)
@@ -652,7 +714,8 @@ export class SessionItemsController {
     clearTimeout(this.retryTimer)
     clearTimeout(this.probeTimer)
     this.readyPage = null
-    this.update({ removed: true, loading: false, loadingOlder: false, stream: 'closed', jump: null, ready: false, indexing: false })
+    this.older = null
+    this.update({ removed: true, loading: false, loadingOlder: false, prefetching: false, stream: 'closed', jump: null, ready: false, indexing: false })
   }
 }
 
@@ -672,6 +735,8 @@ export interface SessionItems extends Omit<SessionItemsSnapshot, 'store'> {
   /** `entries`: the page's size, `ENTRY_PAGE` by default (the hat's
    *  limit asks for no more than what is left to it). */
   loadOlder: (entries?: number) => Promise<boolean>
+  /** An older page in the background: no spinner, no error. */
+  prefetchOlder: (entries?: number) => Promise<boolean>
   retryOlder: (entries?: number) => Promise<boolean>
   loadUntil: (entry: number) => Promise<Item | undefined>
   cancelJump: () => void
@@ -702,5 +767,5 @@ export function useSessionItems(id: string, timing?: Partial<Timing>): SessionIt
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const { store, ...rest } = snapshot
   const loadOlder = useCallback((entries?: number) => controller.loadOlder(entries), [controller])
-  return { ...rest, revision: store.items.reduce((max, item) => Math.max(max, item.version), store.revision), items: store.items, pinned: store.pinned, older: store.older, mode: store.mode, turn: store.turn, limit: store.limit, mergeQuestion: controller.mergeQuestion, loadQuestion: controller.loadQuestion, loadOlder, retryOlder: controller.retryOlder, loadUntil: controller.loadUntil, cancelJump: controller.cancelJump, switchTo: controller.switchTo, setCatalog: controller.setCatalog, refreshQueue: controller.refreshQueue, markRemoved: controller.markRemoved }
+  return { ...rest, revision: store.items.reduce((max, item) => Math.max(max, item.version), store.revision), items: store.items, pinned: store.pinned, older: store.older, mode: store.mode, turn: store.turn, limit: store.limit, mergeQuestion: controller.mergeQuestion, loadQuestion: controller.loadQuestion, loadOlder, prefetchOlder: controller.prefetchOlder, retryOlder: controller.retryOlder, loadUntil: controller.loadUntil, cancelJump: controller.cancelJump, switchTo: controller.switchTo, setCatalog: controller.setCatalog, refreshQueue: controller.refreshQueue, markRemoved: controller.markRemoved }
 }
