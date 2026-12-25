@@ -1040,18 +1040,46 @@ describe('useSessionItems by entries', () => {
       expect(result.current.prefetching).toBe(false)
     })
 
-    it('a stale cursor reads the newest page afresh once, as for the reader; a second is a silent failure', async () => {
+    it('a stale cursor in the background ends the page quietly: no refresh, and the reader’s own refresh is still to come', async () => {
       const s = entriesServer(range(1, 250), { fail: { c151: { status: 400, code: 'stale_cursor' } } })
       const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
       await waitFor(() => expect(result.current.stream).toBe('open'))
       await act(async () => expect(await result.current.prefetchOlder()).toBe(false))
+      await act(async () => expect(await result.current.prefetchOlder()).toBe(false))
+      // Nothing refreshed, nothing said: the reader stays where they are.
+      expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100&before=c151'])
+      expect(result.current.loads).toBe(1)
+      expect(result.current.olderError).toBe(false)
+      expect(result.current.prefetching).toBe(false)
+      expect(result.current.items).toHaveLength(100)
+      // The reader asks: the newest page afresh, once, as today.
+      await act(async () => expect(await result.current.loadOlder()).toBe(false))
+      await waitFor(() => expect(result.current.loads).toBe(2))
+      expect(s.entriesOf().map(u => u.search).slice(3)).toEqual(['?entries=100&before=c151', '?entries=100'])
+      expect(result.current.olderError).toBe(false)
+      // A second in a row for the reader is a failure, with no loop.
+      await act(async () => expect(await result.current.loadOlder()).toBe(false))
+      expect(result.current.olderError).toBe(true)
+      expect(result.current.loads).toBe(2)
+      expect(s.entriesOf()).toHaveLength(6)
+    })
+
+    it('a stale cursor on a page the reader joined refreshes, as for a page of their own', async () => {
+      const all = range(1, 250)
+      const held = deferred<Response>()
+      const s = entriesServer(all, { hold: { c151: held.promise } })
+      const { result } = renderHook(() => useSessionItems(ID, FAST), { wrapper: s.wrapper })
+      await waitFor(() => expect(result.current.stream).toBe('open'))
+      act(() => { void result.current.prefetchOlder() })
+      await waitFor(() => expect(result.current.prefetching).toBe(true))
+      let asked!: Promise<boolean>
+      act(() => { asked = result.current.loadOlder() })
+      expect(result.current.loadingOlder).toBe(true)
+      await act(async () => { held.resolve(json({ code: 'stale_cursor', message: 'x' }, 400)); expect(await asked).toBe(false) })
       await waitFor(() => expect(result.current.loads).toBe(2))
       expect(s.entriesOf().map(u => u.search)).toEqual(['?entries=100', '?entries=100&before=c151', '?entries=100'])
       expect(result.current.olderError).toBe(false)
-      await act(async () => expect(await result.current.prefetchOlder()).toBe(false))
-      expect(result.current.olderError).toBe(false)
-      expect(result.current.loads).toBe(2)
-      expect(s.entriesOf()).toHaveLength(4)
+      expect(result.current.loadingOlder).toBe(false)
     })
 
     it('a page read while items kept aside were let go is read again, once', async () => {

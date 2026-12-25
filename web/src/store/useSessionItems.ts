@@ -22,10 +22,12 @@
 //   after the first page is shown): the same read, by entries only, with
 //   `prefetching` in place of `loadingOlder` (no spinner, nothing said)
 //   and no `olderError` when it fails (the next page the reader asks for
-//   loads as if nothing had happened). One page is in flight at a time,
-//   whoever asked: a `loadOlder` meanwhile joins the page in flight, which
-//   is the reader's from then on (`loadingOlder`, and the error if it
-//   fails), and sends nothing of its own.
+//   loads as if nothing had happened); a stale cursor ends it quietly too,
+//   never refreshing (that would move the reader to the end), and leaves
+//   the reader's one refresh for a page of their own. One page is in
+//   flight at a time, whoever asked: a `loadOlder` meanwhile joins the
+//   page in flight, which is the reader's from then on (`loadingOlder`,
+//   the error or the refresh if it fails), and sends nothing of its own.
 // - `loadUntil(entry)` (a jump to an entry above the held ones) loads
 //   older pages of `JUMP_PAGE` until the entry is held, one request at a
 //   time, with progress, and stops at `cancelJump` or a failure.
@@ -377,10 +379,17 @@ export class SessionItemsController {
           this.resync()
           return false
         }
-        // The transcript was renumbered: the newest page afresh, once.
-        if (err.code === 'stale_cursor' && this.stale++ === 0) {
-          void this.refresh(run)
-          return false
+        // The transcript was renumbered: the newest page afresh, once,
+        // for the reader (the view goes to the end). A page nobody asked
+        // for may not move the reader: it ends quietly, and the stale
+        // cursors counted stay as they were, so the reader's own next page
+        // still gets its one refresh.
+        if (err.code === 'stale_cursor') {
+          if (!inflight.foreground) return false
+          if (this.stale++ === 0) {
+            void this.refresh(run)
+            return false
+          }
         }
       }
       // A page nobody asked for fails quietly: the next one asked for
