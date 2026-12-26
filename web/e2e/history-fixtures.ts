@@ -67,6 +67,8 @@ export interface HistoryFixture {
   push(items: Item[]): Promise<void>
   /** Pages by entries served so far, as their `before` cursors (`''` for the newest). */
   pages: string[]
+  /** An item stream is held open: `push` can send on it. */
+  streamHeld(): boolean
 }
 
 /** A page of the turn's entries before `before` (none: the newest). */
@@ -125,6 +127,7 @@ export async function routeHistory(context: BrowserContext, options: HistoryOpti
   })
   return {
     summary, pages,
+    streamHeld: () => pending !== null,
     async release() { for (const route of held.splice(0)) await route.abort().catch(() => {}) },
     async push(items) {
       const route = pending

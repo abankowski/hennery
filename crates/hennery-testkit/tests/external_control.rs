@@ -173,6 +173,43 @@ impl Harness {
             .unwrap();
         body["result"]["tools"].as_array().unwrap().clone()
     }
+    /// `session_read` as a client makes it: while the transcript index is
+    /// catching up (`index_building`), the read is made again shortly,
+    /// within a bound; the first answer that is not that.
+    async fn read_body(&self, args: Value) -> Value {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        let mut reads = 0;
+        loop {
+            let body: Value = self
+                .raw(&self.token, "session_read", args.clone())
+                .await
+                .json()
+                .await
+                .unwrap();
+            reads += 1;
+            if !(body["result"]["isError"] == true && body["result"]["content"][0]["text"] == "index_building") {
+                return body;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the transcript index was still building after {reads} reads: {body}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    /// A `session_read` that succeeds, once the index is caught up.
+    async fn read(&self, args: Value) -> Value {
+        let body = self.read_body(args).await;
+        assert_eq!(body["result"]["isError"], false, "session_read: {body}");
+        body["result"]["structuredContent"]["data"].clone()
+    }
+    /// The code a `session_read` is refused with, once the index is caught
+    /// up: `index_building` is not a refusal but a wait.
+    async fn read_refused(&self, args: Value) -> String {
+        let body = self.read_body(args).await;
+        assert_eq!(body["result"]["isError"], true, "session_read: {body}");
+        body["result"]["content"][0]["text"].as_str().unwrap().to_owned()
+    }
     fn create_args(&self, key: &str) -> Value {
         json!({"request_key":key,"host_id":"host","cwd":self.root,"agent":"fake"})
     }
@@ -618,12 +655,36 @@ async fn concurrent_retries_and_a_lost_response_never_create_or_prompt_twice() {
     }
     let args = json!({"request_key":"lost-prompt","session_id":session,"text":"Exactly once"});
     drop(h.raw(&h.token, "session_prompt", args.clone()).await);
+    // Each retry answers with the one operation as it stands: its
+    // `turn_id` is null until the worker opens the turn, and then that
+    // turn's, never another's.
     let results = futures::future::join_all((0..6).map(|_| h.rpc("session_prompt", args.clone()))).await;
+    let operation_id = results[0]["operation_id"].as_str().unwrap().to_owned();
+    let mut turn_ids = std::collections::BTreeSet::new();
     for result in &results {
-        assert_eq!(result["operation_id"], results[0]["operation_id"]);
-        assert_eq!(result["turn_id"], results[0]["turn_id"]);
+        assert_eq!(result["operation_id"], operation_id);
+        match &result["turn_id"] {
+            Value::Null => {}
+            Value::String(turn) => {
+                turn_ids.insert(turn.clone());
+            }
+            other => panic!("turn_id {other} in {result}"),
+        }
     }
-    h.done(results[0]["operation_id"].as_str().unwrap()).await;
+    assert!(turn_ids.len() <= 1, "one turn for one request: {turn_ids:?}");
+    let prompted = h.done(&operation_id).await;
+    let turn = prompted["turn_id"].as_str().expect("the operation has its turn");
+    assert!(turn_ids.iter().all(|seen| seen == turn), "{turn_ids:?} vs {turn}");
+    let late = h.rpc("session_prompt", args.clone()).await;
+    assert_eq!(late["operation_id"], operation_id);
+    assert_eq!(late["turn_id"], turn);
+    let turns: i64 = rusqlite::Connection::open(h.dir.path().join("collector.db"))
+        .unwrap()
+        .query_row("SELECT count(*) FROM turns WHERE session_id = ?1", [session], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(turns, 1, "exactly one turn from the one prompt");
     let conflict: Value = h
         .raw(
             &h.token,
@@ -1174,7 +1235,7 @@ async fn discovery_advertises_the_complete_tool_surface_and_withheld_scopes_stay
         }
     };
     let all = list(h.token.clone()).await;
-    assert_eq!(all.len(), 31);
+    assert_eq!(all.len(), 32);
     for name in [
         "session_pending",
         "session_answer",
@@ -1184,6 +1245,7 @@ async fn discovery_advertises_the_complete_tool_surface_and_withheld_scopes_stay
         "operation_cancel",
         "session_queue_update",
         "session_usage",
+        "usage_limits",
         "session_update",
         "session_clone",
         "session_archive",
@@ -1200,6 +1262,7 @@ async fn discovery_advertises_the_complete_tool_surface_and_withheld_scopes_stay
     let names = list(metadata.clone()).await;
     assert!(names.contains("runtime_catalog"));
     assert!(names.contains("session_usage"));
+    assert!(names.contains("usage_limits"));
     assert!(!names.contains("session_answer"));
     assert!(!names.contains("session_pending"));
     assert!(!names.contains("attachment_get"));
@@ -2199,7 +2262,7 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
         if let Some(c) = &cursor {
             args["cursor"] = json!(c);
         }
-        let page = h.rpc("session_read", args).await;
+        let page = h.read(args).await;
         let items = page["items"].as_array().unwrap();
         assert!(!items.is_empty() && items.len() <= 10, "{page}");
         for item in items {
@@ -2239,9 +2302,7 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
     ids.dedup();
     assert_eq!(ids.len(), seen.len(), "each entry once");
     // Before the long turn: the first turn alone.
-    let earlier = h
-        .rpc("session_read", json!({"session_id":session,"before_turn":"t-long"}))
-        .await;
+    let earlier = h.read(json!({"session_id":session,"before_turn":"t-long"})).await;
     let early_items = earlier["items"].as_array().unwrap();
     assert!(!early_items.is_empty());
     assert!(early_items.iter().all(|i| i["turn_id"] != "t-long"), "{earlier}");
@@ -2249,10 +2310,7 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
     // An item of the first turn, found without naming its turn.
     let early = &early_items[0];
     let fragment = h
-        .rpc(
-            "session_read",
-            json!({"session_id":session,"item_id":early["id"],"version":early["version"]}),
-        )
+        .read(json!({"session_id":session,"item_id":early["id"],"version":early["version"]}))
         .await;
     assert_eq!(fragment["item_id"], early["id"]);
     assert_eq!(fragment["entry"], early["entry"]);
@@ -2260,34 +2318,23 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
     let whole: Value = serde_json::from_str(fragment["item_json"].as_str().unwrap()).unwrap();
     assert_eq!(whole["id"], early["id"]);
     // A cursor from before the index: resync once, and the read without it works.
-    let refused = |body: Value| async move {
-        assert_eq!(body["result"]["isError"], true, "{body}");
-        body["result"]["content"][0]["text"].as_str().unwrap().to_owned()
-    };
     let old = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(
         serde_json::to_vec(&json!({"session_id":session,"before_turn":null,"epoch":"e","revision":1,"end":1})).unwrap(),
     );
-    let body: Value = h
-        .raw(&h.token, "session_read", json!({"session_id":session,"cursor":old}))
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(refused(body).await, "resync_required");
-    // A cursor of another generation of the index, after it was rebuilt.
+    assert_eq!(
+        h.read_refused(json!({"session_id":session,"cursor":old})).await,
+        "resync_required"
+    );
+    // A cursor of another generation of the index, after it was rebuilt:
+    // the read builds the index again first, `index_building` while that
+    // takes longer than a read waits, and then refuses the cursor.
     h.state.store.reset_index(&session).unwrap();
-    let body: Value = h
-        .raw(
-            &h.token,
-            "session_read",
-            json!({"session_id":session,"cursor":last_cursor.unwrap()}),
-        )
-        .await
-        .json()
-        .await
-        .unwrap();
-    assert_eq!(refused(body).await, "resync_required");
-    let again = h.rpc("session_read", json!({"session_id":session,"max_items":3})).await;
+    assert_eq!(
+        h.read_refused(json!({"session_id":session,"cursor":last_cursor.unwrap()}))
+            .await,
+        "resync_required"
+    );
+    let again = h.read(json!({"session_id":session,"max_items":3})).await;
     assert_eq!(again["items"].as_array().unwrap().len(), 3);
     assert_eq!(again["older"], true);
     assert_eq!(again["history"], "entries");
@@ -2319,7 +2366,7 @@ async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
             .map(|i| i["id"].as_str().unwrap().to_owned())
             .collect()
     };
-    let page = h.rpc("session_read", json!({"session_id":session})).await;
+    let page = h.read(json!({"session_id":session})).await;
     assert!(!ids(&page).is_empty());
     let conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
     let generation = || -> i64 {
@@ -2336,7 +2383,7 @@ async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
         [&session],
     )
     .unwrap();
-    let repaired = h.rpc("session_read", json!({"session_id":session})).await;
+    let repaired = h.read(json!({"session_id":session})).await;
     assert_eq!(ids(&repaired), ids(&page));
     assert_eq!(generation(), 2, "rebuilt once, and served");
     // Corrupt even after its rebuild: every state written is spoiled.
@@ -2349,14 +2396,7 @@ async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
     )
     .unwrap();
     for _ in 0..2 {
-        let body: Value = h
-            .raw(&h.token, "session_read", json!({"session_id":session}))
-            .await
-            .json()
-            .await
-            .unwrap();
-        assert_eq!(body["result"]["isError"], true, "{body}");
-        assert_eq!(body["result"]["content"][0]["text"], "index_unavailable");
+        assert_eq!(h.read_refused(json!({"session_id":session})).await, "index_unavailable");
         assert_eq!(generation(), 3, "rebuilt once more, not per request");
     }
     h.finish().await;

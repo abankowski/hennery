@@ -107,6 +107,16 @@ then the pin-bump job (`.github/workflows/pins.yml`). These checks are
 live, with logged-in agents, and the operator's to run before it merges:
 
 - the live e2e gate (umbrella spec §14) on every platform;
+- **The Claude adapter is on the verified native ACP v2 steering list.**
+  `python3 -I packaging/steering_pin.py check` compares the manifest's pin
+  with `crates/hennery-host/native-steering.json`; the pins workflow runs it
+  first, and `pins-watch` opens a bump as a draft when it fails. The host
+  recognises native steering by exact version, so an unlisted pin drops
+  managed Claude sessions to ACP v1. For a new version, run the
+  [strict steering supplement](../docs/runtime-acceptance.md#strict-claude-v2-steering-supplement),
+  add the version to the list in the same PR, then mark it ready. The host
+  test `managed_claude_pin_has_a_native_v2_steering_strategy` says the same
+  thing, late in the `rust` job;
 - all four parent/child delegation matrix rows and the required lifecycle
   scenarios (D4), after the no-inference schema discovery probe;
 - **Codex's `thread/delete` still removes everything** (plan 9d

@@ -49,9 +49,29 @@ class CiSecurity(unittest.TestCase):
             for executable in ['nix ', 'cargo ', 'npm ', 'node ']:
                 self.assertNotIn(executable, run)
             if 'python' in run:
-                self.assertEqual(run, 'python3 -I packaging/copy_pin_update.py "$RUNNER_TEMP/pin-update" "$GITHUB_WORKSPACE"')
+                # Only the checkout's own scripts, isolated, over the bounded copied data.
+                self.assertIn(run, {
+                    'python3 -I packaging/copy_pin_update.py "$RUNNER_TEMP/pin-update" "$GITHUB_WORKSPACE"',
+                    'python3 -I packaging/steering_pin.py pr-body --output "$RUNNER_TEMP/pr-body" >> "$GITHUB_OUTPUT"'})
+                self.assertNotIn('GH_TOKEN', step.get('env', {}))
             if 'git push ' in run or 'gh workflow run ' in run:
                 self.assertEqual(step['env']['GH_TOKEN'], '${{ github.token }}')
+        copy, decide, publish = [i for i, s in enumerate(publisher['steps'])
+                                 if 'copy_pin_update' in s.get('run', '') or 'steering_pin' in s.get('run', '')
+                                 or 'gh pr create' in s.get('run', '')]
+        self.assertLess(copy, decide)
+        self.assertLess(decide, publish)
+        self.assertEqual(publisher['steps'][decide]['id'], 'steering')
+        self.assertEqual(publisher['steps'][publish]['env']['DRAFT'], '${{ steps.steering.outputs.draft }}')
+        self.assertIn('"${draft[@]}"', publisher['steps'][publish]['run'])
+
+    def test_pins_ci_checks_the_claude_steering_list_before_any_toolchain(self):
+        steps = self.workflow('pins.yml')['jobs']['pins']['steps']
+        runs = [s.get('run', '') for s in steps]
+        check, = [i for i, run in enumerate(runs) if 'steering_pin.py check' in run]
+        self.assertEqual(runs[check], 'python3 -I packaging/steering_pin.py check')
+        self.assertTrue(all(not s.get('uses') or s['uses'].startswith('actions/checkout@') for s in steps[:check]))
+        self.assertTrue(all(not s.get('run') for s in steps[:check]))
 
     def test_scheduled_audit_checks_both_managed_adapter_locks(self):
         workflow = self.workflow('nix.yml')

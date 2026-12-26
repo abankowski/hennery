@@ -10,7 +10,7 @@
 // The fake asks before it streams (its `asks` come first in every prompt),
 // and echoes the answer it got as the start of its message: the transcript
 // shows that the option chosen on the card is the one the agent received.
-import { expect, test, type Page } from '@playwright/test'
+import { expect, test, type Browser, type Page } from '@playwright/test'
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -649,54 +649,60 @@ test.describe('redesigned session', () => {
   let app: Collector
   test.beforeAll(async () => { app = await startCollector() })
   test.afterAll(async () => { await app?.stop() })
+  /** A context of `width` × `height` whose API is the synthetic session
+   *  `worker`: a permission and a form waiting, a plan, a parent. */
+  async function synthetic(browser: Browser, width: number, height: number, appearance: 'light' | 'dark') {
+    const context = await browser.newContext({ viewport: { width, height }, colorScheme: appearance, reducedMotion: 'reduce', timezoneId: 'UTC' })
+    const held: import('@playwright/test').Route[] = []
+    const mutations: { path: string; body: unknown }[] = []
+    const now = '2026-10-20T10:00:00Z'
+    const info: SessionSummary = { session_id: 'worker', host_id: 'host1', hat_id: 'hat1', title: 'Review the parser', cwd: '/srv/synthetic/parser', agent: 'codex', model: 'model-a', mode: 'review', git_branch: 'parser-checks', git_dirty: true, created_at: now, last_event_at: now, lifecycle: 'active', activity: 'blocked', presumed_parked: false, question_waits: true, operator_attention: 2, parent_handled_questions: 0,
+      family: { revision: 1, parent: { session_id: 'coordinator', title: 'Coordinator', agent: 'claude' }, children: [], child_counts: { total: 0, active: 0, waiting: 0 }, attention: 0 } }
+    const question: Extract<Item, { kind: 'question' }> = { id: 'question:permission', version: 1, first_event_id: 1, kind: 'question', ts: now, pending_id: 'permission', question_kind: 'permission', request: { type: 'permission', title: 'Run the project checks?', options: [{ option_id: 'allow/once', name: 'Allow once', option_kind: 'allow_once' }, { option_id: 'allow/always', name: 'Always allow', option_kind: 'allow_always' }, { option_id: 'reject/once', name: 'Reject', option_kind: 'reject_once' }] }, state: 'open', answered: false, answerable: true }
+    const form: Extract<Item, { kind: 'question' }> = { ...question, id: 'question:question', pending_id: 'question', question_kind: 'elicitation', request: { type: 'elicitation', message: 'Which parser should be checked?', form_supported: true, required: ['parser'], fields: [{ key: 'parser', label: 'Parser', field_kind: 'single', options: [{ value: 'strict', label: 'Strict parser', description: 'Check every input' }, { value: 'compatible', label: 'Compatible parser', description: 'Keep the existing input rules' }] }, { key: 'notes', label: 'Notes', field_kind: 'text' }] } }
+    const plan: Extract<Item, { kind: 'plan' }> = { id: 'plan', kind: 'plan', version: 1, first_event_id: 1, ts: now, entries: [{ content: 'Read the parser', status: 'completed' }, { content: 'Check the input rules', status: 'in_progress' }, { content: 'Report the findings', status: 'pending' }] }
+    let pinned = false, taken = false
+    const catalog = () => ({ session_id: 'worker', commands: [], config_options: [
+      { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'model-a', options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }] },
+      { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'review', options: [{ value: 'review', name: 'Review' }, { value: 'edit', name: 'Edit' }] },
+      { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: ['low', 'medium', 'high'].map(value => ({ value, name: value })) },
+    ] })
+    const items: Item[] = [
+      { id: 'prompt', kind: 'user_turn', version: 1, first_event_id: 1, ts: now, origin: { kind: 'parent', session_id: 'coordinator', operation_id: 'parent-instruction' }, content: [{ type: 'text', text: 'Review the parser and report what needs changing.' }] },
+      { id: 'message', kind: 'message', version: 1, first_event_id: 1, ts: now, text: 'I checked the parser.\n\n- Input types are preserved.\n- The remaining checks need permission.\n\n| Check | Result |\n| --- | --- |\n| Input types | Preserved |\n\n```ts\nconst result = parse(input)\n```' },
+      { id: 'thinking', kind: 'thinking', version: 1, first_event_id: 1, ts: now, text: 'Consider the boundary cases before changing the parser.' },
+      { id: 'tool', kind: 'tool_call', tool_call_id: 'read-parser', version: 1, first_event_id: 1, ts: now, title: 'Read', status: 'completed', input: { path: 'src/parser.ts' }, output: 'Parser input rules inspected.', content: [{ type: 'diff', path: 'src/parser.ts', old_text: 'return input;', new_text: 'return parse(input);' }] }, plan, question, form,
+    ]
+    await context.route('**/api/**', async route => {
+      const path = new URL(route.request().url()).pathname
+      const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) })
+      if (/^\/api\/sessions\/[^/]+\/files$/.test(path) && route.request().method() === 'GET') return json({ artifacts: [], next_cursor: null, attachments: [], attachments_truncated: false })
+      if (path === '/api/capabilities') return json({ mode: 'full', features: [] })
+      if (path === '/api/hats') return json([{ id: 'hat1', name: 'Synthetic project', colour: '#8a3cbd' }])
+      if (path === '/api/hosts') return json([{ host_id: 'host1', name: 'Test workstation', connected: true, capabilities: ['images', 'park', 'idle_hold'] }])
+      if (path === '/api/view/sessions') return json({ sessions: [info], epoch: 'list', revision: 1, waiting: 1 })
+      if (path.startsWith('/api/stream/')) { held.push(route); return }
+      if (path === '/api/view/sessions/worker') return json({ items, epoch: 'items', revision: 1, older: false })
+      if (path === '/api/sessions/worker') return json({ ...info, pending: [], mcp_delivery: { mode: 'unisolated', servers: 2, at: now } })
+      if (path === '/api/sessions/worker/usage') return json({ session_id: 'worker', source: 'acp', context: null, last_turn: null, session: { tokens: null, models: [], turns: 0, reported_turns: 0, since: null, cost: null, partial: true }, family: { totals: { tokens: null, models: [], turns: 0, reported_turns: 0, since: null, cost: null, partial: true }, sessions: 1, reporting_sessions: 0, cost_reporting_sessions: 0, truncated: false }, retention: { supported: false, requested: 'inherit', attached_request: null } })
+      if (path.endsWith('/queue')) return json([])
+      if (path.endsWith('/catalog')) return json(catalog())
+      if (path.endsWith('/family')) return json({ summary: info, children: [], questions: [], routing: taken ? 'detached' : 'active' })
+      if (path.includes('/questions/')) return json(path.endsWith('/permission') ? question : form)
+      if (route.request().method() !== 'GET') mutations.push({ path, body: route.request().postDataJSON() })
+      if (path.endsWith('/takeover')) { taken = true; return route.fulfill({ status: 204 }) }
+      if (path.endsWith('/idle-hold')) { if (route.request().method() === 'PATCH') pinned = route.request().postDataJSON().pinned; return json({ pinned, family_active: true, notices_pending: false, held: true }) }
+      if (path.endsWith('/config')) return json(catalog(), 202)
+      if (path.endsWith('/answer')) return json({ pending_id: path.includes('/permission/') ? 'permission' : 'question', request_id: 'answer' }, 202)
+      if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
+      if (path === '/api/delegation/attention') return json([])
+      throw new Error(`Unmatched session acceptance route: ${path}`)
+    })
+    return { context, held, mutations, info, question, form }
+  }
   for (const width of [1280, 390]) for (const appearance of ['light', 'dark'] as const) {
     test(`details, answers and read-back at ${width}px in ${appearance}`, async ({ browser }) => {
-      const context = await browser.newContext({ viewport: { width, height: width === 390 ? 844 : 900 }, colorScheme: appearance, reducedMotion: 'reduce', timezoneId: 'UTC' })
-      const held: import('@playwright/test').Route[] = []
-      const mutations: { path: string; body: unknown }[] = []
-      const now = '2026-10-20T10:00:00Z'
-      const info: SessionSummary = { session_id: 'worker', host_id: 'host1', hat_id: 'hat1', title: 'Review the parser', cwd: '/srv/synthetic/parser', agent: 'codex', model: 'model-a', mode: 'review', git_branch: 'parser-checks', git_dirty: true, created_at: now, last_event_at: now, lifecycle: 'active', activity: 'blocked', presumed_parked: false, question_waits: true, operator_attention: 2, parent_handled_questions: 0,
-        family: { revision: 1, parent: { session_id: 'coordinator', title: 'Coordinator', agent: 'claude' }, children: [], child_counts: { total: 0, active: 0, waiting: 0 }, attention: 0 } }
-      const question: Extract<Item, { kind: 'question' }> = { id: 'question:permission', version: 1, first_event_id: 1, kind: 'question', ts: now, pending_id: 'permission', question_kind: 'permission', request: { type: 'permission', title: 'Run the project checks?', options: [{ option_id: 'allow/once', name: 'Allow once', option_kind: 'allow_once' }, { option_id: 'allow/always', name: 'Always allow', option_kind: 'allow_always' }, { option_id: 'reject/once', name: 'Reject', option_kind: 'reject_once' }] }, state: 'open', answered: false, answerable: true }
-      const form: Extract<Item, { kind: 'question' }> = { ...question, id: 'question:question', pending_id: 'question', question_kind: 'elicitation', request: { type: 'elicitation', message: 'Which parser should be checked?', form_supported: true, required: ['parser'], fields: [{ key: 'parser', label: 'Parser', field_kind: 'single', options: [{ value: 'strict', label: 'Strict parser', description: 'Check every input' }, { value: 'compatible', label: 'Compatible parser', description: 'Keep the existing input rules' }] }, { key: 'notes', label: 'Notes', field_kind: 'text' }] } }
-      const plan: Extract<Item, { kind: 'plan' }> = { id: 'plan', kind: 'plan', version: 1, first_event_id: 1, ts: now, entries: [{ content: 'Read the parser', status: 'completed' }, { content: 'Check the input rules', status: 'in_progress' }, { content: 'Report the findings', status: 'pending' }] }
-      let pinned = false, taken = false
-      const catalog = () => ({ session_id: 'worker', commands: [], config_options: [
-        { id: 'model', name: 'Model', category: 'model', type: 'select', currentValue: 'model-a', options: [{ value: 'model-a', name: 'Model A' }, { value: 'model-b', name: 'Model B' }] },
-        { id: 'mode', name: 'Mode', category: 'mode', type: 'select', currentValue: 'review', options: [{ value: 'review', name: 'Review' }, { value: 'edit', name: 'Edit' }] },
-        { id: 'effort', name: 'Effort', category: 'thought_level', type: 'select', currentValue: 'medium', options: ['low', 'medium', 'high'].map(value => ({ value, name: value })) },
-      ] })
-      const items: Item[] = [
-        { id: 'prompt', kind: 'user_turn', version: 1, first_event_id: 1, ts: now, origin: { kind: 'parent', session_id: 'coordinator', operation_id: 'parent-instruction' }, content: [{ type: 'text', text: 'Review the parser and report what needs changing.' }] },
-        { id: 'message', kind: 'message', version: 1, first_event_id: 1, ts: now, text: 'I checked the parser.\n\n- Input types are preserved.\n- The remaining checks need permission.\n\n| Check | Result |\n| --- | --- |\n| Input types | Preserved |\n\n```ts\nconst result = parse(input)\n```' },
-        { id: 'thinking', kind: 'thinking', version: 1, first_event_id: 1, ts: now, text: 'Consider the boundary cases before changing the parser.' },
-        { id: 'tool', kind: 'tool_call', tool_call_id: 'read-parser', version: 1, first_event_id: 1, ts: now, title: 'Read', status: 'completed', input: { path: 'src/parser.ts' }, output: 'Parser input rules inspected.', content: [{ type: 'diff', path: 'src/parser.ts', old_text: 'return input;', new_text: 'return parse(input);' }] }, plan, question, form,
-      ]
-      await context.route('**/api/**', async route => {
-        const path = new URL(route.request().url()).pathname
-        const json = (value: unknown, status = 200) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(value) })
-        if (/^\/api\/sessions\/[^/]+\/files$/.test(path) && route.request().method() === 'GET') return json({ artifacts: [], next_cursor: null, attachments: [], attachments_truncated: false })
-        if (path === '/api/capabilities') return json({ mode: 'full', features: [] })
-        if (path === '/api/hats') return json([{ id: 'hat1', name: 'Synthetic project', colour: '#8a3cbd' }])
-        if (path === '/api/hosts') return json([{ host_id: 'host1', name: 'Test workstation', connected: true, capabilities: ['images', 'park', 'idle_hold'] }])
-        if (path === '/api/view/sessions') return json({ sessions: [info], epoch: 'list', revision: 1, waiting: 1 })
-        if (path.startsWith('/api/stream/')) { held.push(route); return }
-        if (path === '/api/view/sessions/worker') return json({ items, epoch: 'items', revision: 1, older: false })
-        if (path === '/api/sessions/worker') return json({ ...info, pending: [], mcp_delivery: { mode: 'unisolated', servers: 2, at: now } })
-        if (path === '/api/sessions/worker/usage') return json({ session_id: 'worker', source: 'acp', context: null, last_turn: null, session: { tokens: null, models: [], turns: 0, reported_turns: 0, since: null, cost: null, partial: true }, family: { totals: { tokens: null, models: [], turns: 0, reported_turns: 0, since: null, cost: null, partial: true }, sessions: 1, reporting_sessions: 0, cost_reporting_sessions: 0, truncated: false }, retention: { supported: false, requested: 'inherit', attached_request: null } })
-        if (path.endsWith('/queue')) return json([])
-        if (path.endsWith('/catalog')) return json(catalog())
-        if (path.endsWith('/family')) return json({ summary: info, children: [], questions: [], routing: taken ? 'detached' : 'active' })
-        if (path.includes('/questions/')) return json(path.endsWith('/permission') ? question : form)
-        if (route.request().method() !== 'GET') mutations.push({ path, body: route.request().postDataJSON() })
-        if (path.endsWith('/takeover')) { taken = true; return route.fulfill({ status: 204 }) }
-        if (path.endsWith('/idle-hold')) { if (route.request().method() === 'PATCH') pinned = route.request().postDataJSON().pinned; return json({ pinned, family_active: true, notices_pending: false, held: true }) }
-        if (path.endsWith('/config')) return json(catalog(), 202)
-        if (path.endsWith('/answer')) return json({ pending_id: path.includes('/permission/') ? 'permission' : 'question', request_id: 'answer' }, 202)
-        if (path === '/api/usage/accounts') return json({ accounts: [], hats: [], hosts_without_quota: [], generated_at: '2026-01-01T00:00:00Z' })
-        if (path === '/api/delegation/attention') return json([])
-        throw new Error(`Unmatched session acceptance route: ${path}`)
-      })
+      const { context, held, mutations, info, question, form } = await synthetic(browser, width, width === 390 ? 844 : 900, appearance)
       const page = await context.newPage()
       const shot = async (state: string) => {
         if (!process.env.HENNERY_R3_SCREENSHOTS) return
@@ -810,4 +816,20 @@ test.describe('redesigned session', () => {
       } finally { for (const route of held) await route.abort().catch(() => {}); await context.close() }
     })
   }
+
+  // The question asked for stands above the fold: the view opens at its
+  // end, scrolls the card into view and focuses it, and a render in the
+  // same frame (the scroll event is still to come) must not pin the end
+  // again: the card would be focused out of sight.
+  test('opens on the pending question when it stands above the fold', async ({ browser }) => {
+    const { context, held } = await synthetic(browser, 1280, 700, 'light')
+    const page = await context.newPage()
+    try {
+      await page.goto(`${app.origin}/sessions/worker?pending=permission`)
+      const permission = page.locator('[data-pending-id="permission"]')
+      await expect(permission).toBeFocused()
+      await expect(permission.getByText('Run the project checks?', { exact: true })).toBeInViewport()
+      await expect(permission.getByRole('button', { name: 'Allow once', exact: true })).toBeInViewport()
+    } finally { for (const route of held) await route.abort().catch(() => {}); await context.close() }
+  })
 })
