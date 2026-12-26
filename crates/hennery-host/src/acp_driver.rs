@@ -9,7 +9,7 @@ use std::{
     future::Future,
     marker::PhantomData,
     sync::{
-        Arc, Mutex,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicU16, Ordering},
     },
 };
@@ -353,13 +353,28 @@ impl Drop for NativeDelivery {
     }
 }
 
+/// The Claude adapter releases whose native ACP v2 steering was verified by
+/// hand (`docs/runtime-acceptance.md`). They do not advertise `_meta.steering`,
+/// so the host recognises them by exact package name and version. The pins CI
+/// and the pin-bump bot read the same file through `packaging/steering_pin.py`.
+#[derive(serde::Deserialize)]
+struct NativeSteering {
+    package: String,
+    versions: Vec<String>,
+}
+
+static NATIVE_STEERING: LazyLock<NativeSteering> = LazyLock::new(|| {
+    serde_json::from_str(include_str!("../native-steering.json")).expect("native-steering.json lists verified releases")
+});
+
 fn native_claude(response: &Value) -> bool {
-    // Expand only after testing the native delivery contract on that release.
-    response.pointer("/info/name").and_then(Value::as_str) == Some("@agentclientprotocol/claude-agent-acp")
-        && matches!(
-            response.pointer("/info/version").and_then(Value::as_str),
-            Some("0.115.0" | "0.115.1" | "0.118.1" | "0.119.2")
-        )
+    // Expand the list only after testing the native delivery contract on that release.
+    let verified = &*NATIVE_STEERING;
+    response.pointer("/info/name").and_then(Value::as_str) == Some(verified.package.as_str())
+        && response
+            .pointer("/info/version")
+            .and_then(Value::as_str)
+            .is_some_and(|version| verified.versions.iter().any(|known| known == version))
         && response.pointer("/_meta/steering/supported").and_then(Value::as_bool) != Some(true)
 }
 
@@ -945,6 +960,19 @@ mod tests {
             }})),
             "audit native v2 steering when changing the managed Claude pin"
         );
+    }
+
+    #[test]
+    fn verified_native_steering_list_names_the_managed_claude_package() {
+        let manifest: Value = serde_json::from_str(include_str!("../manifest.json")).unwrap();
+        assert_eq!(NATIVE_STEERING.package, manifest["adapters"]["claude"]["package"]);
+        assert!(!NATIVE_STEERING.versions.is_empty());
+        for version in &NATIVE_STEERING.versions {
+            assert!(
+                version.split('.').count() == 3 && version.split('.').all(|part| part.parse::<u32>().is_ok()),
+                "{version} is not an exact release"
+            );
+        }
     }
 
     #[test]

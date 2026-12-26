@@ -13,6 +13,7 @@ import threading
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
+MANIFEST = ROOT / 'crates/hennery-host/manifest.json'
 PLAN = ['strict protocol 2 and exact managed identity', 'runtime-confirmed bypassPermissions',
         'streaming steering acknowledged before any idle; marker before idle',
         'cancel active generation and observe cancelled idle', 'idle prompt starts new generation',
@@ -88,12 +89,19 @@ class Wire:
         return m['result']
 
 
-def qualify(w):
+def managed_identity(manifest=MANIFEST):
+    """The exact adapter the manifest pins: the identity this run qualifies."""
+    claude = json.loads(Path(manifest).read_bytes())['adapters']['claude']
+    require(isinstance(claude.get('package'), str) and isinstance(claude.get('version'), str), 'manifest pins no Claude adapter')
+    return {'name': claude['package'], 'version': claude['version']}
+
+
+def qualify(w, identity=None):
+    identity = managed_identity() if identity is None else identity
     initialized = w.call('initialize', {'protocolVersion': 2,
         'info': {'name': 'hennery-steering-acceptance', 'version': '1'}, 'capabilities': {}})
     require(initialized.get('protocolVersion') == 2, 'strict v2 negotiation failed')
-    require(all(initialized.get('info', {}).get(k) == v for k, v in {'name': '@agentclientprotocol/claude-agent-acp', 'version': '0.115.1'}.items()),
-            'unexpected adapter identity')
+    require(all(initialized.get('info', {}).get(k) == v for k, v in identity.items()), 'unexpected adapter identity')
     require(not initialized.get('_meta', {}).get('steering', {}).get('supported'), 'expected native strategy')
     for mode in ('bypassPermissions', 'default'):
         sid = w.call('session/new', {'cwd': os.getcwd(), 'mcpServers': []})['sessionId']
@@ -164,8 +172,9 @@ def main():
     output.mkdir(mode=0o700)
     inputs = {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in
               ('crates/hennery-host/manifest.json', 'adapters/claude/package-lock.json', 'Cargo.lock', 'flake.lock')}
+    identity = managed_identity()
     report = {'source': source, 'inputs': inputs, 'node_version': subprocess.check_output([str(node), '--version'], text=True).strip(),
-              'outcome': 'running', 'cases': PLAN,
+              'outcome': 'running', 'cases': PLAN, 'adapter': identity,
               'adapter_sha256': hashlib.sha256(adapter.read_bytes()).hexdigest()}
     def save():
         (output / 'report.json').write_text(json.dumps(report, indent=2) + '\n')
@@ -187,7 +196,7 @@ def main():
                 previous = Path.cwd()
                 try:
                     os.chdir(scratch)
-                    qualify(Wire(process))
+                    qualify(Wire(process), identity)
                 finally:
                     os.chdir(previous)
                     from runtime_acceptance import terminate_owned_tree
