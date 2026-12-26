@@ -2,9 +2,10 @@
 //! the hosts a client is granted, for choosing an agent and a host before
 //! `session_create`. Facts only, the collector's: one entry per account
 //! with the places (hat, host, agent) that bill it, so a limit shared by
-//! several hats and hosts is counted once, and one entry per place with
-//! what stands between the client and a session there (the agent off,
-//! not launchable, signed out, the host offline). What is not known says
+//! several hats and hosts is counted once, and one entry per place, a
+//! host's agent with the hats it stands for, with what stands between the
+//! client and a session there (the agent off, not launchable, signed out,
+//! the host offline). What is not known says
 //! so (`unknown`, `never_reported`); nothing reads as a reading.
 //!
 //! Reading what the collector has takes the metadata consent, as
@@ -71,7 +72,7 @@ pub(crate) fn tool(identity: &ExternalIdentity) -> Option<Value> {
     let control = identity.client.control_sessions;
     Some(json!({
         "name": TOOL,
-        "description": "Read the plan limits of the agents on the granted hosts, to choose an agent and a host before session_create. One account's limits are usually shared by several hats and hosts: each account lists the places (hat, host, agent) that bill it, so count it once. Each place says whether the agent is on, launchable and signed in there and whether the host is connected. Without max_age_secs the answer is what the collector has and no host is asked; with it, every place whose newest reading is older is read now (needs session control, minimum 30 s), the call waits up to 10 s, and a read still running is pending: it ends on its own and the next call has its result. Facts only, no advice: missing data is unknown or never_reported, never zero.",
+        "description": "Read the plan limits of the agents on the granted hosts, to choose an agent and a host before session_create. One account's limits are usually shared by several hats and hosts: each account lists the places that bill it, so count it once. A place is one host's agent, with the hats it stands for: a sign-in belongs to the host and the agent, not to a hat, and a hat is listed apart only where its reading differs. Each place says whether the agent is on, launchable and signed in there and whether the host is connected. Without max_age_secs the answer is what the collector has and no host is asked; with it, every place whose newest reading is older is read now (needs session control, minimum 30 s), the call waits up to 10 s, and a read still running is pending: it ends on its own and the next call has its result. Facts only, no advice: missing data is unknown or never_reported, never zero.",
         "inputSchema": {"type":"object","properties":{
             "hat_id": id,
             "host_id": id,
@@ -89,8 +90,10 @@ pub(crate) fn handles(name: &str) -> bool {
 
 /// One limit meter of an account, as the web shows it: `used_percent`
 /// is the meter's own, else used of limit, an exceeded one at least full
-/// (`account_usage::percent`); `renewed` means its reset has passed and
-/// the reading says nothing about the account now.
+/// (`account_usage::percent`). A meter whose reset has passed shows no
+/// percentage, as the web shows none: the limit renewed, and a client
+/// that reads the percentage must not take the old one for the account
+/// now.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Meter {
     pub pool_id: String,
@@ -99,6 +102,9 @@ pub struct Meter {
     pub label: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub window: Option<String>,
+    /// `null` while nothing says where the meter stands, and for a meter
+    /// whose reset has passed: the reading from before it is
+    /// `last_used_percent`.
     pub used_percent: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub used: Option<f64>,
@@ -106,11 +112,19 @@ pub struct Meter {
     pub limit: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unit: Option<String>,
+    /// The adapter's `ok`, `warning` or `exceeded`; `unknown` once the
+    /// reset has passed.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub status: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub resets_at: Option<String>,
+    /// The reset has passed since the reading: the limit renewed and the
+    /// reading says nothing about the account now.
     pub renewed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_percent: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used: Option<f64>,
 }
 
 /// What an account has left to spend (codex-acp's credits): a balance by
@@ -127,12 +141,12 @@ pub struct Balance {
     pub exhausted: bool,
 }
 
-/// A place that bills an account.
+/// A place that bills an account: one host's agent, for the hats named.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PlaceRef {
-    pub hat_id: String,
     pub host_id: String,
     pub agent: String,
+    pub hat_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -160,11 +174,16 @@ pub struct Read {
     pub code: Option<String>,
 }
 
+/// One host's agent, for the hats in `hat_ids`: a sign-in belongs to the
+/// host and the agent, and a host's own reading stands for every hat, so
+/// one entry does for them all. A hat whose reading differs (another
+/// account from a session of its own, another state or time) gets an
+/// entry of its own.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct Place {
-    pub hat_id: String,
     pub host_id: String,
     pub agent: String,
+    pub hat_ids: Vec<String>,
     /// `reported` with `account_id`, `no_account` (the reading named no
     /// account: not signed in, as far as the adapter said) or
     /// `never_reported`.
@@ -284,9 +303,14 @@ pub(crate) async fn invoke(state: &AppState, identity: &ExternalIdentity, args: 
         None => BTreeMap::new(),
     };
     let limits = compose(state, &scope, &reads, args.max_age_secs.is_some())?;
-    // The grant as it stood when the call began must still stand: a hat
-    // or host taken away meanwhile makes the whole answer stale.
-    ensure!(granted(state, identity)? == before, "external_unauthenticated");
+    // What the answer rests on must still be granted: a hat or host taken
+    // away meanwhile makes it stale. One added meanwhile (a client with
+    // every hat or host) is simply not in it yet.
+    let (hats_now, hosts_now) = granted(state, identity)?;
+    ensure!(
+        scope.hats.iter().all(|hat| hats_now.contains(hat)) && scope.hosts.iter().all(|host| hosts_now.contains(host)),
+        "external_unauthenticated"
+    );
     let value = serde_json::to_value(limits)?;
     ensure!(serde_json::to_vec(&value)?.len() <= 256 * 1024, "result_too_large");
     Ok(json!({"data":value}))
@@ -393,6 +417,22 @@ fn meters(pools: &[QuotaPool], now: Option<OffsetDateTime>) -> (Vec<Meter>, Vec<
                     unit: meter.unit.clone(),
                     exhausted: exhausted(meter),
                 });
+            } else if renewed(meter, now) {
+                meters.push(Meter {
+                    pool_id: pool.pool_id.clone(),
+                    meter_id: meter.meter_id.clone(),
+                    label: meter.label.clone(),
+                    window: meter.window.clone(),
+                    used_percent: None,
+                    used: None,
+                    limit: meter.limit,
+                    unit: meter.unit.clone(),
+                    status: Some("unknown".into()),
+                    resets_at: meter.resets_at.clone(),
+                    renewed: true,
+                    last_used_percent: percent(meter),
+                    last_used: meter.used,
+                });
             } else {
                 meters.push(Meter {
                     pool_id: pool.pool_id.clone(),
@@ -405,7 +445,9 @@ fn meters(pools: &[QuotaPool], now: Option<OffsetDateTime>) -> (Vec<Meter>, Vec<
                     unit: meter.unit.clone(),
                     status: meter.status.clone(),
                     resets_at: meter.resets_at.clone(),
-                    renewed: renewed(meter, now),
+                    renewed: false,
+                    last_used_percent: None,
+                    last_used: None,
                 });
             }
         }
@@ -468,16 +510,27 @@ fn compose(
                 reported_at: account.reported_at.clone(),
                 age_secs: now.and_then(|now| age_secs(&account.reported_at, now)).unwrap_or(0),
                 source: if from_host { "host" } else { "session" },
-                used_by: usage
-                    .hats
-                    .iter()
-                    .filter(|hat| hat.account_id.as_deref() == Some(&account.id))
-                    .map(|hat| PlaceRef {
-                        hat_id: hat.hat_id.clone(),
-                        host_id: hat.host_id.clone(),
-                        agent: hat.agent.clone(),
-                    })
-                    .collect(),
+                used_by: {
+                    let mut by_place: BTreeMap<(&str, &str), Vec<String>> = BTreeMap::new();
+                    for hat in usage
+                        .hats
+                        .iter()
+                        .filter(|hat| hat.account_id.as_deref() == Some(&account.id))
+                    {
+                        by_place
+                            .entry((&hat.host_id, &hat.agent))
+                            .or_default()
+                            .push(hat.hat_id.clone());
+                    }
+                    by_place
+                        .into_iter()
+                        .map(|((host_id, agent), hat_ids)| PlaceRef {
+                            host_id: host_id.to_string(),
+                            agent: agent.to_string(),
+                            hat_ids,
+                        })
+                        .collect()
+                },
             }
         })
         .collect();
@@ -519,22 +572,41 @@ fn compose(
             let report: Option<&AgentReport> = reported
                 .as_ref()
                 .and_then(|r| r.agents.iter().find(|a| a.agent == agent));
+            let key = (host.clone(), agent.to_string());
+            let read = reads.get(&key).cloned().or_else(|| {
+                state.quota_reads.is_reading(host, agent).then_some(Read {
+                    outcome: "pending",
+                    code: None,
+                })
+            });
+            // The hats grouped by what was seen for them here: the same
+            // reading, one entry.
+            let mut groups: Vec<(Option<&HatAccount>, Vec<String>)> = Vec::new();
             for hat in &scope.hats {
                 let seen = usage
                     .hats
                     .iter()
                     .find(|h| h.hat_id == *hat && h.host_id == *host && h.agent == agent);
-                let key = (host.clone(), agent.to_string());
-                let read = reads.get(&key).cloned().or_else(|| {
-                    state.quota_reads.is_reading(host, agent).then_some(Read {
-                        outcome: "pending",
-                        code: None,
-                    })
-                });
+                let same = |a: Option<&HatAccount>, b: Option<&HatAccount>| match (a, b) {
+                    (None, None) => true,
+                    (Some(a), Some(b)) => {
+                        a.account_id == b.account_id
+                            && a.observed_at == b.observed_at
+                            && a.session_id.is_some() == b.session_id.is_some()
+                    }
+                    _ => false,
+                };
+                match groups.iter_mut().find(|(s, _)| same(*s, seen)) {
+                    Some((_, hats)) => hats.push(hat.clone()),
+                    None => groups.push((seen, vec![hat.clone()])),
+                }
+            }
+            for (seen, mut hat_ids) in groups {
+                hat_ids.sort();
                 places.push(Place {
-                    hat_id: hat.clone(),
                     host_id: host.clone(),
                     agent: agent.to_string(),
+                    hat_ids,
                     reading: match seen {
                         Some(h) if h.account_id.is_some() => "reported",
                         Some(_) => "no_account",
@@ -557,12 +629,12 @@ fn compose(
                     },
                     host_connected: connected,
                     host_quota_read: quota_read,
-                    read,
+                    read: read.clone(),
                 });
             }
         }
     }
-    places.sort_by(|a, b| (&a.hat_id, &a.host_id, &a.agent).cmp(&(&b.hat_id, &b.host_id, &b.agent)));
+    places.sort_by(|a, b| (&a.host_id, &a.agent, &a.hat_ids).cmp(&(&b.host_id, &b.agent, &b.hat_ids)));
     let pending = places
         .iter()
         .filter(|p| p.read.as_ref().is_some_and(|r| r.outcome == "pending"))
@@ -646,19 +718,30 @@ mod tests {
             },
         ];
         let (meters, balances) = meters(&pools, now);
-        let shown: Vec<(&str, Option<f64>, bool)> = meters
+        type Shown<'a> = (&'a str, Option<f64>, bool, Option<f64>, Option<&'a str>);
+        let shown: Vec<Shown> = meters
             .iter()
-            .map(|m| (m.meter_id.as_str(), m.used_percent, m.renewed))
+            .map(|m| {
+                (
+                    m.meter_id.as_str(),
+                    m.used_percent,
+                    m.renewed,
+                    m.last_used_percent,
+                    m.status.as_deref(),
+                )
+            })
             .collect();
         assert_eq!(
             shown,
             [
-                ("primary", Some(4.0), false),
-                ("stale", Some(100.0), true),
-                ("blank", None, false),
-                ("spend_cap", Some(30.0), false),
-            ]
+                ("primary", Some(4.0), false, None, None),
+                ("stale", None, true, Some(100.0), Some("unknown")),
+                ("blank", None, false, None, None),
+                ("spend_cap", Some(30.0), false, None, None),
+            ],
+            "a renewed meter shows no percentage, only what it last read"
         );
+        assert_eq!(meters[3].used, Some(30.0));
         assert_eq!(balances.len(), 1);
         assert_eq!(balances[0].meter_id, "balance");
         assert!(balances[0].exhausted);
@@ -763,35 +846,34 @@ mod tests {
         assert_eq!(limits.accounts.len(), 1, "one account, counted once");
         let account = &limits.accounts[0];
         assert_eq!(account.plan.as_deref(), Some("max"));
-        let used_by: BTreeSet<(&str, &str)> = account
+        let mut both_hats = vec![hat_a.clone(), hat_b.clone()];
+        both_hats.sort();
+        let used_by: Vec<(&str, Vec<String>)> = account
             .used_by
             .iter()
-            .map(|p| (p.hat_id.as_str(), p.host_id.as_str()))
+            .map(|p| (p.host_id.as_str(), p.hat_ids.clone()))
             .collect();
         assert_eq!(
             used_by,
-            BTreeSet::from([
-                (hat_a.as_str(), "dev-box"),
-                (hat_a.as_str(), "studio"),
-                (hat_b.as_str(), "studio")
-            ])
+            [("dev-box", vec![hat_a.clone()]), ("studio", both_hats.clone())],
+            "one place per host and agent, with its hats"
         );
         assert_eq!(account.source, "host", "the host's reading was taken last");
         assert_eq!(account.meters[0].used_percent, Some(40.0));
-        let places: BTreeSet<(&str, &str, &str, bool)> = limits
+        let places: Vec<(&str, Vec<String>, &str, bool)> = limits
             .places
             .iter()
-            .map(|p| (p.hat_id.as_str(), p.host_id.as_str(), p.reading, p.account_id.is_some()))
+            .map(|p| (p.host_id.as_str(), p.hat_ids.clone(), p.reading, p.account_id.is_some()))
             .collect();
+        let mut expected = vec![
+            ("dev-box", vec![hat_a.clone()], "reported", true),
+            ("dev-box", vec![hat_b.clone()], "never_reported", false),
+            ("studio", both_hats.clone(), "reported", true),
+        ];
+        expected.sort();
         assert_eq!(
-            places,
-            BTreeSet::from([
-                (hat_a.as_str(), "dev-box", "reported", true),
-                (hat_a.as_str(), "studio", "reported", true),
-                (hat_b.as_str(), "dev-box", "never_reported", false),
-                (hat_b.as_str(), "studio", "reported", true),
-            ]),
-            "hat-b never used Claude on dev-box: the place is there and says so"
+            places, expected,
+            "on dev-box the hats differ (hat-b never used Claude there); on studio the host's reading is both hats' and makes one entry"
         );
         assert!(limits.places.iter().all(|p| p.signed_in == "unknown"));
         assert!(limits.places.iter().all(|p| p.agent_enabled.is_none()));
@@ -808,6 +890,9 @@ mod tests {
         assert_eq!(limits.accounts.len(), 1);
         assert_eq!(limits.accounts[0].id, account.id, "the same id for the same account");
         assert_eq!(limits.accounts[0].used_by.len(), 1);
+        assert_eq!(limits.accounts[0].used_by[0].hat_ids, std::slice::from_ref(&hat_b));
+        assert_eq!(limits.places.len(), 1);
+        assert_eq!(limits.places[0].hat_ids, std::slice::from_ref(&hat_b));
         assert_eq!(
             limits.accounts[0].meters[0].used_percent,
             Some(40.0),

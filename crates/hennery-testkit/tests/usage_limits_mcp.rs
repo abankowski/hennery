@@ -114,6 +114,27 @@ impl Collector {
         (client.client_id, token)
     }
 
+    /// A grant of every hat and every host, with both consents.
+    fn grant_all(&self) -> String {
+        self.state
+            .store
+            .issue_external_client(&NewClient {
+                label: "dispatcher".into(),
+                scope: Some(GrantScope {
+                    hat_ids: vec![],
+                    all_hats: true,
+                    roots: vec![],
+                    all_hosts: true,
+                }),
+                read_metadata: true,
+                control_sessions: true,
+                expires_in_days: 1,
+                ..Default::default()
+            })
+            .unwrap()
+            .1
+    }
+
     async fn raw(&self, token: &str, method: &str, params: Value) -> reqwest::Response {
         self.http
             .post(format!("http://{}/mcp/external/hennery", self.addr))
@@ -332,12 +353,15 @@ fn codex_like(log: &Path) -> FakeScript {
     }
 }
 
+/// The place of `agent` on `host` that stands for `hat`.
 fn place<'a>(limits: &'a Value, hat: &str, host: &str, agent: &str) -> &'a Value {
     limits["places"]
         .as_array()
         .unwrap()
         .iter()
-        .find(|p| p["hat_id"] == hat && p["host_id"] == host && p["agent"] == agent)
+        .find(|p| {
+            p["host_id"] == host && p["agent"] == agent && p["hat_ids"].as_array().unwrap().iter().any(|h| h == hat)
+        })
         .unwrap_or_else(|| panic!("no place {hat}/{host}/{agent} in {limits}"))
 }
 
@@ -414,8 +438,18 @@ async fn a_full_grant_reads_accounts_places_and_the_tools_say_so() {
     assert_eq!(meters[0]["used_percent"], 62.0);
     assert_eq!(meters[0]["renewed"], false);
     assert_eq!(meters[1]["renewed"], true, "a reset in 2020 has passed");
+    assert_eq!(
+        meters[1]["used_percent"],
+        Value::Null,
+        "no percentage for a renewed limit"
+    );
+    assert_eq!(meters[1]["last_used_percent"], 12.0);
+    assert_eq!(meters[1]["status"], "unknown");
     assert_eq!(claude["balances"], json!([]));
-    assert_eq!(claude["used_by"], json!([{"hat_id":hat,"host_id":HOST,"agent":"fake"}]));
+    assert_eq!(
+        claude["used_by"],
+        json!([{"host_id":HOST,"agent":"fake","hat_ids":[hat]}])
+    );
     let codex = account_of(&limits, "codex");
     assert_eq!(codex["plan"], "plus");
     assert_eq!(codex["meters"].as_array().unwrap().len(), 1, "the balance is no meter");
@@ -494,8 +528,21 @@ async fn a_narrowed_grant_sees_only_its_places_and_consent_gates_the_refresh() {
     let all = collector.limits(&wide, json!({})).await;
     assert_private(&all);
     assert_eq!(all["accounts"].as_array().unwrap().len(), 1, "one account on two hosts");
-    assert_eq!(all["accounts"][0]["used_by"].as_array().unwrap().len(), 4);
-    assert_eq!(all["places"].as_array().unwrap().len(), 4);
+    let mut both = vec![hat_a.clone(), hat_b.clone()];
+    both.sort();
+    assert_eq!(
+        all["accounts"][0]["used_by"],
+        json!([{"host_id":HOST,"agent":"fake","hat_ids":both},{"host_id":OTHER,"agent":"fake","hat_ids":both}]),
+        "one place per host and agent, for both hats"
+    );
+    assert_eq!(all["places"].as_array().unwrap().len(), 2);
+    assert!(
+        all["places"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["hat_ids"] == json!(both))
+    );
     assert_eq!(all["hosts"].as_array().unwrap().len(), 2);
     let (_, narrow) = collector.grant(&[&hat_b], &[OTHER], true, false);
     let some = collector.limits(&narrow, json!({})).await;
@@ -506,9 +553,21 @@ async fn a_narrowed_grant_sees_only_its_places_and_consent_gates_the_refresh() {
     assert_eq!(some["accounts"][0]["id"], all["accounts"][0]["id"], "the same id");
     assert_eq!(
         some["accounts"][0]["used_by"],
-        json!([{"hat_id":hat_b,"host_id":OTHER,"agent":"fake"}])
+        json!([{"host_id":OTHER,"agent":"fake","hat_ids":[hat_b]}])
     );
     assert_eq!(some["places"].as_array().unwrap().len(), 1);
+    assert_eq!(some["places"][0]["hat_ids"], json!([hat_b]));
+    // The wide client asking for one hat is told that hat alone.
+    let one = collector.limits(&wide, json!({"hat_id":hat_a})).await;
+    assert_eq!(one["places"].as_array().unwrap().len(), 2);
+    assert!(
+        one["places"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|p| p["hat_ids"] == json!([hat_a]))
+    );
+    assert_eq!(one["accounts"][0]["used_by"][0]["hat_ids"], json!([hat_a]));
     assert_eq!(some["hosts"].as_array().unwrap().len(), 1);
     assert_eq!(collector.refused(&narrow, json!({"hat_id":hat_a})).await, "not_found");
     assert_eq!(collector.refused(&narrow, json!({"host_id":HOST})).await, "not_found");
@@ -697,7 +756,8 @@ async fn an_offline_old_or_unready_place_says_so() {
 /// A refresh waits a bounded time: a slow adapter leaves the place
 /// `pending`, the read goes on and the next call has its result; two
 /// refreshes at once make one read; a grant revoked while a call waits
-/// makes the answer a challenge, not data.
+/// makes the answer a challenge, not data, while a hat added meanwhile
+/// to a client with every hat changes nothing.
 #[tokio::test]
 async fn a_slow_read_is_pending_two_calls_join_and_a_revoked_grant_gets_nothing() {
     hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
@@ -716,7 +776,7 @@ async fn a_slow_read_is_pending_two_calls_join_and_a_revoked_grant_gets_nothing(
     })
     .await;
     // The connect-time read is under way: a plain read says so.
-    let (_, token) = collector.grant(&[&hat], &[HOST], true, true);
+    let token = collector.grant_all();
     let plain = collector.limits(&token, json!({})).await;
     assert_eq!(plain["pending"], 1);
     assert_eq!(place(&plain, &hat, HOST, "fake")["read"], json!({"outcome":"pending"}));
@@ -729,6 +789,9 @@ async fn a_slow_read_is_pending_two_calls_join_and_a_revoked_grant_gets_nothing(
     let revoke = async {
         tokio::time::sleep(Duration::from_millis(500)).await;
         assert!(collector.state.store.revoke_external_client(&doomed_id).unwrap());
+        // A hat added while the every-hat client waits: not in this
+        // answer, no reason to refuse it.
+        collector.new_hat("Added");
     };
     let (first, second, doomed, ()) = tokio::join!(
         collector.limits(&token, json!({"max_age_secs":30})),
@@ -745,6 +808,11 @@ async fn a_slow_read_is_pending_two_calls_join_and_a_revoked_grant_gets_nothing(
         assert_eq!(limits["refreshed"], true);
         assert_eq!(limits["pending"], 1);
         assert_eq!(place(limits, &hat, HOST, "fake")["read"], json!({"outcome":"pending"}));
+        assert_eq!(
+            place(limits, &hat, HOST, "fake")["hat_ids"],
+            json!([hat]),
+            "the hat added meanwhile is not in it"
+        );
         assert!(limits["accounts"].as_array().unwrap().is_empty());
     }
     assert_eq!(doomed.status(), 401, "revoked while waiting: a challenge, no data");
