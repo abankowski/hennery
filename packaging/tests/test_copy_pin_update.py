@@ -115,6 +115,11 @@ class CopyReport(unittest.TestCase):
         cases['too many kinds'] = {'claude': {'package': 'x', 'version': '1', 'kinds': [f'k{i}' for i in range(copy.MAX_KINDS + 1)]}}
         cases['no kinds'] = {'claude': {'package': 'x', 'version': '1', 'kinds': []}}
         cases['version'] = {'claude': {'package': 'x', 'version': '1.0 [link](x)', 'kinds': ['a']}}
+        # `$` alone would let a trailing newline through: every name is matched whole.
+        cases['kind with a newline'] = {'claude': {'package': 'x', 'version': '1', 'kinds': ['token_usage\n']}}
+        cases['version with a newline'] = {'claude': {'package': 'x', 'version': '1.0.0\n', 'kinds': ['a']}}
+        cases['package with a newline'] = {'claude': {'package': 'x\n', 'version': '1', 'kinds': ['a']}}
+        cases['adapter with a newline'] = {'claude\n': {'package': 'x', 'version': '1', 'kinds': ['a']}}
         cases['package'] = {'claude': {'package': '@scope/Name with spaces', 'version': '1', 'kinds': ['a']}}
         cases['adapter name'] = {'Claude::x': {'package': 'x', 'version': '1', 'kinds': ['a']}}
         cases['too many adapters'] = {f'a{i}': {'package': 'x', 'version': '1', 'kinds': ['a']} for i in range(copy.MAX_ADAPTERS + 1)}

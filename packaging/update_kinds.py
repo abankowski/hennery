@@ -17,8 +17,9 @@ reported as an unresolved site; nothing from a package is ever executed.
 `check` runs in the pins workflow before any toolchain, on the packages the
 manifest pins, each downloaded and checked against its pinned size and digest,
 kept in memory only. `scan` writes the kinds for the pin-bump bot's untrusted
-job; `copy_pin_update.py` bounds that report and `pr-notice` turns it into the
-draft decision in the trusted job. Zero kinds in a package is an error, never a
+job; `copy_pin_update.py` bounds that report and `pr-notice`, in the trusted job,
+holds it to the copied manifest's adapters and versions and turns it into the
+draft decision. Zero kinds in a package is an error, never a
 pass. The check sees new kinds, not fields that vanished or changed meaning.
 """
 import argparse
@@ -31,6 +32,7 @@ import re
 import sys
 import tarfile
 import urllib.request
+import zlib
 
 ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = Path('crates/hennery-host/manifest.json')
@@ -139,7 +141,7 @@ def scan_text(text, name='<text>'):
             continue
         literals = [next(group for group in found.groups() if group is not None)
                     for found in STRING.finditer(branches(expression))]
-        kinds = [literal for literal in literals if KIND_NAME.match(literal)]
+        kinds = [literal for literal in literals if KIND_NAME.fullmatch(literal)]
         if not kinds:
             scan.unresolved.append(f'{name}:{line}: sessionUpdate: {expression[:60]}')
             continue
@@ -176,7 +178,7 @@ def scan_tarball(data, unpacked_size):
                 if stream is None:
                     continue
                 scan.add(scan_text(stream.read(member.size).decode('utf-8', errors='replace'), member.name))
-    except (tarfile.TarError, EOFError, OSError) as error:
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
         raise ValueError(f'not a readable npm tarball: {error}') from None
     return scan
 
@@ -220,7 +222,7 @@ def known_kinds(path):
     result = {}
     for kind, entry in kinds.items():
         status = entry.get('status') if isinstance(entry, dict) else None
-        if not KIND_NAME.match(kind) or status not in STATUSES:
+        if not KIND_NAME.fullmatch(kind) or status not in STATUSES:
             raise ValueError(f'known update kinds list: {kind!r} needs a status in {STATUSES}')
         result[kind] = status
     return result
@@ -331,19 +333,23 @@ def report(verdicts):
                                       for name, v in verdicts.items()}}
 
 
-def usable_report(data):
-    """The bounded report `copy_pin_update.py` wrote, or None. Names outside the
-    closed character set make the whole report unusable: nothing from it is quoted."""
+def usable_report(data, pins):
+    """The bounded report `copy_pin_update.py` wrote, or None. It must describe exactly
+    the adapters, packages and versions the copied manifest pins: a report of another
+    set says nothing about this bump. Names outside the closed character set make the
+    whole report unusable: nothing from it is quoted."""
     adapters = data.get('adapters') if isinstance(data, dict) else None
-    if not isinstance(adapters, dict) or not adapters:
+    if not isinstance(adapters, dict) or set(adapters) != set(pins):
         return None
     for name, adapter in adapters.items():
-        if not (isinstance(name, str) and re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', name) and isinstance(adapter, dict)):
+        if not (re.fullmatch(r'[a-z][a-z0-9_-]{0,31}', name) and isinstance(adapter, dict)):
             return None
-        kinds, version = adapter.get('kinds'), adapter.get('version')
+        kinds, version, package = adapter.get('kinds'), adapter.get('version'), adapter.get('package')
         if not (isinstance(version, str) and re.fullmatch(r'[0-9A-Za-z.+-]{1,64}', version)):
             return None
-        if not (isinstance(kinds, list) and kinds and all(isinstance(k, str) and KIND_NAME.match(k) for k in kinds)):
+        if (package, version) != (pins[name]['package'], pins[name]['version']):
+            return None
+        if not (isinstance(kinds, list) and kinds and all(isinstance(k, str) and KIND_NAME.fullmatch(k) for k in kinds)):
             return None
     return data
 
@@ -393,13 +399,14 @@ def main(argv=None):
     try:
         if args.command == 'pr-notice':
             known = known_kinds(args.known)
+            pins = pinned_packages(load(args.manifest, 'manifest'))
             data = None
             if args.report.is_file():
                 try:
                     data = json.loads(args.report.read_bytes())
                 except ValueError:
                     data = None
-            text = notice(usable_report(data), known)
+            text = notice(usable_report(data, pins), known)
             args.output.write_text(text)
             print(f'draft={str(bool(text)).lower()}')
             return 0

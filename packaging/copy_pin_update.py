@@ -75,16 +75,16 @@ def bounded_report(data):
         raise ValueError(f'between 1 and {MAX_ADAPTERS} adapters')
     result = {}
     for name, adapter in adapters.items():
-        if not (isinstance(name, str) and ADAPTER_NAME.match(name)) or not isinstance(adapter, dict):
+        if not (isinstance(name, str) and ADAPTER_NAME.fullmatch(name)) or not isinstance(adapter, dict):
             raise ValueError('an adapter name from the closed character set')
         package, version, kinds = adapter.get('package'), adapter.get('version'), adapter.get('kinds')
-        if not (isinstance(package, str) and PACKAGE_NAME.match(package)):
+        if not (isinstance(package, str) and PACKAGE_NAME.fullmatch(package)):
             raise ValueError(f'{name}: a package name from the closed character set')
-        if not (isinstance(version, str) and VERSION.match(version)):
+        if not (isinstance(version, str) and VERSION.fullmatch(version)):
             raise ValueError(f'{name}: a version from the closed character set')
         if not (isinstance(kinds, list) and 0 < len(kinds) <= MAX_KINDS):
             raise ValueError(f'{name}: between 1 and {MAX_KINDS} kinds')
-        if not all(isinstance(kind, str) and KIND_NAME.match(kind) for kind in kinds):
+        if not all(isinstance(kind, str) and KIND_NAME.fullmatch(kind) for kind in kinds):
             raise ValueError(f'{name}: a kind is a sessionUpdate name: letters, digits and underscores')
         result[name] = {'package': package, 'version': version, 'kinds': sorted(set(kinds))}
     return {'schema': 1, 'adapters': result}

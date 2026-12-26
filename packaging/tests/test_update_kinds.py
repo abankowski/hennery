@@ -63,6 +63,14 @@ def tarball(files, compress=True):
     return buffer.getvalue()
 
 
+def corrupted_gzip(offset, source=CODEX_SOURCE * 200):
+    """A gzip stream damaged inside its deflate data: zlib, not the tar reader, notices."""
+    data = bytearray(tarball({'package/dist/index.js': source}))
+    for i in range(offset, offset + 8):
+        data[i] ^= 0x55
+    return bytes(data)
+
+
 def sri(data):
     return 'sha512-' + base64.b64encode(hashlib.sha512(data).digest()).decode()
 
@@ -112,6 +120,9 @@ class ScanTarball(unittest.TestCase):
     def test_a_broken_or_oversized_package_fails_closed(self):
         with self.assertRaisesRegex(ValueError, 'not a readable npm tarball'):
             kinds.scan_tarball(b'\x1f\x8b garbage', 10_000)
+        for offset in (10, 20, 40, 100):
+            with self.subTest(offset=offset), self.assertRaisesRegex(ValueError, 'not a readable npm tarball'):
+                kinds.scan_tarball(corrupted_gzip(offset), 10_000)
         with self.assertRaisesRegex(ValueError, 'not a readable npm tarball'):
             kinds.scan_tarball(tarball({'package/dist/index.js': CODEX_SOURCE}, compress=False), 10_000)
         big = tarball({'package/dist/index.js': CODEX_SOURCE * 50})
@@ -191,6 +202,7 @@ class Pins(unittest.TestCase):
     def test_zero_kinds_a_wrong_digest_a_wrong_size_or_a_missing_package_cannot_pass(self):
         cases = {
             'zero kinds': lambda: self.write_manifest(codex=tarball({'package/dist/index.js': 'nothing'})),
+            'corrupted gzip': lambda: self.write_manifest(codex=corrupted_gzip(40)),
             'digest': lambda: (self.packages / 'codex-acp-2.16.1.tgz').write_bytes(
                 tarball({'package/dist/index.js': CODEX_SOURCE + '\n'})),
             'missing': lambda: (self.packages / 'codex-acp-2.16.1.tgz').unlink(),
@@ -205,6 +217,7 @@ class Pins(unittest.TestCase):
                 self.assertEqual(result.returncode, 2, name + result.stdout + result.stderr)
                 self.assertEqual(result.stdout, '')
                 self.assertIn('::error title=ACP update kinds check could not run::', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
 
     def test_corrupted_manifest_or_list_fail_closed(self):
         cases = [('manifest', lambda: self.write_manifest(text='{')),
@@ -232,12 +245,14 @@ class Pins(unittest.TestCase):
             'claude': {'package': CLAUDE, 'version': '0.119.2',
                        'kinds': ['agent_message_chunk', 'agent_thought_chunk', 'notice', 'plan', 'user_message_chunk']},
             'codex': {'package': CODEX, 'version': '2.16.1', 'kinds': ['plan']}}})
-        report.unlink()
-        self.write_manifest(codex=tarball({'package/dist/index.js': 'nothing'}))
-        result = self.run_script('scan', '--report', str(report))
-        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertFalse(report.exists())
-        self.assertIn('::warning title=ACP update kinds scan failed::', result.stdout)
+        for broken in (tarball({'package/dist/index.js': 'nothing'}), corrupted_gzip(40)):
+            report.unlink(missing_ok=True)
+            self.write_manifest(codex=broken)
+            result = self.run_script('scan', '--report', str(report))
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertFalse(report.exists())
+            self.assertIn('::warning title=ACP update kinds scan failed::', result.stdout)
+            self.assertNotIn('Traceback', result.stderr)
 
     def test_scan_of_one_package_lists_its_kinds(self):
         path = self.packages / 'codex-acp-2.16.1.tgz'
@@ -255,44 +270,74 @@ class Pins(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         return result.stdout.strip(), output.read_text()
 
+    def pinned_report(self, claude=('plan', 'notice'), codex=('plan',)):
+        return {'schema': 1, 'adapters': {
+            'claude': {'package': CLAUDE, 'version': '0.119.2', 'kinds': list(claude)},
+            'codex': {'package': CODEX, 'version': '2.16.1', 'kinds': list(codex)}}}
+
     def test_pr_notice_is_empty_and_ready_when_every_kind_is_known(self):
-        draft, text = self.notice({'schema': 1, 'adapters': {
-            'claude': {'package': CLAUDE, 'version': '0.120.1', 'kinds': ['plan', 'notice']}}})
+        draft, text = self.notice(self.pinned_report())
         self.assertEqual((draft, text), ('draft=false', ''))
 
     def test_pr_notice_drafts_on_unknown_kinds_of_either_adapter_and_names_them(self):
-        draft, text = self.notice({'schema': 1, 'adapters': {
-            'claude': {'package': CLAUDE, 'version': '0.120.1', 'kinds': ['plan', 'token_usage']},
-            'codex': {'package': CODEX, 'version': '2.18.0', 'kinds': ['plan', 'token_usage', 'brand_new']}}})
+        draft, text = self.notice(self.pinned_report(('plan', 'token_usage'), ('plan', 'token_usage', 'brand_new')))
         self.assertEqual(draft, 'draft=true')
         self.assertTrue(text.startswith('> **Draft: the pinned adapters send ACP updates Hennery does not know.**\n'), text)
-        self.assertIn('claude 0.120.1: `token_usage`; codex 2.18.0: `brand_new`, `token_usage`.', text)
+        self.assertIn('claude 0.119.2: `token_usage`; codex 2.16.1: `brand_new`, `token_usage`.', text)
         self.assertIn('"Unsupported update (acp_update/brand_new)", "Unsupported update (acp_update/token_usage)"', text)
         self.assertIn('1. teach the fold the kind, or list it in `crates/hennery-view/update-kinds.json`', text)
         self.assertIn('2. run `python3 -I packaging/update_kinds.py check` on this branch', text)
         self.assertTrue(text.endswith('3. mark the PR ready for review.\n'), text)
 
     def test_pr_notice_drafts_when_the_report_is_missing_or_unusable(self):
-        hostile = {'claude': {'package': CLAUDE, 'version': '0.120.1', 'kinds': ['token_usage\n::error ::x', 'plan']}}
-        for report in (None, '{', '[]', json.dumps({'schema': 1}), json.dumps({'adapters': []}),
-                       json.dumps({'schema': 1, 'adapters': hostile}),
-                       json.dumps({'schema': 1, 'adapters': {'claude': {'version': '`1`', 'kinds': ['plan']}}}),
-                       json.dumps({'schema': 1, 'adapters': {'Claude [x](y)': {'version': '1', 'kinds': ['plan']}}})):
-            with self.subTest(report=report):
+        def report(**changes):
+            data = self.pinned_report()
+            for name, change in changes.items():
+                if change is None:
+                    del data['adapters'][name]
+                else:
+                    data['adapters'][name].update(change)
+            return json.dumps(data)
+        other = report()
+        unusable = {
+            'missing': None, 'not json': '{', 'a list': '[]', 'no adapters': json.dumps({'schema': 1}),
+            'adapters a list': json.dumps({'adapters': []}),
+            'hostile kind': report(claude={'kinds': ['token_usage\n::error ::x', 'plan']}),
+            'hostile version': report(claude={'version': '`1`'}),
+            'hostile adapter name': other.replace('"codex"', '"Codex [x](y)"'),
+            # `$` alone would let a trailing newline through: every name is matched whole.
+            'kind with a newline': report(claude={'kinds': ['plan\n']}),
+            'version with a newline': report(claude={'version': '0.119.2\n'}),
+            'package with a newline': report(claude={'package': CLAUDE + '\n'}),
+            # The report must describe this bump: the copied manifest's adapters, packages and versions.
+            'missing adapter': report(codex=None),
+            'extra adapter': other.replace('"codex"', '"codex", "grok": {"package": "x", "version": "1", "kinds": ["plan"]}, "codex2"'),
+            'other version': report(codex={'version': '2.18.0'}),
+            'other package': report(claude={'package': CLAUDE + '-fork'}),
+            'no package': report(claude={'package': None}),
+        }
+        for name, report in unusable.items():
+            with self.subTest(name=name):
                 draft, text = self.notice(report)
                 self.assertEqual(draft, 'draft=true')
                 self.assertTrue(text.startswith('> **Draft: the ACP update kinds of the pinned adapters could not be checked.**'), text)
                 self.assertIn('3. mark the PR ready for review.', text)
                 self.assertNotIn('::error', text)
                 self.assertNotIn('[x](y)', text)
+                self.assertNotIn('grok', text)
 
-    def test_pr_notice_needs_a_readable_list(self):
+    def test_pr_notice_needs_a_readable_list_and_manifest(self):
         self.write_known(None, text='{')
         path = self.root / 'validated.json'
-        path.write_text(json.dumps({'schema': 1, 'adapters': {}}))
+        path.write_text(json.dumps(self.pinned_report()))
         result = self.run_script('pr-notice', '--report', str(path), '--output', str(self.root / 'out'))
         self.assertEqual(result.returncode, 2)
         self.assertEqual(result.stdout, '')
+        self.assertFalse((self.root / 'out').exists())
+        self.write_known(['plan', 'notice'])
+        self.write_manifest(text='{')
+        result = self.run_script('pr-notice', '--report', str(path), '--output', str(self.root / 'out'))
+        self.assertEqual(result.returncode, 2)
         self.assertFalse((self.root / 'out').exists())
 
 
