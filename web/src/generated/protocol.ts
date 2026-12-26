@@ -14,7 +14,11 @@ export type TurnUsage = {
 /**
  * Adapter profile, not an asserted billing identity.
  */
-source: string, tokens: TokenUsage, models: Array<ModelUsage>, };
+source: string, tokens: TokenUsage, models: Array<ModelUsage>,
+/**
+ * The turn's subagent calls, when any were reported (ACP v2).
+ */
+subagents?: SubagentUsage, };
 
 export type ContextUsage = { used: number, size: number, observed_at: string, };
 
@@ -26,7 +30,18 @@ partial: boolean, };
 
 export type UsageTurn = { turn_id: string, outcome: string, observed_at: string, usage: TurnUsage | null, };
 
-export type UsageTotals = { tokens: TokenUsage | null, models: Array<ModelUsage>, turns: number, reported_turns: number, since: string | null, cost: ReportedCost | null, partial: boolean, };
+export type UsageTotals = { tokens: TokenUsage | null, models: Array<ModelUsage>, turns: number, reported_turns: number, since: string | null, cost: ReportedCost | null, partial: boolean,
+/**
+ * Subagent calls, when any were reported; not in `tokens` or `models`
+ * when `apart`.
+ */
+subagents?: SubagentTotals,
+/**
+ * The adapter has reported model calls one by one (ACP v2
+ * `token_usage`, root or subagent). False: no `subagents` means
+ * unknown, not none.
+ */
+reports_calls: boolean, };
 
 export type FamilyUsage = { totals: UsageTotals, sessions: number, reporting_sessions: number, cost_reporting_sessions: number, truncated: boolean, };
 

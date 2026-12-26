@@ -23,6 +23,8 @@ fn empty_totals() -> UsageTotals {
         since: None,
         cost: None,
         partial: false,
+        subagents: None,
+        reports_calls: false,
     }
 }
 fn add_tokens(total: &mut Option<TokenUsage>, tokens: &TokenUsage) -> bool {

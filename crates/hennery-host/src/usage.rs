@@ -90,6 +90,7 @@ pub fn from_response(response: &PromptResponse, profile: Profile) -> Option<Box<
         .into(),
         tokens,
         models,
+        subagents: None,
     }))
 }
 
