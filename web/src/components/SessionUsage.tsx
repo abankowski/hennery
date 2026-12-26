@@ -1,5 +1,5 @@
 import type { SessionUsageState } from '../hooks/useSessionUsage'
-import type { CacheRetention, ContextUsage, ReportedCost, TokenUsage, UsageTotals } from '../generated/protocol'
+import type { CacheRetention, ContextUsage, ReportedCost, SubagentTotals, SubagentUsage, TokenUsage, UsageTotals } from '../generated/protocol'
 import { agentLabel } from '../lib/agent'
 import { useId } from 'react'
 import '../styles/usage.css'
@@ -14,6 +14,32 @@ function age(at: string): string {
 }
 function percentage(context: ContextUsage | null | undefined) { return context && context.size > 0 ? Math.round(context.used / context.size * 100) : null }
 function stale(context: ContextUsage | null | undefined) { return !!context && Date.now() - Date.parse(context.observed_at) > 120000 }
+const count = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`
+/** A turn's subagent calls (ACP v2 `token_usage` on their own sessions) and
+ *  whether they are outside the counts above (Codex), inside the model rows
+ *  (Claude) or of unknown relation (then no claim). Null when none. */
+export function subagentLine(s: SubagentUsage | null | undefined): string | null {
+  if (!s) return null
+  const head = `Subagents ${tokenCount(s.tokens.total_tokens)} in ${count(s.calls, 'call')}`
+  return s.counted === 'apart' ? `${head}, not in the counts above` : s.counted === 'within' ? `${head}, within the model rows` : head
+}
+/** A session's or family's subagent calls: what is outside the total above
+ *  when all or part of it is, and what is pending a turn's end. */
+export function subagentTotalsLine(t: SubagentTotals | null | undefined): string | null {
+  if (!t || t.calls === 0) return null
+  let line = `Subagents ${tokenCount(t.tokens.total_tokens)} in ${count(t.calls, 'call')}`
+  if (t.turns > 0) line += ` over ${count(t.turns, 'turn')}`
+  const apart = t.apart?.tokens.total_tokens ?? 0, within = t.within?.tokens.total_tokens ?? 0, pending = t.pending?.tokens.total_tokens ?? 0
+  const settled = t.tokens.total_tokens - pending
+  if (apart > 0 && apart === settled) line += ', not included above'
+  else if (within > 0 && within === settled) line += ', within the model rows'
+  else if (apart > 0) line += `, ${tokenCount(apart)} not included above`
+  if (pending > 0) line += `, ${tokenCount(pending)} pending`
+  return line
+}
+function Subagents({ line }: { line: string | null }) {
+  return line ? <p className="usage-note usage-subagents">{line}</p> : null
+}
 function costText(cost: ReportedCost | null): string {
   return cost ? new Intl.NumberFormat('en', { style: 'currency', currency: cost.currency }).format(cost.amount) : '—'
 }
@@ -48,6 +74,7 @@ function Totals({ title, total, source, family, subtitle }: { title: string; tot
       <dt>Tokens</dt><dd><span className="usage-number">{total.tokens && total.partial ? '≥ ' : ''}{tokenCount(total.tokens?.total_tokens)}</span><span className="usage-note">Main loop · {total.reported_turns} of {total.turns} completed turns</span></dd>
       <dt>Cost</dt><dd><span className="usage-number">{family && total.cost ? '≥ ' : ''}{costText(total.cost)}</span><span className="usage-note">{total.cost ? `Reported by ${family ? 'runtimes' : source}, not your bill. Coverage unconfirmed.` : `${source} has not reported cost.`}</span></dd>
     </dl>
+    <Subagents line={subagentTotalsLine(total.subagents)} />
     {total.partial && <p className="usage-coverage">Token totals include reported turns only. Earlier or interrupted turns may be missing.</p>}
     {!family && total.models.length > 0 && <details className="usage-models"><summary>By model</summary>
       <dl>{total.models.map(m => <div key={m.model}><dt><bdi title={m.model}>{m.model}</bdi></dt><dd>{tokenCount(m.tokens.total_tokens)}</dd></div>)}</dl>
@@ -80,7 +107,7 @@ export default function UsagePanel({ state, away, compact, compacting, onCompact
     </div>
     <section className="usage-last-turn" aria-label="Last turn">
       <h4>Last turn{u.last_turn ? ` · ${new Date(u.last_turn.observed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${u.last_turn.outcome === 'completed' ? '' : ` · ${u.last_turn.outcome}`}` : ''}</h4>
-      {u.last_turn?.usage ? <Breakdown tokens={u.last_turn.usage.tokens} /> : <p className="usage-note">{u.last_turn ? 'No token counts were reported for this turn. It is missing from the token totals.' : 'Appears when the first turn completes.'}</p>}
+      {u.last_turn?.usage ? <><Breakdown tokens={u.last_turn.usage.tokens} /><Subagents line={subagentLine(u.last_turn.usage.subagents)} /></> : <p className="usage-note">{u.last_turn ? 'No token counts were reported for this turn. It is missing from the token totals.' : 'Appears when the first turn completes.'}</p>}
     </section>
     <Totals title="This session" total={u.session} source={source} />
     <Totals title="Family" total={u.family.totals} source="Family" family subtitle={`${u.family.truncated ? 'At least ' : ''}${u.family.sessions} ${u.family.sessions === 1 ? 'session' : 'sessions'}`} />
