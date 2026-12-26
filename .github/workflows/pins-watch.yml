@@ -117,10 +117,18 @@ jobs:
       # Only generated data crosses the job boundary. Never execute it here.
       - name: Copy only bounded pin data into the trusted checkout
         run: python3 -I packaging/copy_pin_update.py "$RUNNER_TEMP/pin-update" "$GITHUB_WORKSPACE"
+      # The copied manifest against this checkout's verified native steering
+      # list (crates/hennery-host/native-steering.json): a Claude pin outside
+      # the list opens a draft whose description starts with the steering
+      # steps. The bot never adds a version to the list.
+      - name: Decide between a draft and a ready PR
+        id: steering
+        run: python3 -I packaging/steering_pin.py pr-body --output "$RUNNER_TEMP/pr-body" >> "$GITHUB_OUTPUT"
       - name: Commit and open the pin bump PR
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
+          DRAFT: ${{ steps.steering.outputs.draft }}
         run: |
           git switch -c "$BRANCH"
           git config user.name 'github-actions[bot]'
@@ -134,17 +142,9 @@ jobs:
           # from the environment and does not store the bearer in git config.
           gh auth setup-git
           git push origin "$BRANCH"
-          {
-            printf 'Update the managed runtime pins and regenerate the adapter locks and manifest.\n\n'
-            jq '.pins, {npm_before}' <<< "$PIN_UPDATE"
-            cat <<'BODY'
-
-          CLI/SDK versions are pinned explicitly, so this may override the adapter's declared dependency range. These are compatibility candidates, pending live acceptance.
-
-          Before merging, run the `packaging/README.md` “Pin bumps” checklist, including all delegation matrix rows and lifecycle scenarios, and re-read the bundled Codex source and deletion contract. The generated `codex_app_server.codex_version` is a candidate version, not evidence that its contract has been verified.
-          BODY
-          } > "$RUNNER_TEMP/pr-body"
-          gh pr create --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/pr-body"
+          draft=()
+          if [ "$DRAFT" = true ]; then draft=(--draft); fi
+          gh pr create --base main --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/pr-body" "${draft[@]}"
       # GITHUB_TOKEN-created PRs need explicit workflow dispatches.
       - name: Run CI and pins on the PR head
         shell: bash

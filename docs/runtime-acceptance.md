@@ -95,8 +95,25 @@ discover -s packaging/tests -p test_runtime_acceptance.py`.
 ## Strict Claude v2 steering supplement
 
 `packaging/steering_acceptance.py` is an operator-only supplement for the exact
-managed Claude 0.115.1 native strategy. It exercises the adapter wire contract;
-it does not certify the deployed host, install adapters, or recover workers.
+managed Claude native strategy: the adapter package and version that
+`crates/hennery-host/manifest.json` pins at the candidate SHA, read at run time
+and recorded in the report. It exercises the adapter wire contract; it does not
+certify the deployed host, install adapters, or recover workers.
+
+The host recognises that strategy by exact identity, from the list in
+`crates/hennery-host/native-steering.json`; the adapter does not advertise
+`_meta.steering` under ACP v2. A pin outside the list drops managed Claude
+sessions to ACP v1 and fails strict v2 with `acp_v2_feature_gap`. The pins
+workflow checks the list first, and locally:
+
+```sh
+python3 -I packaging/steering_pin.py check
+```
+
+A successful run of this supplement on a release is what adds its version to
+the list, in the same PR as the pin. The pin-bump bot never adds one: it opens
+the bump as a draft when the version is missing.
+
 No configured acceptance automation was found in the repository workflows or
 local user services during the 2026-12-13 audit. This does not establish the
 state of other hats or hosts.

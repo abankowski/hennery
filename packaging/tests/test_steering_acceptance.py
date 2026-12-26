@@ -3,6 +3,7 @@ import io
 import json
 from pathlib import Path
 import queue
+import tempfile
 import unittest
 
 spec = importlib.util.spec_from_file_location('steering', Path(__file__).parents[1] / 'steering_acceptance.py')
@@ -77,7 +78,8 @@ class Contract(unittest.TestCase):
             def call(self, method, params):
                 if method == 'initialize':
                     return {'protocolVersion': 1 if self.fault == 'v1' else 2,
-                            'info': {'name': '@agentclientprotocol/claude-agent-acp', 'version': '0.115.1'}}
+                            'info': {'name': '@agentclientprotocol/claude-agent-acp',
+                                     'version': '0.0.0' if self.fault == 'identity' else '0.115.1'}}
                 if method == 'session/new':
                     return {'sessionId': 's'}
                 if method == 'session/set_config_option':
@@ -98,10 +100,25 @@ class Contract(unittest.TestCase):
                               state('end_turn' if self.fault == 'cancel' else 'cancelled'),
                               {'id': 90, 'method': 'session/request_permission'}]
                 return next(m for m in candidates if predicate(m))
-        s.qualify(Fixture())
-        for fault in ('v1', 'ack', 'cancel'):
+        identity = {'name': '@agentclientprotocol/claude-agent-acp', 'version': '0.115.1'}
+        s.qualify(Fixture(), identity)
+        for fault in ('v1', 'ack', 'cancel', 'identity'):
             with self.subTest(fault=fault), self.assertRaises(ValueError):
-                s.qualify(Fixture(fault))
+                s.qualify(Fixture(fault), identity)
+
+    def test_qualified_identity_is_the_manifest_pin_not_a_constant(self):
+        pinned = json.loads((Path(s.__file__).resolve().parents[1] / 'crates/hennery-host/manifest.json').read_bytes())
+        claude = pinned['adapters']['claude']
+        self.assertEqual(s.managed_identity(), {'name': claude['package'], 'version': claude['version']})
+        with tempfile.TemporaryDirectory() as tmp:
+            manifest = Path(tmp) / 'manifest.json'
+            manifest.write_text(json.dumps({'adapters': {'claude': {
+                'package': '@agentclientprotocol/claude-agent-acp', 'version': '0.120.1'}}}))
+            self.assertEqual(s.managed_identity(manifest)['version'], '0.120.1')
+            manifest.write_text(json.dumps({'adapters': {'claude': {'package': 'x'}}}))
+            with self.assertRaisesRegex(ValueError, 'pins no Claude adapter'):
+                s.managed_identity(manifest)
+        self.assertNotIn("'0.115.1'", Path(s.__file__).read_text())
 
     def test_cli_plan_and_real_execution_gate(self):
         import os

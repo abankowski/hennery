@@ -28,6 +28,9 @@ on:
       - packaging/tests/test_pins_watch.py
       - .github/workflows/pins-watch.yml
       - packaging/test-mcp-source-policy.mjs
+      - crates/hennery-host/native-steering.json
+      - packaging/steering_pin.py
+      - packaging/tests/test_steering_pin.py
   push:
     branches: [main]
     paths:
@@ -44,6 +47,9 @@ on:
       - packaging/tests/test_pins_watch.py
       - .github/workflows/pins-watch.yml
       - packaging/test-mcp-source-policy.mjs
+      - crates/hennery-host/native-steering.json
+      - packaging/steering_pin.py
+      - packaging/tests/test_steering_pin.py
 
 permissions:
   contents: read
@@ -70,6 +76,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # First, before any toolchain or download: the host recognises the Claude
+      # adapter's native ACP v2 steering by exact version, so a pin outside
+      # crates/hennery-host/native-steering.json drops sessions to v1. The
+      # host's own test says the same thing, but ~40 minutes into `rust`.
+      - name: The pinned Claude adapter has a verified native ACP v2 steering strategy
+        run: python3 -I packaging/steering_pin.py check
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-09-12
         with:
           toolchain: stable

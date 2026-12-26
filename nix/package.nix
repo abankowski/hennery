@@ -28,6 +28,7 @@ let
       ../crates/hennery-view/tests/fixtures
       (lib.fileset.maybeMissing ../adapters/manifest.json)
       (lib.fileset.maybeMissing ../crates/hennery-host/manifest.json)
+      ../crates/hennery-host/native-steering.json
     ];
   };
   common = {
