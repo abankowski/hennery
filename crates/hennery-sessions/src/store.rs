@@ -4992,18 +4992,18 @@ impl Store {
                 if !fact_applies(&tx, &self.owner, session_id, indexed.turn_id.as_deref())? {
                     created.clear();
                     mark_unapplied(&tx, &self.owner, fact_id)?;
-                } else if {
+                } else {
                     // A model call's count, the root's or a subagent's.
                     crate::usage::observe_call_in(&tx, &self.owner, session_id, indexed, payload)?;
-                    crate::background::root_payload(&tx, &self.owner, session_id, payload)?
-                } {
-                    // A live `config_option_update` (the agent changed its
-                    // own config); the host never sends a replayed one
-                    // with extracts.
-                    store_catalogue(&tx, &self.owner, session_id, indexed, &ts)?;
-                    store_state(&tx, &self.owner, session_id, indexed, &ts)?;
-                    created.extend(crate::background::apply(&tx, &self.owner, session_id, payload, &ts)?);
-                    crate::usage::observe_context_in(&tx, &self.owner, session_id, payload, indexed.early, &ts)?;
+                    if crate::background::root_payload(&tx, &self.owner, session_id, payload)? {
+                        // A live `config_option_update` (the agent changed its
+                        // own config); the host never sends a replayed one
+                        // with extracts.
+                        store_catalogue(&tx, &self.owner, session_id, indexed, &ts)?;
+                        store_state(&tx, &self.owner, session_id, indexed, &ts)?;
+                        created.extend(crate::background::apply(&tx, &self.owner, session_id, payload, &ts)?);
+                        crate::usage::observe_context_in(&tx, &self.owner, session_id, payload, indexed.early, &ts)?;
+                    }
                 }
             }
             SessionBody::ConfigApplied { indexed, .. } => {
