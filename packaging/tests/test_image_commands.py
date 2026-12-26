@@ -17,17 +17,26 @@ class Commands(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / 'bin').mkdir()
         (self.root / 'packaging').mkdir()
-        for name in ['image-build.sh', 'image-ci.sh', 'test-image-registry.sh']:
+        for name in ['image-build.sh', 'image-ci.sh', 'pull-image.sh', 'test-image-registry.sh']:
             shutil.copyfile(PACKAGING / name, self.root / 'packaging' / name)
         self.env = dict(os.environ, PATH=str(self.root / 'bin') + os.pathsep + os.environ['PATH'],
                         LOG=str(self.root / 'calls'), TEST_OS='Linux', TEST_ARCH='x86_64',
                         ENDPOINT='127.0.0.1:12345')
         self.tool('uname', '#!/bin/sh\nif [ "$1" = -s ]; then echo "$TEST_OS"; else echo "$TEST_ARCH"; fi\n')
+        # Waits are recorded, not slept. The first PULL_FAILURES pulls fail as
+        # Docker Hub did on 2026-12-26 (run 51930728248): numbered, so the
+        # error shown at the end is provably the first one.
+        self.tool('sleep', '#!/bin/sh\necho "sleep $*" >> "$LOG"\n')
         self.tool('docker', '''#!/bin/sh
 echo "docker $*" >> "$LOG"
 case "$1" in
  buildx) exit 73;;
  port) echo "$ENDPOINT";;
+ pull) count=$(($(cat "$LOG.pulls" 2>/dev/null || echo 0) + 1)); echo "$count" > "$LOG.pulls"
+   if [ "$count" -le "${PULL_FAILURES:-0}" ]; then
+     echo "Error response from daemon: unauthorized: authentication required (pull $count)" >&2
+     exit 1
+   fi;;
  run) echo temporary-registry;;
  rm) exit 0;;
  *) exit 90;;
@@ -109,6 +118,58 @@ esac
         self.assertEqual(result.returncode, 74)
         self.assertIn('skopeo copy --all --preserve-digests --dest-tls-verify=false oci:layout docker://127.0.0.1:12345/hennery:test', self.calls())
 
+    REGISTRY = 'docker.io/library/registry:3@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8'
+
+    def test_registry_image_is_pulled_by_its_pinned_digest_before_it_runs(self):
+        self.tool('curl', '#!/bin/sh\nexit 0\n')
+        self.run_script('test-image-registry.sh', 'layout')
+        calls = self.calls().splitlines()
+        self.assertEqual([c for c in calls if c.startswith('docker pull ')], ['docker pull ' + self.REGISTRY])
+        runs = [c for c in calls if c.startswith('docker run ')]
+        self.assertEqual(len(runs), 1)
+        self.assertLess(calls.index('docker pull ' + self.REGISTRY), calls.index(runs[0]))
+        self.assertIn(' -p 127.0.0.1::5000 ' + self.REGISTRY, runs[0])
+        self.assertNotIn('sleep', self.calls())
+
+    def test_transient_pull_failures_are_retried_and_the_registry_still_runs_once(self):
+        self.tool('curl', '#!/bin/sh\nexit 0\n')
+        self.env['PULL_FAILURES'] = '2'
+        result = self.run_script('test-image-registry.sh', 'layout')
+        self.assertEqual(result.returncode, 74, result.stderr)
+        calls = self.calls().splitlines()
+        self.assertEqual(calls.count('docker pull ' + self.REGISTRY), 3)
+        self.assertEqual([c for c in calls if c.startswith('sleep')], ['sleep 5', 'sleep 10'])
+        self.assertEqual(len([c for c in calls if c.startswith('docker run ')]), 1)
+        self.assertIn('pull attempt 1 of 5 for ' + self.REGISTRY + ' failed: ', result.stderr)
+        self.assertIn('unauthorized: authentication required (pull 1); retrying in 5 s', result.stderr)
+        self.assertIn('pull attempt 2 of 5 for ' + self.REGISTRY + ' failed: ', result.stderr)
+        self.assertIn('(pull 2); retrying in 10 s', result.stderr)
+        self.assertNotIn('giving up', result.stderr)
+
+    def test_persistent_pull_failure_fails_red_without_running_the_registry(self):
+        self.tool('curl', '#!/bin/sh\nexit 0\n')
+        self.env['PULL_FAILURES'] = '99'
+        result = self.run_script('test-image-registry.sh', 'layout')
+        self.assertEqual(result.returncode, 1)
+        calls = self.calls().splitlines()
+        self.assertEqual(calls.count('docker pull ' + self.REGISTRY), 5)
+        # Waits sum to 75 s: the whole retry stays under about two minutes.
+        self.assertEqual([c for c in calls if c.startswith('sleep')], ['sleep 5', 'sleep 10', 'sleep 20', 'sleep 40'])
+        self.assertEqual([c for c in calls if c.startswith('docker run ') or c.startswith('skopeo')], [])
+        self.assertIn('pull attempt 4 of 5 for ' + self.REGISTRY + ' failed: ', result.stderr)
+        self.assertIn('giving up on ' + self.REGISTRY + ' after 5 pull attempts; the first error was:', result.stderr)
+        self.assertTrue(result.stderr.rstrip().endswith('unauthorized: authentication required (pull 1)'), result.stderr)
+
+    def test_only_digest_pinned_images_are_pulled(self):
+        for image in ['alpine:3', 'registry:3@sha256:ddf7', 'registry@sha256:' + 'g' * 64, '']:
+            with self.subTest(image=image):
+                result = self.run_script('pull-image.sh', image)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn('not pinned by digest', result.stderr)
+        self.assertEqual(self.calls(), '')
+        self.assertEqual(self.run_script('pull-image.sh', self.REGISTRY).returncode, 0)
+        self.assertEqual(self.calls(), 'docker pull ' + self.REGISTRY + '\n')
+
     def ci_fixture(self):
         # BuildKit alone is stubbed; verifier and signing extraction run on
         # actual OCI fixtures, so omitting either call is observable.
@@ -133,6 +194,7 @@ esac
         (self.root / 'dist/linux-amd64/hennery').write_bytes(fixture.binary)
         self.tool('docker', '''#!/bin/sh
 echo "docker $*" >> "$LOG"
+case "$1" in pull) exit 0;; esac
 case "$2" in
  create) exit 0;;
  build) case " $* " in
@@ -154,6 +216,10 @@ esac
         self.assertIn('--tag localhost/hennery-collector:' + fixture.revision + '-amd64', calls)
         self.assertNotIn('--target collector', calls)
         self.assertNotIn('--load', calls)
+        buildkit = 'moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea'
+        lines = calls.splitlines()
+        self.assertLess(lines.index('docker pull ' + buildkit),
+                        lines.index('docker buildx create --use --name hennery-ci --driver docker-container --driver-opt image=' + buildkit))
         report = json.loads((self.root / 'dist/image-amd64/verified.json').read_text())
         self.assertEqual(report, expected)
         signed = self.root / 'dist/image-amd64/signing-inputs'
