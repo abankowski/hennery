@@ -134,12 +134,12 @@
     },
     "subagent_spawned": {
       "status": "unhandled",
-      "reason": "The standard subagent announcement (Codex under v2; Claude for clients announcing `subagents`). The fold draws subagents from `subagent_update`, so this stays an unrecognised item.",
+      "reason": "Sent only off Hennery's path: Codex under v1 in the AIR form (its v2 router sends `subagent_update` alone), Claude to clients announcing `subagents`, which Hennery does not. The fold draws subagents from `subagent_update`.",
       "sample": {"subagentSessionId": "child", "name": "worker", "task": "a task", "capabilities": {}}
     },
     "subagent_state_update": {
       "status": "unhandled",
-      "reason": "The standard subagent announcement's state (Codex under v2; Claude for clients announcing `subagents`). The fold draws subagents from `subagent_update`, so this stays an unrecognised item.",
+      "reason": "The state of a `subagent_spawned` child: sent only off Hennery's path, Codex under v1 in the AIR form (its v2 router sends `subagent_update` alone), Claude to clients announcing `subagents`. The fold draws subagents from `subagent_update`.",
       "sample": {"subagentSessionId": "child", "state": {"state": "completed"}}
     },
     "subagent_update": {
@@ -153,6 +153,11 @@
     "terminal_update": {
       "status": "handled",
       "sample": {"terminalId": "term-1", "command": "ls", "output": {"data": "aGVsbG8="}}
+    },
+    "token_usage": {
+      "status": "silent",
+      "reason": "One model call's tokens under v2 (codex-acp 2.18.0 after every call, claude-agent-acp 0.120.1 with the model; a subagent's on its own session): a count the host reads from the turn's idle, not conversation content.",
+      "sample": {"model": "claude-opus-4-5-20251101", "usage": {"totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 1000, "cachedWriteTokens": 200, "thoughtTokens": 10}}
     },
     "tool_call": {
       "status": "handled",
