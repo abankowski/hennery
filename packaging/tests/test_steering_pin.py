@@ -115,6 +115,32 @@ class SteeringPin(unittest.TestCase):
         self.assertIn('3. mark the PR ready for review.', head)
         self.assertTrue(rest.startswith('Update the managed runtime pins'), rest)
 
+    def test_a_kinds_notice_comes_first_with_or_without_the_steering_notice(self):
+        output, notice = self.root / 'body', self.root / 'notice.md'
+        notice.write_text('> **Draft: the pinned adapters send ACP updates Hennery does not know.**\n> codex 2.18.0: `token_usage`.\n')
+        result = self.run_script('pr-body', '--output', str(output), '--pin-update', json.dumps(UPDATE), '--notice', str(notice))
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertEqual(result.stdout.strip(), 'draft=false')
+        body = output.read_text()
+        self.assertTrue(body.startswith('> **Draft: the pinned adapters send ACP updates'), body)
+        kinds, rest = body.split('\n\n', 1)
+        self.assertIn('`token_usage`', kinds)
+        self.assertTrue(rest.startswith('Update the managed runtime pins'), rest)
+        self.write_manifest('0.120.1')
+        result = self.run_script('pr-body', '--output', str(output), '--pin-update', json.dumps(UPDATE), '--notice', str(notice))
+        self.assertEqual(result.stdout.strip(), 'draft=true')
+        kinds, steering, rest = output.read_text().split('\n\n', 2)
+        self.assertIn('`token_usage`', kinds)
+        self.assertTrue(steering.startswith('> **Draft: Claude adapter 0.120.1 is untested under ACP v2.**'), steering)
+        self.assertTrue(rest.startswith('Update the managed runtime pins'), rest)
+        for empty in ('', '\n'):
+            notice.write_text(empty)
+            self.run_script('pr-body', '--output', str(output), '--pin-update', json.dumps(UPDATE), '--notice', str(notice))
+            self.assertTrue(output.read_text().startswith('> **Draft: Claude adapter 0.120.1'))
+        notice.unlink()
+        self.run_script('pr-body', '--output', str(output), '--pin-update', json.dumps(UPDATE), '--notice', str(notice))
+        self.assertTrue(output.read_text().startswith('> **Draft: Claude adapter 0.120.1'))
+
     def test_pr_body_needs_a_complete_update_and_a_readable_manifest(self):
         output = self.root / 'body'
         for update in ('{', '[]', json.dumps({'pins': {}}), json.dumps({'npm_before': 'x'})):

@@ -1,6 +1,9 @@
 """The privileged publisher treats generated artifacts as untrusted data."""
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -67,3 +70,87 @@ class CopyPinUpdate(unittest.TestCase):
         with self.assertRaises(ValueError):
             copy.copy_update(self.artifact, self.checkout)
         self.assert_checkout_unchanged()
+
+
+class CopyReport(unittest.TestCase):
+    """The update-kinds report is bounded data; anything else is dropped, never copied."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.artifact = self.root / 'artifact'
+        self.artifact.mkdir()
+        self.destination = self.root / 'validated.json'
+        for relative in copy.FILES:
+            for root in (self.artifact, self.root / 'checkout'):
+                path = root / relative
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(b'pin data')
+
+    def report(self, **adapters):
+        return {'schema': 1, 'adapters': adapters or {
+            'claude': {'package': '@agentclientprotocol/claude-agent-acp', 'version': '0.120.1',
+                       'kinds': ['token_usage', 'tool_call', 'tool_call']},
+            'codex': {'package': '@agentclientprotocol/codex-acp', 'version': '2.18.0', 'kinds': ['plan']}}}
+
+    def write(self, data):
+        (self.artifact / copy.REPORT).write_text(data if isinstance(data, str) else json.dumps(data))
+
+    def test_an_acceptable_report_is_reserialised_from_its_accepted_fields_only(self):
+        report = self.report()
+        report['extra'] = 'ignored'
+        report['adapters']['claude']['note'] = '`injected`'
+        self.write(report)
+        self.assertTrue(copy.copy_report(self.artifact, self.destination))
+        self.assertEqual(json.loads(self.destination.read_text()), {'schema': 1, 'adapters': {
+            'claude': {'package': '@agentclientprotocol/claude-agent-acp', 'version': '0.120.1',
+                       'kinds': ['token_usage', 'tool_call']},
+            'codex': {'package': '@agentclientprotocol/codex-acp', 'version': '2.18.0', 'kinds': ['plan']}}})
+
+    def test_hostile_names_too_many_kinds_or_oversized_reports_are_dropped(self):
+        hostile = ['token_usage\n::error ::injected', '`token_usage`', 'token usage', '$(id)', '', 'a' * 65, '1kind', '*']
+        cases = {f'kind {kind!r}': {'claude': {'package': 'x', 'version': '1', 'kinds': [kind]}} for kind in hostile}
+        cases['kind not a string'] = {'claude': {'package': 'x', 'version': '1', 'kinds': [1]}}
+        cases['too many kinds'] = {'claude': {'package': 'x', 'version': '1', 'kinds': [f'k{i}' for i in range(copy.MAX_KINDS + 1)]}}
+        cases['no kinds'] = {'claude': {'package': 'x', 'version': '1', 'kinds': []}}
+        cases['version'] = {'claude': {'package': 'x', 'version': '1.0 [link](x)', 'kinds': ['a']}}
+        cases['package'] = {'claude': {'package': '@scope/Name with spaces', 'version': '1', 'kinds': ['a']}}
+        cases['adapter name'] = {'Claude::x': {'package': 'x', 'version': '1', 'kinds': ['a']}}
+        cases['too many adapters'] = {f'a{i}': {'package': 'x', 'version': '1', 'kinds': ['a']} for i in range(copy.MAX_ADAPTERS + 1)}
+        for name, adapters in cases.items():
+            with self.subTest(name=name):
+                self.write(self.report(**adapters))
+                self.assertFalse(copy.copy_report(self.artifact, self.destination))
+                self.assertFalse(self.destination.exists())
+        for name, text in {'not json': '{', 'a list': '[]', 'no schema': json.dumps({'adapters': {}}),
+                           'oversized': json.dumps(self.report()) + ' ' * copy.MAX_REPORT_BYTES}.items():
+            with self.subTest(name=name):
+                self.write(text)
+                self.assertFalse(copy.copy_report(self.artifact, self.destination))
+                self.assertFalse(self.destination.exists())
+
+    def test_a_missing_report_or_a_symlink_is_dropped_without_an_error(self):
+        self.assertFalse(copy.copy_report(self.artifact, self.destination))
+        outside = self.root / 'outside.json'
+        outside.write_text(json.dumps(self.report()))
+        (self.artifact / copy.REPORT).symlink_to(outside)
+        self.assertFalse(copy.copy_report(self.artifact, self.destination))
+        self.assertFalse(self.destination.exists())
+
+    def test_the_command_line_copies_pins_first_and_the_report_only_when_asked(self):
+        checkout = self.root / 'checkout'
+        self.write(self.report())
+        script = Path(copy.__file__)
+        run = subprocess.run([sys.executable, '-I', str(script), str(self.artifact), str(checkout)], check=True,
+                             capture_output=True, text=True)
+        self.assertEqual(run.stdout, '')
+        self.assertFalse(self.destination.exists())
+        run = subprocess.run([sys.executable, '-I', str(script), str(self.artifact), str(checkout), str(self.destination)],
+                             check=True, capture_output=True, text=True)
+        self.assertTrue(self.destination.exists())
+        (self.artifact / copy.REPORT).write_text('{')
+        run = subprocess.run([sys.executable, '-I', str(script), str(self.artifact), str(checkout), str(self.root / 'second.json')],
+                             check=True, capture_output=True, text=True)
+        self.assertIn('update-kinds report not copied', run.stdout)
+        self.assertFalse((self.root / 'second.json').exists())
