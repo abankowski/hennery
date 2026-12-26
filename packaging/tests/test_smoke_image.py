@@ -15,12 +15,14 @@ class Smoke(unittest.TestCase):
         root = Path(self.tmp.name)
         self.env = dict(os.environ, PATH=str(root) + os.pathsep + os.environ['PATH'],
                         HTML_CONTENT='<html><div id="root"></div><script src="/assets/index-123.js"></script></html>',
-                        JS_CONTENT='compiled module')
+                        JS_CONTENT='compiled module', PULLS=str(root / 'pulls'))
+        self.pulls = root / 'pulls'
         scripts = {
             'docker': '''#!/bin/sh
 case "$1" in
  run) case "$*" in *--entrypoint*) echo "${DATA_MODE:-65532:65532 700}";; *) echo container;; esac;;
  exec|rm|logs) exit 0;;
+ pull) echo "$2" >> "$PULLS"; exit "${PULL_STATUS:-0}";;
  inspect) case "$*" in *Mounts*) echo volume;; *State.Health*) echo healthy;; *Config.User*) echo "${IMAGE_USER:-65532:65532}";; esac;;
  top)
    if [ "$3" != -eo ] || [ "$4" != pid,uid,user ]; then
@@ -43,6 +45,7 @@ esac
             'tar': '''#!/bin/sh
 printf '%s\\n' 'drwx------ 65532/65532 0 date var/lib/hennery/' 'drwxr-xr-x 0/0 0 date var/lib/'
 ''',
+            'sleep': '#!/bin/sh\n',
         }
         for name, body in scripts.items():
             path = root / name
@@ -57,6 +60,17 @@ printf '%s\\n' 'drwx------ 65532/65532 0 date var/lib/hennery/' 'drwxr-xr-x 0/0 
         result = self.run_smoke()
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('embedded UI and module asset served', result.stdout)
+        # The only public image is pulled by digest first; the image under test
+        # comes from the loopback registry and is never pulled here.
+        self.assertEqual(self.pulls.read_text().splitlines(), [
+            'gcr.io/distroless/static-debian13:debug@sha256:07148a6899406df51906b183f581cf66e5b05fd51aca438bdf1d3998df566961'])
+
+    def test_unavailable_stat_image_fails_after_retries(self):
+        self.env['PULL_STATUS'] = '1'
+        result = self.run_smoke()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(len(self.pulls.read_text().splitlines()), 5)
+        self.assertIn('giving up on gcr.io/distroless/static-debian13:debug@sha256:', result.stderr)
 
     def test_actual_process_root_is_refused(self):
         self.env['PROCESS_UID'] = '0'
