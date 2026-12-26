@@ -956,8 +956,9 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
   const atEnd = useRef(true)
   const before = useRef<{ first?: string; last?: string; count: number; height: number; loads: number }>({ count: 0, height: 0, loads })
   const anchor = useRef<{ id: string; top: number } | null>(null)
-  /** The scroll position the end and the anchor were taken at. */
-  const taken = useRef(0)
+  /** The scroll position and the content's height the end and the anchor
+   *  were taken at. */
+  const taken = useRef({ top: 0, height: 0 })
   const topReported = useRef<string | null>(null)
   const [fresh, setFresh] = useState(0)
 
@@ -967,7 +968,7 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
     if (!el) return
     const top = topRow(el)
     anchor.current = top ? { id: top.row.dataset.itemId!, top: top.top } : null
-    taken.current = el.scrollTop
+    taken.current = { top: el.scrollTop, height: el.scrollHeight }
     const id = top?.row.dataset.itemId ?? null
     if (id !== topReported.current) { topReported.current = id; onTop?.(id) }
   }, [onTop])
@@ -982,20 +983,29 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
     if (!row) return false
     const box = row.getBoundingClientRect()
     if (box.height === 0 && box.top === 0) return false
-    const delta = box.top - el.getBoundingClientRect().top - (a.top - (el.scrollTop - taken.current))
+    const delta = box.top - el.getBoundingClientRect().top - (a.top - (el.scrollTop - taken.current.top))
     if (delta !== 0) el.scrollTop += delta
     return true
   }, [])
 
-  /** Whether the reader is at the end, from where the view stands now;
-   *  coming back to the end clears the pill and tells. */
-  const track = useCallback(() => {
+  /** Whether the reader is at the end, from where the view stands now,
+   *  against the content `height`; coming back to the end clears the pill
+   *  and tells. */
+  const track = useCallback((height: number) => {
     const el = ref.current
     if (!el) return
     const wasEnd = atEnd.current
-    atEnd.current = el.scrollTop + el.clientHeight >= el.scrollHeight - STICK_PX
+    atEnd.current = el.scrollTop + el.clientHeight >= height - STICK_PX
     if (atEnd.current && !wasEnd) { setFresh(0); onEnd?.() }
   }, [onEnd])
+
+  /** `track` after a render or a change of size, for a scroll not yet
+   *  told: against the content's height before it (the new rows are not
+   *  where the reader was), or the current one when it shrank. */
+  const trackMoved = useCallback(() => {
+    const el = ref.current
+    if (el && el.scrollTop !== taken.current.top) track(Math.min(el.scrollHeight, taken.current.height))
+  }, [track])
 
   useLayoutEffect(() => {
     const el = ref.current
@@ -1008,7 +1018,7 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
     // The view scrolled since the end was taken, and its event is still
     // to come: whether the reader is at the end is read from where the
     // view stands, not from before the scroll.
-    else if (el.scrollTop !== taken.current) track()
+    else trackMoved()
     if (atEnd.current) el.scrollTop = el.scrollHeight
     else if (!restore()) {
       // Nothing laid out, or the anchor row is gone: rows went in above
@@ -1038,24 +1048,29 @@ function Scroller({ items, loads, autoLoad, loadEarlier, onTop, onEnd, head, top
   })
 
   // The content's size changed without a render of this view (an image
-  // loaded, a group opened): keep the end, or the anchor.
+  // loaded, a group opened), or the view's own (the composer grew as the
+  // operator typed): keep the end, or the anchor.
   useEffect(() => {
     const el = ref.current, box = inner.current
     if (!el || !box || typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver(() => {
-      if (el.scrollTop !== taken.current) track()
+      trackMoved()
       if (atEnd.current) el.scrollTop = el.scrollHeight
       else restore()
       remember()
     })
     observer.observe(box)
+    observer.observe(el)
     return () => observer.disconnect()
-  }, [restore, remember, track])
+  }, [restore, remember, trackMoved])
 
   const onScroll = () => {
     const el = ref.current
     if (!el) return
-    track()
+    // A scroll event for the position already taken (the end pinned, a jump)
+    // says nothing of the reader: the box may have changed shape meanwhile
+    // (the composer grew), which the size observer answers for.
+    if (el.scrollTop !== taken.current.top) track(el.scrollHeight)
     if (atEnd.current && fresh) setFresh(0)
     remember()
     if (el.scrollTop < Math.max(TOP_PX, el.clientHeight) && autoLoad) loadEarlier()
