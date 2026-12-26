@@ -9,6 +9,8 @@ name="hennery-registry-$$"
 registry_image=docker.io/library/registry:3@sha256:ddf754342cfc8acc51a56d5d0ab6af06826461864460636d8bd5c546dab2a7b8
 scratch=$(mktemp -d)
 trap 'docker rm -fv "$name" >/dev/null 2>&1 || true; rm -f "$scratch/remote.json"; rmdir "$scratch"' EXIT
+# Only the pull of the public registry image is retried; the test runs once.
+sh "$(dirname "$0")/pull-image.sh" "$registry_image"
 # The registry and all test volumes disappear, never any existing container.
 docker run -d --name "$name" -p 127.0.0.1::5000 "$registry_image" >/dev/null
 endpoint=$(docker port "$name" 5000/tcp)

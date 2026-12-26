@@ -116,6 +116,10 @@ cannot discover all static/frontend code.
 
 The read-only shared `packaging.yml` builds archives once, reuses the musl
 binaries for images and tests retained OCI tarballs through loopback transport.
+The public pinned images these tests run (the loopback registry, Alpine, BuildKit,
+distroless `stat`) are pulled first by `packaging/pull-image.sh`, which retries
+only the pull with growing waits for about two minutes, under the same
+credential-free `DOCKER_CONFIG` and digest. Publication steps are never retried.
 Required YAML dependencies gate attestation on all native acceptance. PRs test
 the same graph without signing/publication authority; their bytes are not promoted.
 

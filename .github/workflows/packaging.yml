@@ -214,12 +214,17 @@ jobs:
         RELEASE_TAG: ${{ needs.prepare.outputs.tag }}
       run: |
         binary="$PWD/unpacked/hennery-$TARGET/hennery"
-        docker run --rm -v "$binary:/hennery:ro" alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 /hennery --version
+        # Public pinned images: only their pulls are retried, each step runs once.
+        alpine=alpine:3@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
+        sh packaging/pull-image.sh "$alpine"
+        docker run --rm -v "$binary:/hennery:ro" "$alpine" /hennery --version
         mkdir -p "dist/linux-$IMAGE_ARCH"
         cp "$binary" "dist/linux-$IMAGE_ARCH/hennery"
         cp release-materials/THIRD-PARTY-NOTICES.txt "dist/linux-$IMAGE_ARCH/THIRD-PARTY-NOTICES"
         cp "release-materials/hennery-$TARGET.spdx.json" "dist/linux-$IMAGE_ARCH/binary.spdx.json"
-        docker buildx create --use --name r4 --driver docker-container --driver-opt image=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+        buildkit=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+        sh packaging/pull-image.sh "$buildkit"
+        docker buildx create --use --name r4 --driver docker-container --driver-opt "image=$buildkit"
         sh packaging/image-build.sh "$IMAGE_ARCH" image-output "${RELEASE_TAG#v}" "$RELEASE_SOURCE_SHA" "$(git show -s --format=%ct HEAD)"
         python3 - <<'PY'
         import hashlib,json,os

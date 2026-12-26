@@ -40,10 +40,11 @@ docker exec "$name" /usr/local/bin/hennery admin hosts >/dev/null ||
     fail "the admin socket in the data directory does not answer"
 volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/hennery"}}{{.Name}}{{end}}{{end}}' "$name")
 [ -n "$volume" ] || fail "no volume at /var/lib/hennery"
+# Only the pull of the public stat image is retried; the check runs once.
+stat_image=gcr.io/distroless/static-debian13:debug@sha256:07148a6899406df51906b183f581cf66e5b05fd51aca438bdf1d3998df566961
+sh "$(dirname "$0")/pull-image.sh" "$stat_image"
 mode=$(docker run --rm --user 65532:65532 -v "$volume:/data:ro" \
-    --entrypoint /busybox/stat \
-    gcr.io/distroless/static-debian13:debug@sha256:07148a6899406df51906b183f581cf66e5b05fd51aca438bdf1d3998df566961 \
-    -c '%u:%g %a' /data)
+    --entrypoint /busybox/stat "$stat_image" -c '%u:%g %a' /data)
 [ "$mode" = "65532:65532 700" ] || fail "the data directory is $mode, not 65532:65532 700"
 # The collector warns when it finds its data directory open to others.
 if docker logs "$name" 2>&1 | grep -q "other users"; then

@@ -28,8 +28,11 @@ digest = hashlib.sha256((staged / 'hennery').read_bytes()).hexdigest()
                   'downloadLocation': 'NOASSERTION', 'filesAnalyzed': False}]}))
 (Path(output) / 'binary-sha256.json').write_text(json.dumps({arch: digest}))
 PY
+# Only the pull of the public BuildKit image is retried; the build runs once.
+buildkit=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+sh "$(dirname "$0")/pull-image.sh" "$buildkit"
 docker buildx create --use --name hennery-ci --driver docker-container \
-    --driver-opt image=moby/buildkit:buildx-stable-1@sha256:cec9f139f45e93c5c69c60f8b07cfad9f43f4ef6b6a6cd917527fea5ff2e3dea
+    --driver-opt "image=$buildkit"
 # The local export name supplies BuildKit's per-platform self subjects.
 docker buildx build --target release --platform "linux/$arch" \
     --tag "localhost/hennery-collector:$revision-$arch" \
