@@ -10,6 +10,36 @@ export type TokenUsage = { input_tokens: number, output_tokens: number, total_to
 
 export type ModelUsage = { model: string, tokens: TokenUsage, };
 
+/**
+ * Model calls of a turn's native subagents, as the `token_usage` updates
+ * on their own ACP v2 sessions report them (codex-acp 2.18.0,
+ * claude-agent-acp 0.120.1). A call without tokens is never reported, so
+ * `calls` is at least one wherever this appears.
+ */
+export type SubagentCalls = { calls: number, tokens: TokenUsage, };
+
+/**
+ * How a turn's subagent calls relate to the turn's own numbers, read from
+ * the idle's shape at the turn's end (subagent usage design, 2026-12-26).
+ */
+export type SubagentCounted = "apart" | "within" | "unknown";
+
+/**
+ * A turn's subagent calls and how they relate to its count.
+ */
+export type SubagentUsage = { calls: number, tokens: TokenUsage, counted: SubagentCounted, };
+
+/**
+ * A session's (or family's) subagent calls: everything reported, and by
+ * how it relates to the counts. `pending` are the calls reported after
+ * the last turn ended, which the next turn to end takes.
+ */
+export type SubagentTotals = { calls: number,
+/**
+ * Turns with any subagent call.
+ */
+turns: number, tokens: TokenUsage, apart?: SubagentCalls, within?: SubagentCalls, unknown?: SubagentCalls, pending?: SubagentCalls, };
+
 export type TurnUsage = {
 /**
  * Adapter profile, not an asserted billing identity.

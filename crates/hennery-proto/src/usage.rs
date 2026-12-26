@@ -95,14 +95,30 @@ pub struct SubagentCalls {
     pub tokens: TokenUsage,
 }
 impl SubagentCalls {
-    /// One more call. False when the sum passed the wire limit.
+    /// One more call. False when the sum passed the wire limit. The first
+    /// call's cache counts are kept as they are, known or not.
     pub fn add(&mut self, tokens: &TokenUsage) -> bool {
+        let exact = if self.calls == 0 {
+            self.tokens = tokens.clone();
+            true
+        } else {
+            self.tokens.add(tokens)
+        };
         self.calls = self.calls.saturating_add(1).min(TokenUsage::MAX);
-        self.tokens.add(tokens)
+        exact
     }
     pub fn add_all(&mut self, other: &Self) -> bool {
+        if other.calls == 0 {
+            return true;
+        }
+        let exact = if self.calls == 0 {
+            self.tokens = other.tokens.clone();
+            true
+        } else {
+            self.tokens.add(&other.tokens)
+        };
         self.calls = self.calls.saturating_add(other.calls).min(TokenUsage::MAX);
-        self.tokens.add(&other.tokens)
+        exact
     }
     pub fn valid(&self) -> bool {
         (1..=TokenUsage::MAX).contains(&self.calls) && self.tokens.valid()
@@ -162,6 +178,47 @@ pub struct SubagentTotals {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub pending: Option<SubagentCalls>,
+}
+impl SubagentTotals {
+    /// A turn's calls under `counted`, or none of a turn (pending).
+    pub fn of(sum: &SubagentCalls, counted: Option<SubagentCounted>) -> Self {
+        let mut totals = Self {
+            calls: sum.calls,
+            turns: u64::from(counted.is_some()),
+            tokens: sum.tokens.clone(),
+            ..Default::default()
+        };
+        *match counted {
+            Some(SubagentCounted::Apart) => &mut totals.apart,
+            Some(SubagentCounted::Within) => &mut totals.within,
+            Some(SubagentCounted::Unknown) => &mut totals.unknown,
+            None => &mut totals.pending,
+        } = Some(sum.clone());
+        totals
+    }
+    /// Another session's, or another turn's, calls into this total.
+    pub fn add_all(&mut self, other: &Self) {
+        if other.calls == 0 {
+            return;
+        }
+        if self.calls == 0 {
+            self.tokens = other.tokens.clone();
+        } else {
+            self.tokens.add(&other.tokens);
+        }
+        self.calls = self.calls.saturating_add(other.calls).min(TokenUsage::MAX);
+        self.turns = self.turns.saturating_add(other.turns).min(TokenUsage::MAX);
+        for (into, from) in [
+            (&mut self.apart, &other.apart),
+            (&mut self.within, &other.within),
+            (&mut self.unknown, &other.unknown),
+            (&mut self.pending, &other.pending),
+        ] {
+            if let Some(from) = from {
+                into.get_or_insert_with(Default::default).add_all(from);
+            }
+        }
+    }
 }
 
 /// An ACP v2 `token_usage.usage` as a `TokenUsage`. Both adapters count the
