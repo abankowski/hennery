@@ -80,13 +80,13 @@ pub fn is_balance(meter: &hennery_proto::usage::QuotaMeter) -> bool {
 }
 
 /// Whether a balance is gone: the adapter says so, or nothing remains.
-fn exhausted(meter: &hennery_proto::usage::QuotaMeter) -> bool {
+pub fn exhausted(meter: &hennery_proto::usage::QuotaMeter) -> bool {
     meter.status.as_deref() == Some("exceeded") || meter.remaining == Some(0.0)
 }
 
 /// The percentage a limit meter stands at: its own, else `used / limit`;
 /// an exceeded meter counts as full. The same as the web's `percentOf`.
-fn percent(meter: &hennery_proto::usage::QuotaMeter) -> Option<f64> {
+pub fn percent(meter: &hennery_proto::usage::QuotaMeter) -> Option<f64> {
     let exceeded = meter.status.as_deref() == Some("exceeded");
     let read = meter.used_percent.or_else(|| match (meter.used, meter.limit) {
         (Some(used), Some(limit)) if limit > 0.0 => Some(used / limit * 100.0),
