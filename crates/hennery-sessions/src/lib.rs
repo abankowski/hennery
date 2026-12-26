@@ -34,6 +34,7 @@ pub mod external_oauth;
 mod external_oauth_store;
 mod external_steering;
 mod external_tools;
+pub mod external_usage;
 pub mod family;
 pub mod files;
 pub mod forget;

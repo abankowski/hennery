@@ -49,6 +49,50 @@ pub const READS_PER_HOST: usize = 2;
 type Pair = (String, String);
 type Pending = Shared<BoxFuture<'static, QuotaRead>>;
 
+/// Why a pair is not read at all (`QuotaReads::plan`): a refresh that
+/// names an agent is told; one that names none passes it over.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    HostOffline,
+    /// The host's version announces no `quota_read` (0.19.0 or earlier).
+    HostWithoutQuotaRead,
+    /// The host has not reported its agents yet.
+    AgentsUnknown,
+    UnknownAgent,
+    AgentOff,
+    AgentNotLaunchable,
+}
+
+impl SkipReason {
+    /// The code a client sees.
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::HostOffline => "host_offline",
+            Self::HostWithoutQuotaRead => "host_without_quota_read",
+            Self::AgentsUnknown => "agents_unknown",
+            Self::UnknownAgent => "unknown_agent",
+            Self::AgentOff => "agent_off",
+            Self::AgentNotLaunchable => "agent_not_launchable",
+        }
+    }
+}
+
+/// Where one pair of a planned refresh stands.
+pub enum Planned {
+    /// Decided without a read: too young to read again (`fresh`).
+    Settled(QuotaRead),
+    Skipped(SkipReason),
+    /// A read in flight; `await` it for its outcome.
+    Reading(Pending),
+}
+
+/// One pair of a planned refresh.
+pub struct PlannedRead {
+    pub host_id: String,
+    pub agent: String,
+    pub state: Planned,
+}
+
 /// The reads in flight and the per-host bound. One per collector
 /// (`AppState::quota_reads`).
 pub struct QuotaReads {
@@ -101,6 +145,34 @@ impl QuotaReads {
             Some(host) => vec![host.to_string()],
             None => state.hub.connected_hosts(),
         };
+        let planned = self.plan(state, max_age, &hosts, None, skip_tried_within);
+        let mut reads = Vec::new();
+        let mut pending = Vec::new();
+        for item in planned {
+            match item.state {
+                Planned::Settled(read) => reads.push(read),
+                Planned::Skipped(_) => {}
+                Planned::Reading(read) => pending.push(read),
+            }
+        }
+        reads.extend(futures::future::join_all(pending).await);
+        reads
+    }
+
+    /// What a refresh of `agent` (or every agent) on `hosts` comes to,
+    /// pair by pair, without waiting: a reading too young to read again
+    /// is settled as `fresh`; a pair that cannot be read says why; the
+    /// rest are reads in flight, joined or started here, each in its own
+    /// task. The caller waits as long as it likes: a read it stops
+    /// waiting for still ends and is kept.
+    pub fn plan(
+        &self,
+        state: &AppState,
+        max_age: Option<Duration>,
+        hosts: &[String],
+        agent: Option<&str>,
+        skip_tried_within: Option<Duration>,
+    ) -> Vec<PlannedRead> {
         let floor = max_age.unwrap_or(Duration::ZERO).max(self.min_interval);
         let newest = newest_readings(state);
         let now = OffsetDateTime::now_utc();
@@ -112,22 +184,61 @@ impl QuotaReads {
                 .clone(),
             None => BTreeMap::new(),
         };
-        let mut fresh = Vec::new();
-        let mut reads = Vec::new();
+        let mut out = Vec::new();
         for host in hosts {
-            if !state.hub.has_capability(&host, Capability::QuotaRead) {
+            let planned = |agent: &str, state: Planned| PlannedRead {
+                host_id: host.clone(),
+                agent: agent.to_string(),
+                state,
+            };
+            if !state.hub.is_ready(host) {
+                if let Some(agent) = agent {
+                    out.push(planned(agent, Planned::Skipped(SkipReason::HostOffline)));
+                }
                 continue;
             }
-            let agents = match state.store.host_agents(&host) {
+            if !state.hub.has_capability(host, Capability::QuotaRead) {
+                if let Some(agent) = agent {
+                    out.push(planned(agent, Planned::Skipped(SkipReason::HostWithoutQuotaRead)));
+                }
+                continue;
+            }
+            let agents = match state.store.host_agents(host) {
                 Ok(Some(report)) => report.agents,
-                Ok(None) => continue,
+                Ok(None) => {
+                    if let Some(agent) = agent {
+                        out.push(planned(agent, Planned::Skipped(SkipReason::AgentsUnknown)));
+                    }
+                    continue;
+                }
                 Err(err) => {
                     tracing::warn!(%host, error = %err, "reading the host's agents failed");
                     continue;
                 }
             };
-            for agent in agents.into_iter().filter(|a| a.enabled && a.launchable) {
-                let pair = (host.clone(), agent.agent.clone());
+            if let Some(agent) = agent
+                && !agents.iter().any(|a| a.agent == agent)
+            {
+                out.push(planned(agent, Planned::Skipped(SkipReason::UnknownAgent)));
+                continue;
+            }
+            for report in agents
+                .into_iter()
+                .filter(|a| agent.is_none_or(|agent| a.agent == agent))
+            {
+                if !report.enabled {
+                    if agent.is_some() {
+                        out.push(planned(&report.agent, Planned::Skipped(SkipReason::AgentOff)));
+                    }
+                    continue;
+                }
+                if !report.launchable {
+                    if agent.is_some() {
+                        out.push(planned(&report.agent, Planned::Skipped(SkipReason::AgentNotLaunchable)));
+                    }
+                    continue;
+                }
+                let pair = (host.clone(), report.agent.clone());
                 if let Some(within) = skip_tried_within
                     && tried.get(&pair).is_some_and(|at| at.elapsed() < within)
                 {
@@ -135,19 +246,21 @@ impl QuotaReads {
                 }
                 let age = newest.get(&pair).map(|at| (now - *at).unsigned_abs());
                 if age.is_some_and(|age| age < floor) {
-                    fresh.push(QuotaRead {
-                        host_id: host.clone(),
-                        agent: agent.agent,
-                        outcome: QuotaReadOutcome::Fresh,
-                        code: None,
-                    });
+                    out.push(planned(
+                        &report.agent,
+                        Planned::Settled(QuotaRead {
+                            host_id: host.clone(),
+                            agent: report.agent.clone(),
+                            outcome: QuotaReadOutcome::Fresh,
+                            code: None,
+                        }),
+                    ));
                     continue;
                 }
-                reads.push(self.read(state, &host, &agent.agent));
+                let read = self.read(state, host, &report.agent);
+                out.push(planned(&report.agent, Planned::Reading(read)));
             }
         }
-        let mut out = futures::future::join_all(reads).await;
-        out.extend(fresh);
         out
     }
 
