@@ -209,6 +209,31 @@ fn context_replay_does_not_refresh_observations_and_cumulative_cost_is_not_summe
     assert_eq!(final_read.context.unwrap().used, 200);
     assert_eq!(final_read.session.cost.unwrap().amount, 2.0);
 }
+/// claude-agent-acp 0.120.1 puts the session's running total on each
+/// `usage_update` (`cumulativeUsage`): a reading, never an increment.
+#[test]
+fn a_cumulative_usage_on_a_usage_update_is_not_added_to_the_session() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    store
+        .ingest(
+            "s",
+            2,
+            &SessionBody::AcpUpdate {
+                indexed: Indexed::default(),
+                payload: json!({"update":{"sessionUpdate":"usage_update","used":1500,"size":200000,
+                    "cumulativeUsage":{"totalTokens":900000,"inputTokens":800000,"outputTokens":100000,"cachedReadTokens":700000,"cachedWriteTokens":50000,"models":[]}}}),
+            },
+        )
+        .unwrap();
+    let read = store.session_usage("s").unwrap().unwrap();
+    assert!(read.session.tokens.is_none());
+    assert_eq!(read.session.reported_turns, 0);
+    assert_eq!(read.context.unwrap().used, 1500);
+    finish(&store, "s", "turn", 3, Some(usage()), TurnOutcome::Completed);
+    let read = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(read.session.tokens, Some(usage().tokens));
+}
 #[test]
 fn totals_and_retention_survive_restart_and_resume_carries_the_request() {
     let dir = tempfile::tempdir().unwrap();

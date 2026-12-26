@@ -675,9 +675,131 @@ fn the_sessions_own_state_makes_no_item() {
         "session_info_update",
         "current_mode_update",
         "config_option_update",
+        "token_usage",
     ] {
         assert_eq!(fold(&[acp(1, json!({"sessionUpdate": update}))], &none), [], "{update}");
     }
+}
+
+/// A `token_usage` (ACP v2: codex-acp 2.18.0 after every model call, with
+/// no `model`; claude-agent-acp 0.120.1 with one; a native subagent's on
+/// its own session) is a count, not conversation: no item, no break in a
+/// run of text. An update of a kind the fold does not know is still shown.
+#[test]
+fn token_usage_makes_no_item_and_does_not_break_a_run() {
+    let mut codex = acp(
+        2,
+        json!({"sessionUpdate": "token_usage", "usage": {"totalTokens": 43093, "inputTokens": 43068, "cachedReadTokens": 42752, "cachedWriteTokens": 0, "outputTokens": 25, "thoughtTokens": 0}}),
+    );
+    codex.body["indexed"] = json!({"acp_protocol": 2, "turn_id": "00000000-0000-7000-8000-000000000005"});
+    let claude = acp(
+        3,
+        json!({"sessionUpdate": "token_usage", "model": "claude-opus-4-5-20251101", "usage": {"totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 1000, "cachedWriteTokens": 200, "thoughtTokens": 10}}),
+    );
+    let mut subagent = acp(
+        4,
+        json!({"sessionUpdate": "token_usage", "usage": {"totalTokens": 5000, "inputTokens": 4900, "cachedReadTokens": 0, "cachedWriteTokens": 0, "outputTokens": 100}}),
+    );
+    subagent.body["payload"]["sessionId"] = json!("sub");
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "hello "),
+            codex,
+            claude,
+            subagent,
+            chunk(5, "agent_message_chunk", "world"),
+            acp(6, json!({"sessionUpdate": "future_usage", "usage": {}})),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "unrecognised"]);
+    assert_eq!(text(&items[0]), "hello world");
+    let Body::Unrecognised(u) = &items[1].body else {
+        panic!()
+    };
+    assert_eq!(u.update_kind, "acp_update/future_usage");
+}
+
+/// One Claude turn as claude-agent-acp 0.119.2 sends it over ACP v2 and
+/// as 0.120.1 does (`token_usage` per model call, `cumulativeUsage` on the
+/// `usage_update`, an idle with `_meta.quota` alone): the same items.
+#[test]
+fn a_claude_turn_folds_the_same_with_or_without_token_usage() {
+    let count = json!({"totalTokens": 1500, "inputTokens": 200, "cachedInputTokens": 1000, "cachedWriteTokens": 200, "outputTokens": 100, "reasoningOutputTokens": 0});
+    let quota = json!({"quota": {"token_count": count, "model_usage": [{"model": "claude-opus-4-5-20251101", "token_count": count}]}});
+    let v2 = |id: i64, update: Value| {
+        let mut event = acp(id, update);
+        event.body["indexed"] = json!({"acp_protocol": 2, "turn_id": "t"});
+        event
+    };
+    let ended = |id: i64| {
+        ev(
+            id,
+            "turn_ended",
+            json!({"kind": "turn_ended", "turn_id": "t", "outcome": "completed"}),
+        )
+    };
+    let older = fold(
+        &[
+            turn(1, "t"),
+            v2(
+                2,
+                json!({"sessionUpdate": "state_update", "state": "running", "background": []}),
+            ),
+            v2(
+                3,
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            ),
+            v2(
+                4,
+                json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.01, "currency": "USD"}}),
+            ),
+            v2(
+                5,
+                json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": [],
+                "usage": {"inputTokens": 200, "outputTokens": 100, "totalTokens": 1500, "cachedReadTokens": 1000, "cachedWriteTokens": 200}, "_meta": quota}),
+            ),
+            ended(6),
+        ],
+        &none,
+    );
+    let newer = fold(
+        &[
+            turn(1, "t"),
+            v2(
+                2,
+                json!({"sessionUpdate": "state_update", "state": "running", "background": []}),
+            ),
+            v2(
+                3,
+                json!({"sessionUpdate": "token_usage", "model": "claude-opus-4-5-20251101",
+                "usage": {"totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 1000, "cachedWriteTokens": 200, "thoughtTokens": 10}}),
+            ),
+            v2(
+                4,
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            ),
+            v2(
+                5,
+                json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.01, "currency": "USD"},
+                "cumulativeUsage": {"totalTokens": 900000, "inputTokens": 800000, "outputTokens": 100000, "cachedReadTokens": 700000, "cachedWriteTokens": 50000, "models": []}}),
+            ),
+            v2(
+                6,
+                json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": [], "_meta": quota}),
+            ),
+            ended(7),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&older), ["user_turn", "message"]);
+    let strip = |items: &[Item]| {
+        items
+            .iter()
+            .map(|item| (item.id.clone(), serde_json::to_value(&item.body).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip(&newer), strip(&older));
 }
 
 #[test]
