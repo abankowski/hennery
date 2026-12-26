@@ -164,7 +164,11 @@ panel on the phone (Usage tab of the sheet) and the desktop:
 - This session, Family: `Subagents 12.3K in 7 calls over 3 turns` + `, not
   included above` when all of it is apart · `, within the model rows` when
   all of it is within · `, 8.1K not included above` when mixed · nothing more
-  when all unknown; `, 1.2K after the last turn` appended when `pending`.
+  when all unknown; `, 1.2K pending` appended for calls no ended turn has
+  taken yet (after the last turn, or during the running one: the staged sum
+  is shown as pending as soon as it is stored, so a sum in progress is
+  visible). The wording changed from "after the last turn" in
+  implementation, since the same number covers the running turn.
 - No line at all for no subagents and for `reports_calls` false (Artur's
   ruling 1: a "not reported" line would appear in every Grok, v1 and current
   Claude session). The unknown state stays in the data and in
