@@ -96,18 +96,23 @@ fn print(report: &Report, out: &mut dyn Write) -> Result<()> {
             write!(out, ", {n} left ({reason})")?;
         }
         if session.subagent_calls > 0 {
-            write!(
-                out,
-                "; {} subagent calls {}",
-                session.subagent_calls,
-                if session.subagents_counted_live {
-                    "counted live already"
-                } else if report.written && session.skipped.is_none() {
+            let found = session.subagent_calls;
+            let plural = if found == 1 { "" } else { "s" };
+            if session.subagents_counted_live {
+                write!(out, "; {found} subagent call{plural} found, counted live already")?;
+            } else {
+                let fillable = session.subagent_calls_fillable;
+                let left = found.saturating_sub(fillable);
+                let verb = if report.written && session.skipped.is_none() {
                     "filled"
                 } else {
                     "to fill"
-                }
-            )?;
+                };
+                write!(
+                    out,
+                    "; {found} subagent call{plural} found: {fillable} {verb}, {left} on a turn left without a count"
+                )?;
+            }
         }
         if let Some(reason) = &session.skipped {
             write!(out, "; SKIPPED: {reason}")?;
@@ -353,6 +358,52 @@ mod tests {
         assert_eq!(collector_dir(&collector), collector);
         let report = recount_in(&collector_dir(dir.path()), &preview(), &mut Vec::new()).unwrap();
         assert_eq!(report.exact(), 1);
+    }
+
+    /// The subagent calls are told apart: found on the candidate turns,
+    /// filled (or to fill, in a preview) on the turns that got a count,
+    /// left on the turns without one; a session counted live has none
+    /// filled. A turn without a count never reads "filled".
+    #[test]
+    fn the_report_tells_found_filled_and_left_subagent_calls_apart() {
+        use hennery_sessions::usage_recount::{SessionReport, UNKNOWN_NO_CALLS};
+        let session = |id: &str, found: u64, fillable: u64, live: bool| SessionReport {
+            id: id.into(),
+            agent: "codex".into(),
+            candidates: 2,
+            exact: 1,
+            unknown: [(UNKNOWN_NO_CALLS, 1)].into_iter().collect(),
+            subagent_calls: found,
+            subagent_calls_fillable: fillable,
+            subagents_counted_live: live,
+            ..Default::default()
+        };
+        let mut report = Report {
+            sessions_scanned: 3,
+            sessions: vec![
+                session("x", 3, 2, false),
+                session("y", 1, 0, true),
+                session("z", 1, 0, false),
+            ],
+            ..Default::default()
+        };
+        let mut out = Vec::new();
+        print(&report, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(out.contains("x (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 3 subagent calls found: 2 to fill, 1 on a turn left without a count\n"), "{out}");
+        assert!(out.contains("y (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found, counted live already\n"), "{out}");
+        assert!(out.contains("z (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found: 0 to fill, 1 on a turn left without a count\n"), "{out}");
+        report.written = true;
+        report.sessions[2].skipped = Some("the stored totals exceed the sum of the turns".into());
+        let mut out = Vec::new();
+        print(&report, &mut out).unwrap();
+        let out = String::from_utf8(out).unwrap();
+        assert!(
+            out.contains("3 subagent calls found: 2 filled, 1 on a turn left without a count\n"),
+            "{out}"
+        );
+        assert!(out.contains("z (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found: 0 to fill, 1 on a turn left without a count; SKIPPED:"), "{out}");
+        assert!(!out.contains("0 filled"), "a skipped session fills nothing: {out}");
     }
 
     #[test]

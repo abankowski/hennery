@@ -356,9 +356,20 @@ fn subagents_are_filled_once_and_never_twice() {
             .total_tokens,
         2000
     );
+    // Session Z: a child's call on a turn that gets no count (no root
+    // call, no idle): found, not filled, not lost from the report.
+    seed(&store, "z", "codex", "root");
+    start(&store, "z", "z-t1", 2);
+    stored_update(&raw, &owner, "z", 3, "sub", Some("z-t1"), false, call_json(2000));
+    end(&store, &raw, "z", "z-t1", 4, None);
     drop(store);
     let report = run(&mut raw, true, None);
     assert_eq!(report.exact(), 2);
+    let by_id = |id: &str| report.sessions.iter().find(|s| s.id == id).unwrap();
+    assert_eq!((by_id("x").subagent_calls, by_id("x").subagent_calls_fillable), (1, 1));
+    assert_eq!((by_id("y").subagent_calls, by_id("y").subagent_calls_fillable), (1, 0));
+    assert_eq!((by_id("z").subagent_calls, by_id("z").subagent_calls_fillable), (1, 0));
+    assert_eq!(by_id("z").unknown[usage_recount::UNKNOWN_NO_CALLS], 1);
     let store = Store::open(&dir.path().join("hennery.db")).unwrap();
     let x = store.session_usage("x").unwrap().unwrap();
     let x_turn = x.last_turn.as_ref().unwrap().usage.as_ref().unwrap();
@@ -441,10 +452,28 @@ fn steered_segments_add_up_or_leave_the_turn_unknown_as_the_host_does() {
     stored_update(&raw, &owner, "s", 9, "root", Some("gap"), false, codex_idle(43093));
     end(&store, &raw, "s", "gap", 10, None);
     start(&store, "s", "invalid-usage", 11);
-    stored_update(&raw, &owner, "s", 12, "root", Some("invalid-usage"), false, call_json(5000));
+    stored_update(
+        &raw,
+        &owner,
+        "s",
+        12,
+        "root",
+        Some("invalid-usage"),
+        false,
+        call_json(5000),
+    );
     let mut beside_quota = codex_idle(43093);
     beside_quota["usage"] = json!({"totalTokens":1,"inputTokens":5,"outputTokens":5});
-    stored_update(&raw, &owner, "s", 13, "root", Some("invalid-usage"), false, beside_quota);
+    stored_update(
+        &raw,
+        &owner,
+        "s",
+        13,
+        "root",
+        Some("invalid-usage"),
+        false,
+        beside_quota,
+    );
     end(&store, &raw, "s", "invalid-usage", 14, None);
     drop(store);
     let report = run(&mut raw, true, None);
