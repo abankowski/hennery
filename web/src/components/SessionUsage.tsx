@@ -56,10 +56,11 @@ export function incompleteLine(t: UsageTotals, source: string): string | null {
 function wakesWords(wakes: number): string {
   return wakes > 0 ? ` · ${count(wakes, 'continuation')} after ${wakes === 1 ? 'a subagent' : 'subagents'}` : ''
 }
-/** The runtime's own price is a valuation, not a bill; Grok prices on a plan too. */
-function costNote(total: UsageTotals, source: string, family: boolean, grok: boolean): string {
+/** The runtime's own price is a valuation, not a bill; Grok prices on a plan
+ *  too, and its sum holds the subagents its token count above leaves out. */
+export function costNote(total: UsageTotals, source: string, family: boolean, grok: boolean): string {
   if (!total.cost) return `${source} has not reported cost.`
-  if (grok && !family) return 'Priced by Grok, not your bill.'
+  if (grok && !family) return (total.subagents?.apart?.tokens.total_tokens ?? 0) > 0 ? 'Priced by Grok, subagents included, not your bill.' : 'Priced by Grok, not your bill.'
   return `Reported by ${family ? 'runtimes' : source}, not your bill. Coverage unconfirmed.`
 }
 function Subagents({ line }: { line: string | null }) {

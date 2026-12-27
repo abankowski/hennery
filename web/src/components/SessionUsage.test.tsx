@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import UsagePanel, { UsageMeter, incompleteLine, precisionNote, subagentLine, subagentTotalsLine } from './SessionUsage'
+import UsagePanel, { UsageMeter, costNote, incompleteLine, precisionNote, subagentLine, subagentTotalsLine } from './SessionUsage'
 import type { SessionUsage, SubagentCalls, SubagentTotals } from '../generated/protocol'
 import type { SessionUsageState } from '../hooks/useSessionUsage'
 
@@ -104,6 +104,11 @@ describe('observed session usage', () => {
     expect(incompleteLine(u.session, 'Grok')).toBe('1.2M of it from 2 turns Grok reported as incomplete')
     expect(incompleteLine({ ...u.session, incomplete: { turns: 1, tokens } }, 'Grok')).toBe('100 of it from 1 turn Grok reported as incomplete')
     expect(incompleteLine({ ...u.session, incomplete: undefined }, 'Grok')).toBeNull()
+    // The sum of prices holds subagents the count above leaves out.
+    expect(costNote(u.session, 'Grok', false, true)).toBe('Priced by Grok, not your bill.')
+    expect(costNote({ ...u.session, subagents: totals({ apart: calls(2, 23700) }) }, 'Grok', false, true)).toBe('Priced by Grok, subagents included, not your bill.')
+    expect(costNote({ ...u.session, subagents: totals({ apart: calls(2, 23700) }) }, 'Grok', true, true)).toBe('Reported by runtimes, not your bill. Coverage unconfirmed.')
+    expect(costNote({ ...u.session, cost: null }, 'Grok', false, true)).toBe('Grok has not reported cost.')
     u.family.totals = { ...u.family.totals, wakes: 3 }
     render(<UsagePanel state={state(u)} away={false} />)
     const last = screen.getByRole('region', { name: 'Last turn' })
