@@ -8,6 +8,10 @@ use hennery_view::work::{
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
+/// How many of the newest text chunks the root's last words are searched
+/// for in: a list row reads at most this many of a subagent's chunks.
+pub(crate) const LAST_MESSAGE_SEARCH: i64 = 2000;
+
 const CONTENT_EVENTS: usize = 512;
 const CONTENT_BYTES: usize = 128 * 1024;
 const MESSAGE_BYTES: usize = 1024;
@@ -68,22 +72,7 @@ pub(crate) fn snapshot_in(
             |r| r.get(0),
         )
         .optional()?;
-    // The root's last words: a subagent's text is not the session's reply.
-    let last_message_at: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT e.ts FROM events e WHERE e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
-         AND e.kind='acp_update' AND json_extract(e.body,'$.payload.update.sessionUpdate')='agent_message_chunk'
-         AND json_extract(e.body,'$.payload.update.content.type')='text'
-         AND length(json_extract(e.body,'$.payload.update.content.text'))>0
-         AND {}
-         ORDER BY e.event_id DESC LIMIT 1",
-                crate::acp_view::ROOT_UPDATE
-            ),
-            params![owner, session],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let last_message_at = last_message_at(conn, owner, session)?;
     let last_turn = conn
         .query_row(
             "SELECT json_extract(e.body,'$.turn_id'),json_extract(e.body,'$.outcome'),e.ts
@@ -164,6 +153,56 @@ pub(crate) fn snapshot_in(
 
 /// The canonical transcript fold supplies message boundaries and plan parsing.
 /// Both the input window and the output are bounded, even for hostile payloads.
+/// A text chunk of the session, by the partial index `events_work_last_message`.
+const TEXT_CHUNK: &str = "e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
+         AND e.kind='acp_update' AND json_extract(e.body,'$.payload.update.sessionUpdate')='agent_message_chunk'
+         AND json_extract(e.body,'$.payload.update.content.type')='text'
+         AND length(json_extract(e.body,'$.payload.update.content.text'))>0";
+
+/// When the root's last words were said: a subagent's text is not the
+/// session's reply. The newest `LAST_MESSAGE_SEARCH` chunks are walked from
+/// the index, newest first, and a row is read only until the root's chunk
+/// is met: one row when the root spoke last. A subagent that has streamed
+/// more than that since the root last spoke leaves the newest chunk's time
+/// standing, as before the search; a list row never reads its whole stream.
+fn last_message_at(conn: &Connection, owner: &str, session: &str) -> Result<Option<String>> {
+    let floor: Option<i64> = conn
+        .query_row(
+            &format!(
+                "SELECT MIN(event_id) FROM (SELECT e.event_id FROM events e WHERE {TEXT_CHUNK}
+                 ORDER BY e.event_id DESC LIMIT ?3)"
+            ),
+            params![owner, session, LAST_MESSAGE_SEARCH],
+            |r| r.get(0),
+        )
+        .optional()?
+        .flatten();
+    let Some(floor) = floor else {
+        return Ok(None);
+    };
+    let root: Option<String> = conn
+        .query_row(
+            &format!(
+                "SELECT e.ts FROM events e WHERE {TEXT_CHUNK} AND e.event_id >= ?3 AND {}
+                 ORDER BY e.event_id DESC LIMIT 1",
+                crate::acp_view::ROOT_UPDATE
+            ),
+            params![owner, session, floor],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if root.is_some() {
+        return Ok(root);
+    }
+    Ok(conn
+        .query_row(
+            &format!("SELECT e.ts FROM events e WHERE {TEXT_CHUNK} ORDER BY e.event_id DESC LIMIT 1"),
+            params![owner, session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
 fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkContent> {
     let mut stmt = conn.prepare(
         "SELECT e.event_id,e.host_seq,e.kind,CASE WHEN length(CAST(e.body AS BLOB))<=?3 THEN e.body END,e.ts
@@ -624,5 +663,36 @@ mod tests {
         let plan = content.plan.unwrap();
         assert_eq!(plan.entries[0].content, "root step");
         assert_eq!(plan.updated_at, "root-plan");
+    }
+
+    /// The root's last words are searched for through the newest
+    /// `LAST_MESSAGE_SEARCH` chunks alone, so a list row never reads a
+    /// subagent's whole stream. Beyond that, the newest chunk's time stands,
+    /// as before this bound.
+    #[test]
+    fn a_long_subagent_stream_bounds_the_search_for_the_roots_last_words() {
+        let store = store();
+        turn(&store, "first");
+        message(&store, "Root", "root-last");
+        for n in 1..LAST_MESSAGE_SEARCH {
+            event(
+                &store,
+                "acp_update",
+                json!({"payload":{"sessionId":"sub","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}),
+                &format!("child-{n}"),
+                true,
+            );
+        }
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("root-last"));
+        event(
+            &store,
+            "acp_update",
+            json!({"payload":{"sessionId":"sub","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}),
+            "child-beyond",
+            true,
+        );
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("child-beyond"));
     }
 }
