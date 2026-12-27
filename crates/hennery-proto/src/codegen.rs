@@ -292,8 +292,6 @@ pub fn render_ts() -> String {
         crate::usage::SubagentCounted,
         crate::usage::SubagentUsage,
         crate::usage::SubagentTotals,
-        crate::usage::Precision,
-        crate::usage::TurnsSubtotal,
         crate::usage::TurnUsage,
         crate::usage::ContextUsage,
         crate::usage::ReportedCost,

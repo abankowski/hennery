@@ -19,6 +19,9 @@ pub fn retention(command: &mut AgentCommand, profile: Profile, requested: CacheR
     Ok(())
 }
 
+fn count(value: &Value, key: &str) -> Option<u64> {
+    value.get(key)?.as_u64().filter(|n| *n <= TokenUsage::MAX)
+}
 pub(crate) fn standard(value: &Value) -> Option<TokenUsage> {
     hennery_proto::usage::standard_count(value)
 }

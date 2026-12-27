@@ -56,6 +56,8 @@ const USAGE: Record<string, SessionUsage> = {
     last_turn: { turn_id: 'P3', outcome: 'completed', observed_at: '2026-12-26T20:58:00Z', usage: { source: 'grok', tokens: tokens(21990, 8452, 13312, 0, 226), models: [{ model: 'grok-4.7-build', tokens: tokens(21990, 8452, 13312, 0, 226) }], cost: { amount: 0.02199, currency: 'USD', partial: false } } },
     session: totals(tokens(169429, 127861, 39936, 0, 1632), 3, { models: [{ model: 'grok-4.7-build', tokens: tokens(169429, 127861, 39936, 0, 1632) }], wakes: 3, incomplete: { turns: 2, tokens: tokens(83391, 52791, 30000, 0, 600) }, cost: { amount: 0.15309, currency: 'USD', observed_at: '2026-12-26T20:58:00Z', partial: true }, subagents: { ...calls(6, 67052), turns: 0, apart: calls(6, 67052) } }),
     family: { totals: totals(tokens(169429, 127861, 39936, 0, 1632), 3, { wakes: 3, subagents: { ...calls(6, 67052), turns: 0, apart: calls(6, 67052) } }), sessions: 1, reporting_sessions: 1, cost_reporting_sessions: 1, truncated: false },
+    retention: { supported: false, requested: 'inherit', attached_request: null },
+  },
   'codex-approx': {
     session_id: 'codex-approx', source: 'codex', context: { used: 51200, size: 258400, observed_at: '2026-12-26T20:59:00Z' },
     last_turn: { turn_id: 't14', outcome: 'cancelled', observed_at: '2026-12-26T20:59:00Z', usage: { source: 'codex', tokens: tokens(51200, 2400, 48000, 0, 800), models: [{ model: 'gpt-5.2-codex', tokens: tokens(51200, 2400, 48000, 0, 800) }], precision: 'approximate' } },

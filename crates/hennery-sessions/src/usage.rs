@@ -594,7 +594,10 @@ pub(crate) fn record_turn_in(
                     .approximate
                     .get_or_insert_with(Default::default)
                     .add(&record.tokens),
-                Precision::Incomplete => total.incomplete.get_or_insert_with(Default::default).add(&record.tokens),
+                Precision::Incomplete => total
+                    .incomplete
+                    .get_or_insert_with(Default::default)
+                    .add(&record.tokens),
             }
             add_cost(&mut stored, record.cost.as_ref(), ts);
             changed = true;
@@ -657,6 +660,7 @@ pub(crate) fn approximate_turn(agent: &str, root: &SubagentCalls, children: Opti
         models: Vec::new(),
         subagents: children,
         precision: Precision::Approximate,
+        cost: None,
     }
 }
 
