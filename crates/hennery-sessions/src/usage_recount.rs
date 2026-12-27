@@ -33,6 +33,11 @@ pub const PROGRESS_EVERY: u64 = 10_000;
 /// The idle carried a summary (`usage` or a quota count) that does not
 /// count: unknown, as on #531.
 pub const UNKNOWN_INVALID_SUMMARY: &str = "idle with an invalid count";
+/// The idle's only count is a quota the host does not trust for this
+/// session (a Claude session run through the user's own CLI): live, the
+/// turn ended without a count, and so it stays.
+pub const UNKNOWN_UNTRUSTED_SUMMARY: &str =
+    "idle with a quota count the host does not trust (Claude through the user's own CLI)";
 /// A steered segment of the turn ended with no count, so the segments do
 /// not add up: unknown, as the host leaves such a turn.
 pub const UNKNOWN_SEGMENT_UNCOUNTED: &str = "a steered segment without a count";
@@ -114,6 +119,8 @@ struct Acc {
     summary: bool,
     /// A root idle of the turn carried no count: the segments do not add up.
     uncounted_segment: bool,
+    /// A root idle's only count is a quota the host does not trust here.
+    untrusted_summary: bool,
     sum: TurnSum,
     seen: bool,
     replayed: bool,
@@ -224,8 +231,22 @@ fn recount_session(
     if candidates.is_empty() {
         return Ok(None);
     }
+    // The host trusts a Claude idle's `_meta.quota` for claude-agent-acp's
+    // own CLI only, not for the user's (`ClaudeOwnCli`), whose counts it
+    // stores with source `acp`. The stored data does not name the profile;
+    // the counted turns tell it when there are any. Without one the quota
+    // is trusted: the documented limitation.
+    let own_cli = agent == "claude"
+        && conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND usage IS NOT NULL
+                            AND json_extract(usage, '$.source') = 'acp')
+                AND NOT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND usage IS NOT NULL
+                            AND json_extract(usage, '$.source') = 'claude')",
+            params![owner, id],
+            |r| r.get::<_, bool>(0),
+        )?;
     let (source, verified) = match agent {
-        "claude" => ("claude", true),
+        "claude" if !own_cli => ("claude", true),
         "codex" => ("codex", true),
         _ => ("acp", false),
     };
@@ -302,6 +323,9 @@ fn recount_session(
                     // incomplete, so a later count is never the turn's.
                     if idle_has_summary(update) {
                         acc.summary = true;
+                        if !verified && update.get("usage").is_none_or(serde_json::Value::is_null) {
+                            acc.untrusted_summary = true;
+                        }
                     } else {
                         acc.uncounted_segment = true;
                     }
@@ -417,6 +441,7 @@ fn verdict(acc: Acc, agent: &str) -> Verdict {
         return match acc.sum.usage.filter(|u| !acc.sum.incomplete && u.valid()) {
             Some(usage) => Verdict::Count(Box::new(usage), children, Precision::Exact),
             None if acc.uncounted_segment => Verdict::Unknown(UNKNOWN_SEGMENT_UNCOUNTED),
+            None if acc.untrusted_summary => Verdict::Unknown(UNKNOWN_UNTRUSTED_SUMMARY),
             None => Verdict::Unknown(UNKNOWN_INVALID_SUMMARY),
         };
     }

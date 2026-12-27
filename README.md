@@ -869,7 +869,10 @@ the default place, give `--data-dir <dir>` right after `admin`.
   count is used where it exists; a turn without one gets the sum of its
   model calls, marked approximate (`~`) in the panel, which may be low for
   an interrupted turn. `--session <id>` limits it to one session; for a
-  collector not in the default place, give `--data-dir <dir>`.
+  collector not in the default place, give `--data-dir <dir>`. A Claude
+  session run through your own `claude` CLI, with no turn counted at all,
+  is read as if run through claude-agent-acp's: its quota count is taken
+  as the turn's, which the collector itself would not have done.
 
   <!-- check: recount-usage -->
   ```sh

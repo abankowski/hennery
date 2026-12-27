@@ -186,7 +186,16 @@ staged calls are carried over, not recomputed.
 <id>]` fills the ended turns of Codex and Claude sessions over ACP v2 that
 were stored without a count by a collector of 0.18.1 to 0.19.0, from the
 `acp_update` events it kept: the idle's `token_count` first, the approximate
-sum only without it, with the same mark; child sessions are not created. A
+sum only without it, with the same mark; child sessions are not created.
+The host trusts a Claude idle's `_meta.quota` only for the profile that
+runs claude-agent-acp's own CLI, not for a Claude session run through the
+user's own CLI, whose counts it stores with source `acp`; the stored data
+does not name the profile, so the command reads it from the session's
+counted turns (any with source `acp` and none with `claude` means the
+user's CLI: the quota is not trusted and the turn stays without a count,
+as it did live, with that reason) and, for a Claude session with no
+counted turn at all, trusts the quota as for the agent's own CLI: a
+limitation, since such a session's quota may be another account's. A
 preview unless `--write`: the database is opened read-only, no migration
 runs, no byte of the database or its WAL changes; beside a WAL, SQLite's
 `-shm` index may be created or rewritten, as by any reader, and without

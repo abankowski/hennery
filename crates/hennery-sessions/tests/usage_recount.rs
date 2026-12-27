@@ -133,6 +133,14 @@ fn codex_turn() -> Box<TurnUsage> {
         cost: None,
     })
 }
+/// A count the host stored for a Claude session run through its own CLI:
+/// the profile the host does not trust `_meta.quota` for, so the count is
+/// the idle's standard `usage` and the source is `acp`.
+fn own_cli_turn() -> Box<TurnUsage> {
+    let mut turn = codex_turn();
+    turn.source = "acp".into();
+    turn
+}
 fn run(raw: &mut Connection, write: bool, session: Option<&str>) -> Report {
     usage_recount::recount(
         raw,
@@ -526,6 +534,76 @@ fn an_unknown_field_of_the_stored_totals_survives_the_write() {
     let json: Value = serde_json::from_str(&stored).unwrap();
     assert_eq!(json["from_the_future"], json!({"a":1}), "{stored}");
     assert_eq!(json["tokens"]["total_tokens"], 43093);
+}
+
+/// The host trusts a Claude idle's `_meta.quota` only for the profile that
+/// runs claude-agent-acp's own CLI, not for one run through the user's
+/// own (`ClaudeOwnCli`, stored with source `acp`). The stored rows tell
+/// the profile when any turn was counted: a session whose counted turns
+/// say `acp` is read as the host read it, from the standard `usage` only.
+/// A quota idle is still a summary (the live path marks it so too), so
+/// the turn stays without a count, with the reason, never approximated
+/// from the root's calls and never counted from the quota. With no
+/// counted turn to tell by, the quota is trusted (the documented
+/// limitation).
+#[test]
+fn a_claude_session_run_through_its_own_cli_is_read_as_the_host_read_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    let claude_quota = idle_json(
+        json!({"_meta":{"quota":{"token_count":quota(43093),"model_usage":[{"model":"claude-opus-5-5","token_count":quota(43093)}]}}}),
+    );
+    for (id, counted) in [("own", own_cli_turn()), ("acp", codex_turn())] {
+        seed(&store, id, "claude", &format!("root-{id}"));
+        start(&store, id, &format!("{id}-a"), 2);
+        stored_update(
+            &raw,
+            &owner,
+            id,
+            3,
+            &format!("root-{id}"),
+            Some(&format!("{id}-a")),
+            false,
+            call_json(5000),
+        );
+        stored_update(
+            &raw,
+            &owner,
+            id,
+            4,
+            &format!("root-{id}"),
+            Some(&format!("{id}-a")),
+            false,
+            claude_quota.clone(),
+        );
+        end(&store, &raw, id, &format!("{id}-a"), 5, None);
+        start(&store, id, &format!("{id}-b"), 6);
+        let mut counted = counted;
+        if id == "acp" {
+            counted.source = "claude".into();
+        }
+        end(&store, &raw, id, &format!("{id}-b"), 7, Some(counted));
+    }
+    drop(store);
+    let report = run(&mut raw, true, None);
+    let by_id = |id: &str| report.sessions.iter().find(|s| s.id == id).unwrap();
+    assert_eq!(
+        (by_id("own").exact, by_id("own").approximate),
+        (0, 0),
+        "own CLI: the quota is not trusted"
+    );
+    assert_eq!(
+        by_id("own").unknown,
+        [(usage_recount::UNKNOWN_UNTRUSTED_SUMMARY, 1)].into_iter().collect()
+    );
+    assert_eq!(turn_usage(&raw, "own-a"), None, "unknown live, unknown now");
+    assert_eq!(
+        (by_id("acp").exact, by_id("acp").approximate),
+        (1, 0),
+        "claude-agent-acp's CLI: the quota is the count"
+    );
+    assert_eq!(turn_usage(&raw, "acp-a").map(|u| u.tokens.total_tokens), Some(43093));
 }
 
 /// A stored total above its rows is a loss a rebuild would make: the
