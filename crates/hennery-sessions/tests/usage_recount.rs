@@ -1,0 +1,544 @@
+//! `recount`: the turns stored without a count, read from the events the
+//! database already holds (turns without a summary, 2026-12-27). The
+//! fixtures put the `acp_update` events in the table directly, as a
+//! collector from before the feature stored them, so the live path counts
+//! nothing and the turn ends without a count.
+use hennery_proto::{
+    frames::{Indexed, SessionBody, TurnOutcome},
+    usage::*,
+};
+use hennery_sessions::store::Store;
+use hennery_sessions::usage_recount::{self, Progress, RecountOptions, Report};
+use rusqlite::{Connection, params};
+use serde_json::{Value, json};
+use std::path::Path;
+
+fn open(dir: &Path) -> (Store, Connection) {
+    let db = dir.join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    let raw = Connection::open(&db).unwrap();
+    (store, raw)
+}
+fn seed(store: &Store, id: &str, agent: &str, root: &str) {
+    store.create_session(id, "host", agent, "/tmp", "hat", None).unwrap();
+    started(store, id, 1, root);
+}
+fn started(store: &Store, id: &str, seq: u64, root: &str) {
+    let mut body = SessionBody::session_started("start", root);
+    if let SessionBody::SessionStarted { indexed, .. } = &mut body {
+        indexed.acp_protocol = Some(2);
+    }
+    store.ingest(id, seq, &body).unwrap();
+}
+fn start(store: &Store, id: &str, turn: &str, seq: u64) {
+    assert!(
+        store
+            .open_turn(id, turn, &[json!({"type":"text","text":"test"})])
+            .unwrap()
+    );
+    store
+        .ingest(
+            id,
+            seq,
+            &SessionBody::TurnStarted {
+                request_id: turn.into(),
+                turn_id: turn.into(),
+            },
+        )
+        .unwrap();
+}
+/// The host's `turn_ended`; the idle that settled the session's activity
+/// was stored directly (`stored_update`), so the activity is settled here.
+fn end(store: &Store, raw: &Connection, id: &str, turn: &str, seq: u64, usage: Option<Box<TurnUsage>>) {
+    store
+        .ingest(
+            id,
+            seq,
+            &SessionBody::TurnEnded {
+                turn_id: turn.into(),
+                outcome: TurnOutcome::Completed,
+                stop_reason: None,
+                error: None,
+                usage,
+            },
+        )
+        .unwrap();
+    raw.execute("UPDATE sessions SET activity='idle' WHERE id=?1", [id])
+        .unwrap();
+}
+/// An `acp_update` as an older collector stored it: in the table, unread.
+fn stored_update(
+    raw: &Connection,
+    owner: &str,
+    id: &str,
+    seq: u64,
+    session: &str,
+    turn: Option<&str>,
+    early: bool,
+    update: Value,
+) {
+    let body = SessionBody::AcpUpdate {
+        indexed: Indexed {
+            turn_id: turn.map(str::to_string),
+            early,
+            ..Default::default()
+        },
+        payload: json!({"sessionId":session,"update":update}),
+    };
+    raw.execute(
+        "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id) VALUES (?1, ?2, 'acp_update', ?3, '2026-12-20T10:00:00Z', ?4)",
+        params![id, seq as i64, serde_json::to_string(&body).unwrap(), owner],
+    )
+    .unwrap();
+}
+fn call_json(total: u64) -> Value {
+    json!({"sessionUpdate":"token_usage","usage":{"totalTokens":total,"inputTokens":total - 100,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":100,"thoughtTokens":0}})
+}
+fn quota(total: u64) -> Value {
+    json!({"totalTokens":total,"inputTokens":316,"cachedInputTokens":total - 341,"cacheWriteInputTokens":0,"outputTokens":25,"reasoningOutputTokens":0})
+}
+fn idle_json(extra: Value) -> Value {
+    let mut body = json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[]});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    body
+}
+fn codex_idle(total: u64) -> Value {
+    idle_json(
+        json!({"_meta":{"quota":{"token_count":quota(total),"model_usage":[{"model":"gpt-5.2-codex","token_count":quota(total)}]}}}),
+    )
+}
+fn null_idle() -> Value {
+    idle_json(json!({"_meta":{"quota":{"token_count":null,"model_usage":[]}}}))
+}
+fn codex_turn() -> Box<TurnUsage> {
+    let count = TokenUsage {
+        input_tokens: 316,
+        output_tokens: 25,
+        total_tokens: 43093,
+        cache_read_tokens: Some(42752),
+        cache_write_tokens: Some(0),
+    };
+    Box::new(TurnUsage {
+        source: "codex".into(),
+        tokens: count.clone(),
+        models: vec![ModelUsage {
+            model: "gpt-5.2-codex".into(),
+            tokens: count,
+        }],
+        subagents: None,
+        precision: Precision::Exact,
+    })
+}
+fn run(raw: &mut Connection, write: bool, session: Option<&str>) -> Report {
+    usage_recount::recount(
+        raw,
+        &RecountOptions {
+            write,
+            session: session.map(str::to_string),
+        },
+        &mut |_: Progress| {},
+    )
+    .unwrap()
+}
+fn turn_usage(raw: &Connection, turn: &str) -> Option<TurnUsage> {
+    raw.query_row("SELECT usage FROM turns WHERE turn_id=?1", [turn], |r| {
+        r.get::<_, Option<String>>(0)
+    })
+    .unwrap()
+    .map(|s| serde_json::from_str(&s).unwrap())
+}
+
+/// A session of three turns: A ended with a quota idle and no count stored
+/// (before #531), B interrupted with calls and a null quota, C counted at
+/// the time. The preview says what would be recovered and writes nothing;
+/// the write fills A exact and B approximate, and the session's totals are
+/// the sum of its three turns.
+#[test]
+fn a_quota_idle_recovers_an_exact_count_and_calls_an_approximate_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "a", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("a"), false, call_json(43093));
+    stored_update(&raw, &owner, "s", 4, "root", Some("a"), false, codex_idle(43093));
+    end(&store, &raw, "s", "a", 5, None);
+    start(&store, "s", "b", 6);
+    stored_update(&raw, &owner, "s", 7, "root", Some("b"), false, call_json(5000));
+    stored_update(&raw, &owner, "s", 8, "root", Some("b"), false, null_idle());
+    stored_update(&raw, &owner, "s", 9, "root", Some("b"), false, call_json(3000));
+    end(&store, &raw, "s", "b", 10, None);
+    start(&store, "s", "c", 11);
+    end(&store, &raw, "s", "c", 12, Some(codex_turn()));
+    let before = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!((before.turns, before.reported_turns), (3, 1));
+    drop(store);
+
+    let report = run(&mut raw, false, None);
+    assert!(!report.written);
+    assert_eq!(
+        (
+            report.sessions_scanned,
+            report.exact(),
+            report.approximate(),
+            report.unknown()
+        ),
+        (1, 1, 1, 0)
+    );
+    assert_eq!(report.sessions[0].candidates, 2);
+    assert_eq!(turn_usage(&raw, "a"), None);
+    assert_eq!(turn_usage(&raw, "b"), None);
+
+    let report = run(&mut raw, true, None);
+    assert!(report.written);
+    assert_eq!((report.exact(), report.approximate(), report.skipped()), (1, 1, 0));
+    let a = turn_usage(&raw, "a").unwrap();
+    assert_eq!(
+        (a.tokens.total_tokens, a.precision, a.models.len()),
+        (43093, Precision::Exact, 1)
+    );
+    assert_eq!(a.tokens.cache_read_tokens, Some(42752));
+    let b = turn_usage(&raw, "b").unwrap();
+    assert_eq!((b.tokens.total_tokens, b.precision), (8000, Precision::Approximate));
+    assert!(b.models.is_empty() && b.subagents.is_none());
+    drop(raw);
+    let store = Store::open(&dir.path().join("hennery.db")).unwrap();
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 43093 + 8000 + 43093);
+    assert_eq!((u.session.turns, u.session.reported_turns), (3, 3));
+    assert_eq!(u.session.models[0].tokens.total_tokens, 2 * 43093);
+    let approximate = u.session.approximate.as_ref().unwrap();
+    assert_eq!((approximate.turns, approximate.tokens.total_tokens), (1, 8000));
+    assert!(!u.session.partial);
+    assert!(u.session.reports_calls);
+    // Rebuilt from the rows: the first counted turn is A now, not C.
+    assert!(u.session.since.as_deref().unwrap() <= before.since.as_deref().unwrap());
+}
+
+#[test]
+fn a_second_run_adds_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "a", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("a"), false, codex_idle(43093));
+    end(&store, &raw, "s", "a", 4, None);
+    drop(store);
+    run(&mut raw, true, None);
+    let totals = |raw: &Connection| -> String {
+        raw.query_row("SELECT usage_totals FROM sessions WHERE id='s'", [], |r| r.get(0))
+            .unwrap()
+    };
+    let once = (totals(&raw), turn_usage(&raw, "a"));
+    let report = run(&mut raw, true, None);
+    assert_eq!((report.sessions_scanned, report.exact()), (0, 0));
+    assert_eq!((totals(&raw), turn_usage(&raw, "a")), once);
+}
+
+/// The agent's session id changes at a resume: the root of a turn is the id
+/// the `session_started` before it announced, so the old turn's calls are
+/// the root's and the new turn's child is the only child.
+#[test]
+fn the_root_of_an_old_turn_is_the_session_started_before_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "a");
+    start(&store, "s", "t1", 2);
+    stored_update(&raw, &owner, "s", 3, "a", Some("t1"), false, call_json(5000));
+    end(&store, &raw, "s", "t1", 4, None);
+    started(&store, "s", 5, "b");
+    start(&store, "s", "t2", 6);
+    stored_update(&raw, &owner, "s", 7, "b", Some("t2"), false, call_json(7000));
+    stored_update(&raw, &owner, "s", 8, "c", Some("t2"), false, call_json(2000));
+    end(&store, &raw, "s", "t2", 9, None);
+    drop(store);
+    let report = run(&mut raw, true, None);
+    assert_eq!((report.exact(), report.approximate(), report.unknown()), (0, 2, 0));
+    let t1 = turn_usage(&raw, "t1").unwrap();
+    assert_eq!((t1.tokens.total_tokens, t1.subagents.is_none()), (5000, true));
+    let t2 = turn_usage(&raw, "t2").unwrap();
+    assert_eq!(t2.tokens.total_tokens, 7000);
+    let sub = t2.subagents.unwrap();
+    assert_eq!(
+        (sub.calls, sub.tokens.total_tokens, sub.counted),
+        (1, 2000, SubagentCounted::Apart)
+    );
+    assert_eq!(report.sessions[0].subagent_calls, 1);
+    assert!(!report.sessions[0].subagents_counted_live);
+}
+
+/// Session X was stored by a collector without the subagent feature: its
+/// calls are filled once, on the turn and in the totals. Session Y's calls
+/// were counted live (`reports_calls`): the count is filled, the subagent
+/// totals are not touched.
+#[test]
+fn subagents_are_filled_once_and_never_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "x", "codex", "root");
+    start(&store, "x", "x-t1", 2);
+    stored_update(&raw, &owner, "x", 3, "sub", Some("x-t1"), false, call_json(2000));
+    stored_update(&raw, &owner, "x", 4, "root", Some("x-t1"), false, codex_idle(43093));
+    end(&store, &raw, "x", "x-t1", 5, None);
+    seed(&store, "y", "codex", "root");
+    start(&store, "y", "y-t1", 2);
+    // Live: the child's call is staged by this collector…
+    store
+        .ingest(
+            "y",
+            3,
+            &SessionBody::AcpUpdate {
+                indexed: Indexed {
+                    turn_id: Some("y-t1".into()),
+                    ..Default::default()
+                },
+                payload: json!({"sessionId":"sub","update":call_json(2000)}),
+            },
+        )
+        .unwrap();
+    // …the idle was stored but the host sent no count (an older host).
+    stored_update(&raw, &owner, "y", 4, "root", Some("y-t1"), false, codex_idle(43093));
+    end(&store, &raw, "y", "y-t1", 5, None);
+    let y_before = store.session_usage("y").unwrap().unwrap().session;
+    assert!(y_before.reports_calls);
+    assert_eq!(
+        y_before
+            .subagents
+            .as_ref()
+            .unwrap()
+            .unknown
+            .as_ref()
+            .unwrap()
+            .tokens
+            .total_tokens,
+        2000
+    );
+    drop(store);
+    let report = run(&mut raw, true, None);
+    assert_eq!(report.exact(), 2);
+    let store = Store::open(&dir.path().join("hennery.db")).unwrap();
+    let x = store.session_usage("x").unwrap().unwrap();
+    let x_turn = x.last_turn.as_ref().unwrap().usage.as_ref().unwrap();
+    assert_eq!(x_turn.subagents.as_ref().unwrap().tokens.total_tokens, 2000);
+    assert_eq!(x_turn.subagents.as_ref().unwrap().counted, SubagentCounted::Apart);
+    let x_sub = x.session.subagents.as_ref().unwrap();
+    assert_eq!(
+        (
+            x_sub.calls,
+            x_sub.turns,
+            x_sub.apart.as_ref().unwrap().tokens.total_tokens
+        ),
+        (1, 1, 2000)
+    );
+    assert!(x.session.reports_calls);
+    let y = store.session_usage("y").unwrap().unwrap();
+    let y_turn = y.last_turn.as_ref().unwrap().usage.as_ref().unwrap();
+    assert_eq!(y_turn.tokens.total_tokens, 43093);
+    assert!(y_turn.subagents.is_none());
+    assert_eq!(y.session.subagents, y_before.subagents);
+    let y_report = report.sessions.iter().find(|s| s.id == "y").unwrap();
+    assert!(y_report.subagents_counted_live);
+    assert_eq!(y_report.subagent_calls, 1);
+}
+
+#[test]
+fn an_invalid_summary_and_early_replays_stay_unknown_with_reasons() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "bad", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("bad"), false, call_json(5000));
+    stored_update(
+        &raw,
+        &owner,
+        "s",
+        4,
+        "root",
+        Some("bad"),
+        false,
+        idle_json(json!({"usage":{"totalTokens":1,"inputTokens":5,"outputTokens":5}})),
+    );
+    end(&store, &raw, "s", "bad", 5, None);
+    start(&store, "s", "replayed", 6);
+    stored_update(&raw, &owner, "s", 7, "root", Some("replayed"), true, call_json(5000));
+    end(&store, &raw, "s", "replayed", 8, None);
+    start(&store, "s", "empty", 9);
+    end(&store, &raw, "s", "empty", 10, None);
+    drop(store);
+    let report = run(&mut raw, true, None);
+    assert_eq!((report.exact(), report.approximate(), report.unknown()), (0, 0, 3));
+    let unknown = &report.sessions[0].unknown;
+    assert_eq!(unknown[usage_recount::UNKNOWN_INVALID_SUMMARY], 1);
+    assert_eq!(unknown[usage_recount::UNKNOWN_REPLAYED_ONLY], 1);
+    assert_eq!(unknown[usage_recount::UNKNOWN_NO_EVENTS], 1);
+    for turn in ["bad", "replayed", "empty"] {
+        assert_eq!(turn_usage(&raw, turn), None, "{turn}");
+    }
+}
+
+/// A stored total above its rows is a loss the rebuild would make: the
+/// session is skipped whole, with the reason, and its turns stay as they are.
+#[test]
+fn a_session_whose_totals_exceed_its_turns_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "a", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("a"), false, codex_idle(43093));
+    end(&store, &raw, "s", "a", 4, None);
+    start(&store, "s", "c", 5);
+    end(&store, &raw, "s", "c", 6, Some(codex_turn()));
+    drop(store);
+    raw.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.tokens.total_tokens',1000000) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    let preview = run(&mut raw, false, None);
+    assert_eq!(preview.skipped(), 1);
+    let report = run(&mut raw, true, None);
+    assert_eq!((report.skipped(), report.exact()), (1, 0));
+    assert!(report.sessions[0].skipped.as_deref().unwrap().contains("exceed"));
+    assert_eq!(turn_usage(&raw, "a"), None);
+    let total: i64 = raw
+        .query_row(
+            "SELECT json_extract(usage_totals,'$.tokens.total_tokens') FROM sessions WHERE id='s'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(total, 1_000_000);
+}
+
+/// `--session` limits the scan; a deleted session and an ACP v1 session
+/// are not scanned at all.
+#[test]
+fn the_scope_is_one_session_or_every_live_v2_session() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    for id in ["s1", "s2", "v1", "gone"] {
+        store.create_session(id, "host", "codex", "/tmp", "hat", None).unwrap();
+        let mut body = SessionBody::session_started("start", "root");
+        if let SessionBody::SessionStarted { indexed, .. } = &mut body {
+            indexed.acp_protocol = Some(if id == "v1" { 1 } else { 2 });
+        }
+        store.ingest(id, 1, &body).unwrap();
+        start(&store, id, &format!("{id}-t"), 2);
+        stored_update(
+            &raw,
+            &owner,
+            id,
+            3,
+            "root",
+            Some(&format!("{id}-t")),
+            false,
+            codex_idle(43093),
+        );
+        end(&store, &raw, id, &format!("{id}-t"), 4, None);
+    }
+    store.ingest("gone", 5, &SessionBody::SessionClosed).unwrap();
+    assert!(matches!(
+        store.delete_session("gone", None).unwrap(),
+        hennery_sessions::store::Deletion::Done { .. }
+    ));
+    drop(store);
+    let one = run(&mut raw, false, Some("s1"));
+    assert_eq!(one.sessions_scanned, 1);
+    assert_eq!(one.sessions[0].id, "s1");
+    let all = run(&mut raw, false, None);
+    let ids: Vec<&str> = all.sessions.iter().map(|s| s.id.as_str()).collect();
+    assert_eq!(ids, ["s1", "s2"]);
+}
+
+/// 200 000 events on 400 sessions: the pass is one cursor per session and
+/// the accumulators are per candidate turn, so the time is linear and the
+/// memory flat. Prints the elapsed time for the record.
+#[test]
+#[ignore]
+fn two_hundred_thousand_events_in_bounded_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    let sessions = 400u64;
+    let turns = 25u64;
+    for s in 0..sessions {
+        let id = format!("s{s}");
+        seed(&store, &id, "codex", "root");
+        let mut seq = 2;
+        for t in 0..turns {
+            let turn = format!("{id}-t{t}");
+            start(&store, &id, &turn, seq);
+            end(&store, &raw, &id, &turn, seq + 1, None);
+            seq += 2;
+        }
+    }
+    raw.execute_batch("BEGIN").unwrap();
+    {
+        let mut insert = raw
+            .prepare("INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id) VALUES (?1, ?2, 'acp_update', ?3, '2026-12-20T10:00:00Z', ?4)")
+            .unwrap();
+        for s in 0..sessions {
+            let id = format!("s{s}");
+            let mut seq = 1000i64;
+            for t in 0..turns {
+                let turn = format!("{id}-t{t}");
+                for c in 0..19u64 {
+                    let body = SessionBody::AcpUpdate {
+                        indexed: Indexed {
+                            turn_id: Some(turn.clone()),
+                            ..Default::default()
+                        },
+                        payload: json!({"sessionId":"root","update":call_json(1000 + c)}),
+                    };
+                    insert
+                        .execute(params![id, seq, serde_json::to_string(&body).unwrap(), owner])
+                        .unwrap();
+                    seq += 1;
+                }
+                let body = SessionBody::AcpUpdate {
+                    indexed: Indexed {
+                        turn_id: Some(turn.clone()),
+                        ..Default::default()
+                    },
+                    payload: json!({"sessionId":"root","update":if t % 2 == 0 { codex_idle(43093) } else { null_idle() }}),
+                };
+                insert
+                    .execute(params![id, seq, serde_json::to_string(&body).unwrap(), owner])
+                    .unwrap();
+                seq += 1;
+            }
+        }
+    }
+    raw.execute_batch("COMMIT").unwrap();
+    drop(store);
+    let started = std::time::Instant::now();
+    let mut progress = 0u64;
+    let report = usage_recount::recount(
+        &mut raw,
+        &RecountOptions {
+            write: true,
+            session: None,
+        },
+        &mut |p| {
+            if let Progress::Events(n) = p {
+                progress = n;
+            }
+        },
+    )
+    .unwrap();
+    let elapsed = started.elapsed();
+    assert_eq!(report.events_read, sessions * turns * 20);
+    assert_eq!(report.sessions_scanned, sessions);
+    assert_eq!(report.exact(), sessions * (turns / 2 + 1));
+    assert_eq!(report.approximate(), sessions * (turns / 2));
+    assert!(progress >= 190_000, "{progress}");
+    eprintln!("recount of {} events in {elapsed:?}", report.events_read);
+}
