@@ -494,3 +494,33 @@ fn recompute_keeps_wakes_incomplete_and_cost_sums_and_never_lowers_them() {
     assert_eq!(kept.cost.as_ref().map(|c| c.amount), Some(0.5));
     assert_eq!(kept.models.len(), after.models.len());
 }
+
+/// A field in the stored totals this collector does not know (a newer
+/// collector's, after a downgrade) survives a live update of the row: the
+/// row is read and written whole, never trimmed to the known fields.
+#[test]
+fn an_unknown_field_of_the_stored_totals_survives_a_live_update() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    end(&store, "s", "t1", 3, Some(codex_turn()), TurnOutcome::Completed);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.from_the_future',json('{\"a\":1}')) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    start(&store, "s", "t2", 4);
+    call(&store, "s", 5, "sub", Some("t2"), 2000);
+    end(&store, "s", "t2", 6, Some(codex_turn()), TurnOutcome::Completed);
+    assert!(store.recompute_usage_totals("s", None).unwrap().applied);
+    let raw: String = conn
+        .query_row("SELECT usage_totals FROM sessions WHERE id='s'", [], |r| r.get(0))
+        .unwrap();
+    let json: Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(json["from_the_future"], json!({"a":1}), "{raw}");
+    assert_eq!(json["tokens"]["total_tokens"], 2 * 43093);
+}
+
