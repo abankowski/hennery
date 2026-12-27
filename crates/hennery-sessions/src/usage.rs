@@ -309,11 +309,13 @@ pub(crate) fn observe_update_in(
         params![owner, id],
         |r| r.get(0),
     )?;
-    let child = payload
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .zip(root.as_deref())
-        .is_some_and(|(session, root)| session != root);
+    // The recount's rule: an update that names no session, or one before
+    // any root is known, is neither the root's nor a child's; skipped,
+    // never guessed.
+    let Some((session, root)) = payload.get("sessionId").and_then(Value::as_str).zip(root.as_deref()) else {
+        return Ok(());
+    };
+    let child = session != root;
     if idle {
         if child || !idle_has_summary(update) {
             return Ok(());

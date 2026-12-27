@@ -169,7 +169,10 @@ turn, marked `precision: approximate` on the turn and added to
 `UsageTotals.approximate` (`turns`, `tokens`) of the session and the family.
 The sum is used only when the idle gave no number: an idle with a count
 discards it, and an idle whose `usage` is there but invalid leaves the turn
-unknown, as before. A root call between turns counts nowhere. A turn whose
+unknown, as before. A root call between turns counts nowhere. An update
+that names no `sessionId`, or one before the session announced its agent
+session id, is neither the root's nor a child's: skipped, never guessed
+(the same rule as the recount's). A turn whose
 exact count arrives late replaces its approximate one, never the reverse.
 A subagent's calls stay in `subagents`. An approximate count can be low: an
 interrupted turn's model call in flight may never report, so the UI keeps
