@@ -606,6 +606,146 @@ fn a_claude_session_run_through_its_own_cli_is_read_as_the_host_read_it() {
     assert_eq!(turn_usage(&raw, "acp-a").map(|u| u.tokens.total_tokens), Some(43093));
 }
 
+/// A second `--write` changes nothing, for every profile: the turns it
+/// filled are no candidates, the turns it left stay left for the same
+/// reason. An approximation is no evidence of the profile (only exact
+/// counts tell it), and it carries the recognised source (`acp` for a
+/// Claude session through the user's own CLI), so the second run reads
+/// the session as the first did.
+#[test]
+fn a_second_write_changes_nothing_for_claude_its_own_cli_and_codex() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    let quota_idle = codex_idle(43093);
+    for (id, agent, counted_source) in [
+        ("cl", "claude", "claude"),
+        ("own", "claude", "acp"),
+        ("cx", "codex", "codex"),
+    ] {
+        let root = format!("root-{id}");
+        seed(&store, id, agent, &root);
+        // a: a root call and a quota idle; b: a root call and no idle at all (interrupted); c: counted at the time.
+        start(&store, id, &format!("{id}-a"), 2);
+        stored_update(
+            &raw,
+            &owner,
+            id,
+            3,
+            &root,
+            Some(&format!("{id}-a")),
+            false,
+            call_json(5000),
+        );
+        stored_update(
+            &raw,
+            &owner,
+            id,
+            4,
+            &root,
+            Some(&format!("{id}-a")),
+            false,
+            quota_idle.clone(),
+        );
+        end(&store, &raw, id, &format!("{id}-a"), 5, None);
+        start(&store, id, &format!("{id}-b"), 6);
+        stored_update(
+            &raw,
+            &owner,
+            id,
+            7,
+            &root,
+            Some(&format!("{id}-b")),
+            false,
+            call_json(3000),
+        );
+        end(&store, &raw, id, &format!("{id}-b"), 8, None);
+        start(&store, id, &format!("{id}-c"), 9);
+        let mut counted = codex_turn();
+        counted.source = counted_source.into();
+        end(&store, &raw, id, &format!("{id}-c"), 10, Some(counted));
+    }
+    drop(store);
+    let first = run(&mut raw, true, None);
+    let by_id = |report: &Report, id: &str| -> (u64, u64, u64) {
+        let s = report.sessions.iter().find(|s| s.id == id).unwrap();
+        (s.exact, s.approximate, s.unknown.values().sum())
+    };
+    assert_eq!(by_id(&first, "cl"), (1, 1, 0));
+    assert_eq!(
+        by_id(&first, "own"),
+        (0, 1, 1),
+        "the quota is not trusted, b is approximated"
+    );
+    assert_eq!(by_id(&first, "cx"), (1, 1, 0));
+    assert_eq!(
+        turn_usage(&raw, "own-b").unwrap().source,
+        "acp",
+        "the approximation keeps the recognised source"
+    );
+    assert_eq!(turn_usage(&raw, "cl-b").unwrap().source, "claude");
+    let snapshot = |raw: &Connection| -> Vec<(String, Option<String>, Option<String>)> {
+        raw.prepare("SELECT turn_id, usage, (SELECT usage_totals FROM sessions WHERE id = turns.session_id) FROM turns ORDER BY turn_id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap()
+    };
+    let after_first = snapshot(&raw);
+    let second = run(&mut raw, true, None);
+    assert_eq!(
+        second.sessions.len(),
+        1,
+        "only the session with a turn still without a count"
+    );
+    assert_eq!(by_id(&second, "own"), (0, 0, 1));
+    assert_eq!(
+        second.sessions[0].unknown,
+        [(usage_recount::UNKNOWN_UNTRUSTED_SUMMARY, 1)].into_iter().collect()
+    );
+    assert_eq!(snapshot(&raw), after_first, "the second run wrote nothing different");
+}
+
+/// codex-acp may send the idle of one turn end twice. An idle that
+/// follows an idle with no `running` in between is the same boundary: it
+/// replaces the earlier one instead of adding to it. When the two differ,
+/// the boundary cannot be told and the turn stays unknown with the reason.
+#[test]
+fn a_repeated_idle_of_one_boundary_replaces_the_earlier_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    let running = json!({"sessionUpdate":"state_update","state":"running","background":[]});
+    // a: the same idle twice.
+    start(&store, "s", "a", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("a"), false, codex_idle(1000));
+    stored_update(&raw, &owner, "s", 4, "root", Some("a"), false, codex_idle(1000));
+    end(&store, &raw, "s", "a", 5, None);
+    // b: two segments, a running between.
+    start(&store, "s", "b", 6);
+    stored_update(&raw, &owner, "s", 7, "root", Some("b"), false, codex_idle(1000));
+    stored_update(&raw, &owner, "s", 8, "root", Some("b"), false, running.clone());
+    stored_update(&raw, &owner, "s", 9, "root", Some("b"), false, codex_idle(500));
+    end(&store, &raw, "s", "b", 10, None);
+    // c: two different idles with nothing between: which boundary?
+    start(&store, "s", "c", 11);
+    stored_update(&raw, &owner, "s", 12, "root", Some("c"), false, codex_idle(1000));
+    stored_update(&raw, &owner, "s", 13, "root", Some("c"), false, codex_idle(700));
+    end(&store, &raw, "s", "c", 14, None);
+    drop(store);
+    let report = run(&mut raw, true, None);
+    assert_eq!((report.exact(), report.unknown()), (2, 1));
+    assert_eq!(turn_usage(&raw, "a").unwrap().tokens.total_tokens, 1000);
+    assert_eq!(turn_usage(&raw, "b").unwrap().tokens.total_tokens, 1500);
+    assert_eq!(turn_usage(&raw, "c"), None);
+    assert_eq!(
+        report.sessions[0].unknown,
+        [(usage_recount::UNKNOWN_AMBIGUOUS_BOUNDARY, 1)].into_iter().collect()
+    );
+}
+
 /// A stored total above its rows is a loss a rebuild would make: the
 /// session is skipped whole before anything is added, with the reason, and
 /// its turns stay as they are.

@@ -442,6 +442,124 @@ fn a_late_exact_count_is_refused_with_its_row_when_the_rebuild_would_lose_a_turn
     assert_eq!(store.session_usage("s").unwrap().unwrap().session, before);
 }
 
+/// An update that names no session is neither the root's nor a child's
+/// (the recount's rule): it is staged nowhere, as a count or as a
+/// summary. A root call with its `sessionId` still makes the turn.
+#[test]
+fn an_update_without_a_session_id_is_nobodys() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    let nameless = |seq: u64, update: Value| {
+        store
+            .ingest(
+                "s",
+                seq,
+                &SessionBody::AcpUpdate {
+                    indexed: Indexed {
+                        turn_id: Some("t1".into()),
+                        ..Default::default()
+                    },
+                    payload: json!({"update":update}),
+                },
+            )
+            .unwrap();
+    };
+    nameless(
+        3,
+        json!({"sessionUpdate":"token_usage","usage":{"totalTokens":9000,"inputTokens":8900,"outputTokens":100}}),
+    );
+    nameless(
+        4,
+        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","_meta":{"quota":{"token_count":{"totalTokens":77,"inputTokens":70,"outputTokens":7}}}}),
+    );
+    call(&store, "s", 5, ROOT, Some("t1"), 5000);
+    detach(&store, "s", 6);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(
+        (last(&u).precision, last(&u).tokens.total_tokens),
+        (Precision::Approximate, 5000)
+    );
+    assert_eq!(u.session.subagents, None);
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 5000);
+}
+
+/// The totals keep at most 32 model rows, the first 32 the live path saw.
+/// A rebuild sums the rows in `usage_at` order, so a row with an earlier
+/// `usage_at` than its arrival would push a stored model out: such a
+/// rebuild is refused with its reason and the totals stand. A late exact
+/// count keeps its row's `usage_at`, so the order the next rebuild sees is
+/// the order the live path saw.
+#[test]
+fn a_rebuild_that_would_lose_a_stored_model_is_refused_and_a_replacement_keeps_its_place() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    seed(&store, "s", "hat");
+    let model_turn = |i: usize| {
+        let mut turn = codex_turn();
+        turn.models[0].model = format!("model-{i:02}");
+        turn
+    };
+    for i in 0..33 {
+        let id = format!("t{i}");
+        start(&store, "s", &id, 2 + 2 * i as u64);
+        end(
+            &store,
+            "s",
+            &id,
+            3 + 2 * i as u64,
+            Some(model_turn(i)),
+            TurnOutcome::Completed,
+        );
+    }
+    let before = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!(before.models.len(), 32);
+    assert!(before.models.iter().any(|m| m.model == "model-31"));
+    assert!(
+        !before.models.iter().any(|m| m.model == "model-32"),
+        "the 33rd was dropped live"
+    );
+    assert!(
+        store.recompute_usage_totals("s").unwrap().applied,
+        "the same order: the same 32"
+    );
+    raw.execute(
+        "UPDATE turns SET usage_at='2000-01-01T00:00:00Z' WHERE turn_id='t32'",
+        [],
+    )
+    .unwrap();
+    let rebuilt = store.recompute_usage_totals("s").unwrap();
+    assert!(!rebuilt.applied);
+    assert!(rebuilt.reason.unwrap().contains("model"), "{rebuilt:?}");
+    assert_eq!(store.session_usage("s").unwrap().unwrap().session, before);
+
+    // A late exact count keeps the row's usage_at.
+    start(&store, "s", "late", 100);
+    call(&store, "s", 101, ROOT, Some("late"), 5000);
+    end(&store, "s", "late", 102, None, TurnOutcome::Cancelled);
+    let at = |raw: &rusqlite::Connection| -> String {
+        raw.query_row("SELECT usage_at FROM turns WHERE turn_id='late'", [], |r| r.get(0))
+            .unwrap()
+    };
+    let first = at(&raw);
+    raw.execute(
+        "UPDATE turns SET usage_at='2001-01-01T00:00:00Z' WHERE turn_id='late'",
+        [],
+    )
+    .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    store.ingest("s", 103, &late("late", model_turn(31))).unwrap();
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).precision, Precision::Exact);
+    assert_eq!(
+        at(&raw),
+        "2001-01-01T00:00:00Z",
+        "the replacement kept the row's place (first was {first})"
+    );
+}
+
 /// A stored total above the sum of the rows (old turns, a saturation) is
 /// never lowered: the rebuild stands aside.
 #[test]

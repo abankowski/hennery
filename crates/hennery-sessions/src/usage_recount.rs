@@ -120,12 +120,14 @@ impl Report {
 struct Acc {
     root: SubagentCalls,
     children: SubagentCalls,
-    summary: bool,
-    /// A root idle of the turn carried no count: the segments do not add up.
-    uncounted_segment: bool,
-    /// A root idle's only count is a quota the host does not trust here.
-    untrusted_summary: bool,
-    sum: TurnSum,
+    /// The root's idles, one per segment of the turn: an idle that follows
+    /// an idle with no other state between is the same boundary sent
+    /// again and replaces it.
+    idles: Vec<serde_json::Value>,
+    /// The last root state seen was an idle: the next idle is a repeat.
+    idle_open: bool,
+    /// Two idles of one boundary with different counts: not told apart.
+    ambiguous_boundary: bool,
     seen: bool,
     replayed: bool,
     root_id: Option<String>,
@@ -324,19 +326,22 @@ fn recount_session(
                         }
                     }
                 }
-                Some("state_update") if !child && update["state"] == "idle" => {
-                    // Every root idle is a segment of the turn, as for the
-                    // host's driver: one without a count makes the sum
-                    // incomplete, so a later count is never the turn's.
-                    if idle_has_summary(update) {
-                        acc.summary = true;
-                        if !verified && update.get("usage").is_none_or(serde_json::Value::is_null) {
-                            acc.untrusted_summary = true;
-                        }
-                    } else {
-                        acc.uncounted_segment = true;
+                Some("state_update") if !child => {
+                    if update["state"] != "idle" {
+                        acc.idle_open = false;
+                        continue;
                     }
-                    acc.sum.add(update, source, verified);
+                    // Every root idle is a segment of the turn, as for the
+                    // host's driver; one sent twice (no other state between)
+                    // is the same boundary and replaces the earlier one.
+                    if acc.idle_open {
+                        if acc.idles.last() != Some(update) {
+                            acc.ambiguous_boundary = true;
+                        }
+                        continue;
+                    }
+                    acc.idle_open = true;
+                    acc.idles.push(update.clone());
                 }
                 _ => {}
             }
@@ -357,7 +362,7 @@ fn recount_session(
     turns.sort_by(|a, b| a.0.cmp(&b.0));
     for (turn, acc) in turns {
         session.subagent_calls += acc.children.calls;
-        match verdict(acc, source) {
+        match verdict(acc, source, verified) {
             Verdict::Unknown(reason) => *session.unknown.entry(reason).or_default() += 1,
             Verdict::Count(mut usage, children, precision) => {
                 match precision {
@@ -436,7 +441,7 @@ fn recount_session(
     Ok(Some(session))
 }
 
-fn verdict(acc: Acc, source: &str) -> Verdict {
+fn verdict(acc: Acc, source: &str, verified: bool) -> Verdict {
     if !acc.seen {
         return Verdict::Unknown(UNKNOWN_NO_EVENTS);
     }
@@ -444,11 +449,32 @@ fn verdict(acc: Acc, source: &str) -> Verdict {
         return Verdict::Unknown(UNKNOWN_NO_ROOT);
     }
     let children = (acc.children.calls > 0).then_some(acc.children);
-    if acc.summary {
-        return match acc.sum.usage.filter(|u| !acc.sum.incomplete && u.valid()) {
+    if acc.ambiguous_boundary {
+        return Verdict::Unknown(UNKNOWN_AMBIGUOUS_BOUNDARY);
+    }
+    // The segments' idles, summed as the host's driver sums them: one
+    // without a count makes the sum incomplete, so a later count is never
+    // the turn's.
+    let mut summary = false;
+    let mut uncounted_segment = false;
+    let mut untrusted_summary = false;
+    let mut sum = TurnSum::default();
+    for idle in &acc.idles {
+        if idle_has_summary(idle) {
+            summary = true;
+            if !verified && idle.get("usage").is_none_or(serde_json::Value::is_null) {
+                untrusted_summary = true;
+            }
+        } else {
+            uncounted_segment = true;
+        }
+        sum.add(idle, source, verified);
+    }
+    if summary {
+        return match sum.usage.filter(|u| !sum.incomplete && u.valid()) {
             Some(usage) => Verdict::Count(Box::new(usage), children, Precision::Exact),
-            None if acc.uncounted_segment => Verdict::Unknown(UNKNOWN_SEGMENT_UNCOUNTED),
-            None if acc.untrusted_summary => Verdict::Unknown(UNKNOWN_UNTRUSTED_SUMMARY),
+            None if uncounted_segment => Verdict::Unknown(UNKNOWN_SEGMENT_UNCOUNTED),
+            None if untrusted_summary => Verdict::Unknown(UNKNOWN_UNTRUSTED_SUMMARY),
             None => Verdict::Unknown(UNKNOWN_INVALID_SUMMARY),
         };
     }
