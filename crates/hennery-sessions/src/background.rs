@@ -378,9 +378,11 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
             // The mirror of the child's own state; its list is the child's, not the root's.
             match u["state"]["state"].as_str() {
                 Some("running") => {
-                    // A run in progress has no outcome yet, whatever an earlier run's was.
+                    // A run in progress has no outcome yet, whatever an earlier run's
+                    // was; it is the new run, so a late list must not reset its end.
                     entry.status = "running".into();
                     entry.outcome = None;
+                    entry.closed = false;
                 }
                 Some("requires_action") => entry.status = "pending".into(),
                 Some("idle") => {
@@ -1261,6 +1263,24 @@ mod tests {
         assert_eq!(
             (summary["succeeded"].as_u64(), summary["unknown"].as_u64()),
             (Some(2), Some(0))
+        );
+    }
+
+    #[test]
+    fn a_rerun_that_ends_before_its_late_listing_keeps_its_outcome() {
+        let store = v2_session("claude");
+        update(&store, 2, listing("running", &["child"]));
+        update(&store, 3, child_state("child", "idle", Some("end_turn")));
+        assert!(finished(&update(&store, 4, listing("idle", &[]))).is_some());
+        // The next run: running, its end, and only then the list that names it.
+        update(&store, 5, child_state("child", "running", None));
+        update(&store, 6, child_state("child", "idle", Some("end_turn")));
+        assert!(finished(&update(&store, 7, listing("idle", &["child"]))).is_none());
+        let events = update(&store, 8, listing("idle", &[]));
+        let summary = finished(&events).unwrap();
+        assert_eq!(
+            (summary["succeeded"].as_u64(), summary["unknown"].as_u64()),
+            (Some(1), Some(0))
         );
     }
 }
