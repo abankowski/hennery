@@ -450,13 +450,17 @@ fn steered_segments_add_up_or_leave_the_turn_unknown_as_the_host_does() {
     let (store, mut raw) = open(dir.path());
     let owner = store.owner_id().to_string();
     seed(&store, "s", "codex", "root");
+    // A steer is a new prompt: `running` between the segments' idles.
+    let running = json!({"sessionUpdate":"state_update","state":"running","background":[]});
     start(&store, "s", "both", 2);
     stored_update(&raw, &owner, "s", 3, "root", Some("both"), false, codex_idle(1000));
+    stored_update(&raw, &owner, "s", 100, "root", Some("both"), false, running.clone());
     stored_update(&raw, &owner, "s", 4, "root", Some("both"), false, codex_idle(500));
     end(&store, &raw, "s", "both", 5, None);
     start(&store, "s", "gap", 6);
     stored_update(&raw, &owner, "s", 7, "root", Some("gap"), false, call_json(5000));
     stored_update(&raw, &owner, "s", 8, "root", Some("gap"), false, null_idle());
+    stored_update(&raw, &owner, "s", 101, "root", Some("gap"), false, running);
     stored_update(&raw, &owner, "s", 9, "root", Some("gap"), false, codex_idle(43093));
     end(&store, &raw, "s", "gap", 10, None);
     start(&store, "s", "invalid-usage", 11);

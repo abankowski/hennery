@@ -535,7 +535,13 @@ fn a_rebuild_that_would_lose_a_stored_model_is_refused_and_a_replacement_keeps_i
     assert!(rebuilt.reason.unwrap().contains("model"), "{rebuilt:?}");
     assert_eq!(store.session_usage("s").unwrap().unwrap().session, before);
 
-    // A late exact count keeps the row's usage_at.
+    // A late exact count keeps the row's usage_at. The rows are in the
+    // live order again, the late turn last, so the rebuild loses nothing.
+    raw.execute(
+        "UPDATE turns SET usage_at='2029-01-01T00:00:00Z' WHERE turn_id='t32'",
+        [],
+    )
+    .unwrap();
     start(&store, "s", "late", 100);
     call(&store, "s", 101, ROOT, Some("late"), 5000);
     end(&store, "s", "late", 102, None, TurnOutcome::Cancelled);
@@ -545,17 +551,16 @@ fn a_rebuild_that_would_lose_a_stored_model_is_refused_and_a_replacement_keeps_i
     };
     let first = at(&raw);
     raw.execute(
-        "UPDATE turns SET usage_at='2001-01-01T00:00:00Z' WHERE turn_id='late'",
+        "UPDATE turns SET usage_at='2030-01-01T00:00:00Z' WHERE turn_id='late'",
         [],
     )
     .unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(5));
     store.ingest("s", 103, &late("late", model_turn(31))).unwrap();
     let u = store.session_usage("s").unwrap().unwrap();
     assert_eq!(last(&u).precision, Precision::Exact);
     assert_eq!(
         at(&raw),
-        "2001-01-01T00:00:00Z",
+        "2030-01-01T00:00:00Z",
         "the replacement kept the row's place (first was {first})"
     );
 }
