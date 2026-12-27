@@ -181,7 +181,13 @@ mod tests {
             .ingest("s", 1, &SessionBody::session_started("r1", "old"))
             .unwrap();
         store
-            .ingest("s", 2, &SessionBody::SessionParked { reason: ParkReason::Idle })
+            .ingest(
+                "s",
+                2,
+                &SessionBody::SessionParked {
+                    reason: ParkReason::Idle,
+                },
+            )
             .unwrap();
         assert!(matches!(
             store.request_resume("s", "hat").unwrap(),

@@ -8,7 +8,6 @@ use hennery_view::work::{
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
-
 const CONTENT_EVENTS: usize = 512;
 const CONTENT_BYTES: usize = 128 * 1024;
 const MESSAGE_BYTES: usize = 1024;

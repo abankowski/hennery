@@ -519,7 +519,13 @@ mod tests {
         update_under(&store, 2, "first", "before");
         update_under(&store, 3, "sub", "child");
         store
-            .ingest("s", 4, &SessionBody::SessionParked { reason: ParkReason::Idle })
+            .ingest(
+                "s",
+                4,
+                &SessionBody::SessionParked {
+                    reason: ParkReason::Idle,
+                },
+            )
             .unwrap();
         assert!(matches!(
             store.request_resume("s", "hat").unwrap(),
