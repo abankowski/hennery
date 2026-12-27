@@ -2025,6 +2025,9 @@ impl Actor {
                         // The adapter explicitly reports cancellation and refusal.
                         Ok(response) => {
                             let (outcome, error) = answered(&response, cancelling, conn.limit_stop());
+                            if error.is_some() {
+                                conn.confirm_limit();
+                            }
                             self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), error, crate::usage::from_response(&response, profile));
                             self.probe_git(&probe_cwd, false);
                             self.probe_quota(&conn);

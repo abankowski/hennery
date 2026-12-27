@@ -484,3 +484,70 @@ async fn a_turn_steered_into_a_limit_fails_and_is_continued_after_the_reset() {
         request_id: "close".into()
     }));
 }
+
+/// The adapter reports a window only when it changes, so a limit that ended one
+/// turn may end the next with a notice alone. A rejection that ended no turn, or
+/// came in a cancelled one, is not the reason of a later error.
+#[tokio::test]
+async fn only_a_limit_that_ended_a_turn_is_known_in_the_next_one() {
+    use hennery_proto::frames::TurnOutcome::{self, Cancelled, Completed, Failed};
+    let rejected = json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+        "status":"rejected","rateLimitType":"seven_day","resetsAt":hennery_kernel::secret::unix_now() + 3600}}});
+    let notice = json!({"sessionUpdate":"notice","severity":"error","title":"words"});
+    let idle =
+        |reason: &str| json!({"sessionUpdate":"state_update","state":"idle","stopReason":reason,"background":[]});
+    let both = |reason: &str| json!([rejected, notice, idle(reason)]);
+    for (first, outcomes) in [
+        (both("end_turn"), [Failed, Failed]),
+        (json!([rejected, idle("end_turn")]), [Completed, Completed]),
+        (both("cancelled"), [Cancelled, Completed]),
+    ] {
+        let (uplink, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+        let mut agent = AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-v2")).unwrap();
+        agent.env.push(("FAKE_ACP_SCRIPTED".into(), "1".into()));
+        let handle = session::launch(
+            uplink.clone(),
+            Launch {
+                hooks: None,
+                request_id: "start".into(),
+                session_id: "s".into(),
+                attach: Attach::New,
+                config: SessionConfig {
+                    protocol: AcpProtocolPreference::V2,
+                    ..Default::default()
+                },
+                agent,
+                cwd: std::env::temp_dir(),
+                profile: Default::default(),
+                mcp_servers: vec![],
+                mcp_source_policy: None,
+            },
+            SessionOptions::default(),
+        );
+        wait(&uplink, started).await;
+        let ends = |frames: &[HostFrame]| -> Vec<TurnOutcome> {
+            let outcome = |frame: &HostFrame| match frame {
+                HostFrame::Session {
+                    body: SessionBody::TurnEnded { outcome, .. },
+                    ..
+                } => Some(*outcome),
+                _ => None,
+            };
+            frames.iter().filter_map(outcome).collect()
+        };
+        let mut frames = vec![];
+        for (turn, script) in [first.clone(), json!([notice, idle("end_turn")])].iter().enumerate() {
+            assert!(handle.send(SessionCmd::Prompt {
+                request_id: format!("p{turn}"),
+                turn_id: format!("t{turn}"),
+                content: vec![json!({"type":"text","text":script.to_string()})],
+                plugin_context: None
+            }));
+            frames = wait(&uplink, |frames| ends(frames).len() > turn).await;
+        }
+        assert_eq!(ends(&frames), outcomes, "{first}");
+        assert!(handle.send(SessionCmd::Close {
+            request_id: "close".into()
+        }));
+    }
+}
