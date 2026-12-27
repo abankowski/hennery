@@ -917,8 +917,12 @@ mod tests {
         assert_eq!(wire["cost"]["amount"], 0.054_504);
         turn.precision = Precision::Exact;
         let wire = serde_json::to_value(&turn).unwrap();
-        assert!(wire.get("precision").is_none(), "exact is the default and stays off the wire");
-        let old: TurnUsage = serde_json::from_value(json!({"source":"codex","tokens":turn.tokens,"models":[]})).unwrap();
+        assert!(
+            wire.get("precision").is_none(),
+            "exact is the default and stays off the wire"
+        );
+        let old: TurnUsage =
+            serde_json::from_value(json!({"source":"codex","tokens":turn.tokens,"models":[]})).unwrap();
         assert_eq!(old.precision, Precision::Exact);
         assert!(old.cost.is_none());
         turn.cost = Some(TurnCost {
@@ -984,7 +988,10 @@ mod tests {
         subtotal.add(&tokens);
         subtotal.add(&tokens);
         assert_eq!((subtotal.turns, subtotal.tokens.total_tokens), (2, 46_842));
-        let totals: UsageTotals = serde_json::from_value(json!({"tokens":null,"models":[],"turns":0,"reported_turns":0,"since":null,"cost":null,"partial":false})).unwrap();
+        let totals: UsageTotals = serde_json::from_value(
+            json!({"tokens":null,"models":[],"turns":0,"reported_turns":0,"since":null,"cost":null,"partial":false}),
+        )
+        .unwrap();
         assert!(totals.incomplete.is_none() && totals.approximate.is_none() && totals.wakes == 0);
     }
 }

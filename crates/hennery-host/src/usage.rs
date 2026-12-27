@@ -103,7 +103,6 @@ pub fn from_response(response: &PromptResponse, profile: Profile, grok: bool) ->
     }))
 }
 
-
 /// Grok's count, in `_meta.usage` and in `turn_completed.usage`: the cache
 /// is inside `inputTokens`, `totalTokens` is input + output, the reasoning
 /// is inside the output. A shape that does not fit is unknown, never zero.
@@ -249,7 +248,12 @@ mod tests {
         let run = grok_run(&json!({"inputTokens":23492,"outputTokens":226,"totalTokens":23718,"cachedReadTokens":13312,"cacheCreationTokens":0,"modelCalls":2,"costUsdTicks":283720000_u64,"costIsPartial":true})).unwrap();
         assert_eq!((run.calls, run.tokens.input_tokens), (2, 10_180));
         assert!(run.cost.as_ref().unwrap().partial);
-        assert_eq!(grok_run(&json!({"inputTokens":10,"outputTokens":5,"totalTokens":15})).unwrap().calls, 1);
+        assert_eq!(
+            grok_run(&json!({"inputTokens":10,"outputTokens":5,"totalTokens":15}))
+                .unwrap()
+                .calls,
+            1
+        );
         for bad in [
             json!({"inputTokens":10,"outputTokens":5,"totalTokens":16}),
             json!({"inputTokens":10,"outputTokens":5,"totalTokens":15,"cachedReadTokens":11}),
@@ -263,7 +267,10 @@ mod tests {
         assert!(grok_turn(&negative).unwrap().cost.is_none());
         let mut many = serde_json::Map::new();
         for i in 0..33 {
-            many.insert(format!("m{i}"), json!({"inputTokens":1,"outputTokens":1,"totalTokens":2}));
+            many.insert(
+                format!("m{i}"),
+                json!({"inputTokens":1,"outputTokens":1,"totalTokens":2}),
+            );
         }
         let turn = grok_turn(&json!({"inputTokens":10,"outputTokens":5,"totalTokens":15,"modelUsage":many})).unwrap();
         assert!(turn.models.is_empty() && turn.tokens.total_tokens == 15);
@@ -279,7 +286,12 @@ mod tests {
         let usage = from_response(&response, Profile::Claude, false).unwrap();
         assert_eq!(usage.tokens.cache_write_tokens, None);
         assert_eq!(usage.models.len(), 1);
-        assert!(from_response(&response, Profile::Generic, false).unwrap().models.is_empty());
+        assert!(
+            from_response(&response, Profile::Generic, false)
+                .unwrap()
+                .models
+                .is_empty()
+        );
         let mut invalid = raw;
         invalid["usage"]["totalTokens"] = json!(1);
         assert!(from_response(&serde_json::from_value(invalid).unwrap(), Profile::Claude, false).is_none());
@@ -342,7 +354,12 @@ mod tests {
             json!({"stopReason":"cancelled","_meta":{"quota":{"token_count":{"totalTokens":1,"inputTokens":5,"outputTokens":5}}}}),
         ] {
             assert!(
-                from_response(&serde_json::from_value(response.clone()).unwrap(), Profile::Codex, false).is_none(),
+                from_response(
+                    &serde_json::from_value(response.clone()).unwrap(),
+                    Profile::Codex,
+                    false
+                )
+                .is_none(),
                 "{response}"
             );
         }

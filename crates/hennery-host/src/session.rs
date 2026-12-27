@@ -7,7 +7,7 @@
 //! park, close). The ACP connection runs in a task of its own, so a dead
 //! adapter never takes the actor's teardown down with it.
 
-mod grok;
+pub(crate) mod grok;
 
 use crate::acp_driver::Driver as ConnectionTo;
 use crate::adapter::{Adapter, ExitInfo, KILL_GRACE, scrub};
@@ -1554,17 +1554,18 @@ impl Actor {
                 // update kinds this build does not know (ACP core §2.4).
                 .on_receive_notification(
                     async move |msg: UntypedMessage, _cx| {
-                        let payload = if msg.method == "session/update" {
-                            Some(msg.params)
+                        let payloads: Vec<Value> = if msg.method == "session/update" {
+                            vec![msg.params]
                         } else if let Some(inbound) = quota_push(&msg.method, &msg.params) {
                             let _ = updates_tx.send(inbound);
-                            None
+                            Vec::new()
                         } else if is_grok {
-                            grok::notification(&msg.method, &msg.params)
+                            let mut activity = handler_activity.lock().expect("activity lock");
+                            grok::project(&mut activity.grok, &msg.method, &msg.params, Instant::now())
                         } else {
-                            None
+                            Vec::new()
                         };
-                        if let Some(payload) = payload {
+                        for payload in payloads {
                             if handler_driver.get().and_then(ConnectionTo::root_session).as_deref()
                                 == payload["sessionId"].as_str()
                             {
@@ -1833,6 +1834,7 @@ impl Actor {
             let cancel_at = turn.as_ref().and_then(|t| t.cancel_deadline);
             let out_at = configs.out.as_ref().and_then(|out| out.deadline);
             let orphan_at = configs.orphan.as_ref().and_then(|orphan| orphan.drop_after);
+            let grok_at = activity.lock().expect("activity lock").grok.next_deadline();
             tokio::select! {
                 // Biased: adapter output already received is emitted before
                 // the prompt reply it preceded on the wire (every arm that
@@ -2100,6 +2102,15 @@ impl Actor {
                 _ = cancel_deadline(cancel_at) => {
                     let unanswered = turn.take().expect("a deadline implies a turn");
                     return self.stop_after_unanswered_cancel(&mut adapter, &mut updates, unanswered, &mut configs).await;
+                }
+                // A Grok subagent or wake without a signal for 15 minutes is
+                // given up: its row says `unknown`, and it holds the session
+                // no longer (Grok usage design 2026-12-27).
+                _ = cancel_deadline(grok_at) => {
+                    let payloads = activity.lock().expect("activity lock").grok.expire(&agent_session.to_string(), Instant::now());
+                    for payload in payloads {
+                        self.emit(self.live_update(payload, turn.as_ref().map(|t| t.id.as_str())));
+                    }
                 }
                 // Never with a question open, in a turn or not: it has no
                 // timeout (ACP core §4.6).
