@@ -1,5 +1,6 @@
 //! Version boundary for the session actor. Actor-facing catalogue types stay
 //! stable while v2 wire notifications remain verbatim for persisted projections.
+use crate::limit_stop::LimitStop;
 use agent_client_protocol::{
     Agent, ConnectionTo, Error, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, PreparedRequest, UntypedMessage,
 };
@@ -76,6 +77,11 @@ impl CarriedUsage {
         result
     }
 }
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
 /// Drop the quota's counts, and nothing else of `_meta`: with no `usage`
 /// beside them, the last segment's counts would be read as the turn's.
 fn without_counts(result: &mut Value) {
@@ -100,6 +106,10 @@ struct Lifecycle {
     pending: BTreeMap<String, Completion>,
     deliveries: BTreeMap<String, usize>,
     idle: BTreeMap<String, Value>,
+    /// The root session's usage limit, and what it said when the turn ended:
+    /// updates after that end belong to no turn.
+    limit: LimitStop,
+    ended_by_limit: Option<String>,
 }
 
 /// A locally verified reason to restart the adapter with v1, before creating
@@ -222,6 +232,11 @@ impl Driver {
         self.root_session.lock().expect("root session lock").clone()
     }
 
+    /// The usage limit that ended the turn just completed, as its error.
+    pub fn limit_stop(&self) -> Option<String> {
+        self.lifecycle.lock().expect("lifecycle lock").ended_by_limit.clone()
+    }
+
     pub fn version(&self) -> u16 {
         self.version.load(Ordering::SeqCst)
     }
@@ -232,13 +247,20 @@ impl Driver {
     /// Called after the notification was queued to the actor: its final update
     /// must be emitted before the actor reports completion of a submitted turn.
     pub fn observe(&self, payload: &Value) {
-        if self.version() != 2 || payload["update"]["sessionUpdate"] != "state_update" {
+        if self.version() != 2 {
             return;
         }
         let Some(session) = payload["sessionId"].as_str() else {
             return;
         };
         let update = &payload["update"];
+        let root = self.root_session().as_deref() == Some(session);
+        if update["sessionUpdate"] != "state_update" {
+            if root {
+                self.lifecycle.lock().expect("lifecycle lock").limit.observe(update);
+            }
+            return;
+        }
         let mut lifecycle = self.lifecycle.lock().expect("lifecycle lock");
         if matches!(update["state"].as_str(), Some("running" | "requires_action")) {
             let previous = lifecycle.idle.remove(session);
@@ -264,6 +286,9 @@ impl Driver {
             return;
         }
         let completion = lifecycle.pending.remove(session);
+        if root {
+            lifecycle.ended_by_limit = lifecycle.limit.error();
+        }
         drop(lifecycle);
         if let Some(completion) = completion {
             let reason = reason.unwrap_or("end_turn");
@@ -408,6 +433,10 @@ impl<T: JsonRpcResponse> Request<T> {
             let mut lifecycle = driver.lifecycle.lock().expect("lifecycle lock");
             if lifecycle.pending.contains_key(&session) {
                 return Box::pin(std::future::ready(Err(Error::invalid_request())));
+            }
+            if driver.root_session().as_deref() == Some(session.as_str()) {
+                lifecycle.limit.begin(unix_now());
+                lifecycle.ended_by_limit = None;
             }
             lifecycle.pending.insert(
                 session,
@@ -1344,5 +1373,37 @@ mod tests {
         assert_eq!(value["configOptions"][0]["id"], "model");
         assert_eq!(value["configOptions"][0]["options"][0]["group"], "g");
         assert_eq!(value["_meta"]["configId"], "keep");
+    }
+
+    /// The adapter of 27 December 2026 ended a turn at a limit with a plain
+    /// `end_turn`. A subagent's limit, on its own session, ends its own work
+    /// and not the root's turn.
+    #[tokio::test]
+    async fn only_the_roots_own_signals_mark_a_turn_ended_by_a_limit() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        *driver.root_session.lock().unwrap() = Some("s".into());
+        let state = |state: &str| ("s", json!({"sessionUpdate":"state_update","state":state}));
+        let rejected = json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+            "status":"rejected","rateLimitType":"seven_day","resetsAt":253_402_300_799_i64}}});
+        let notice = json!({"sessionUpdate":"notice","severity":"error","title":"words"});
+        let work = json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"hi"}});
+        for (session, last, limited) in [
+            ("s", None, true),
+            ("child", None, false),
+            ("s", Some(("s", work.clone())), false),
+            ("s", Some(("child", work.clone())), true),
+        ] {
+            let mut updates = vec![state("running"), (session, rejected.clone()), (session, notice.clone())];
+            updates.extend(last.clone());
+            updates.push(state("idle"));
+            turn_of(&driver, &mut writer, &mut reader, updates).await;
+            assert_eq!(driver.limit_stop().is_some(), limited, "{session} {last:?}");
+            // The next turn does some work and ends well.
+            let updates = vec![state("running"), ("s", work.clone()), state("idle")];
+            turn_of(&driver, &mut writer, &mut reader, updates).await;
+            assert_eq!(driver.limit_stop(), None);
+        }
+        task.abort();
     }
 }

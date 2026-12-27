@@ -383,3 +383,104 @@ async fn ordinary_v1_start_reports_its_negotiated_protocol() {
         request_id: "close".into()
     }));
 }
+
+/// The host's facts of a turn steered into a usage limit, given to a collector
+/// whose hat continues by itself: the turn failed, and its continuation waits
+/// for the reset the adapter reported.
+#[tokio::test]
+async fn a_turn_steered_into_a_limit_fails_and_is_continued_after_the_reset() {
+    use hennery_host::profile::Profile;
+    use hennery_proto::frames::{SteeringOutcome, TurnOutcome};
+    let resets_at = hennery_kernel::secret::unix_now() + 3600;
+    let (uplink, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let mut agent = AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-v2")).unwrap();
+    agent.env.push(("FAKE_ACP_NATIVE".into(), "1".into()));
+    agent.env.push(("FAKE_ACP_LIMIT_RESET".into(), resets_at.to_string()));
+    let handle = session::launch(
+        uplink.clone(),
+        Launch {
+            hooks: None,
+            request_id: "start".into(),
+            session_id: "s".into(),
+            attach: Attach::New,
+            config: SessionConfig {
+                protocol: AcpProtocolPreference::V2,
+                ..Default::default()
+            },
+            agent,
+            cwd: std::env::temp_dir(),
+            profile: Profile::Claude,
+            mcp_servers: vec![],
+            mcp_source_policy: None,
+        },
+        SessionOptions::default(),
+    );
+    wait(&uplink, started).await;
+    let content = vec![json!({"type":"text","text":"hi"})];
+    assert!(handle.send(SessionCmd::Prompt {
+        request_id: "p".into(),
+        turn_id: "turn".into(),
+        content: content.clone(),
+        plugin_context: None
+    }));
+    wait(&uplink, |fs| fs.iter().any(|f| matches!(f, HostFrame::Session { body: SessionBody::AcpUpdate { payload, .. }, .. } if payload["update"]["status"] == "completed"))).await;
+    assert!(handle.send(SessionCmd::Steer {
+        request_id: "steer".into(),
+        turn_id: "turn".into(),
+        content: vec![json!({"type":"text","text":"change"})]
+    }));
+    let frames = wait(&uplink, ended).await;
+    assert!(frames.iter().any(|f| matches!(
+        f,
+        HostFrame::Session {
+            body: SessionBody::SteeringResult {
+                outcome: SteeringOutcome::Injected,
+                ..
+            },
+            ..
+        }
+    )));
+
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let hosts = hennery_kernel::hosts::Hosts::open(&db).unwrap();
+    let enrollment = hennery_kernel::hosts::Enrollment {
+        public_key: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
+        name: "fixture".into(),
+        host_version: "fixture".into(),
+        platform: "fixture".into(),
+    };
+    hosts.register("host", &enrollment, 0).unwrap();
+    let hat = hosts.host("host").unwrap().unwrap().default_hat_id;
+    let store = hennery_sessions::store::Store::open(&db).unwrap();
+    store
+        .create_session("s", "host", "claude", "/project", &hat, None)
+        .unwrap();
+    store.hat_auto_continue(&hat, Some(true)).unwrap();
+    let mut seq = 0;
+    for frame in &frames {
+        let HostFrame::Session { body, .. } = frame else {
+            continue;
+        };
+        if matches!(body, SessionBody::TurnStarted { .. }) {
+            assert!(store.open_turn("s", "turn", &content).unwrap());
+        }
+        if let SessionBody::TurnEnded { outcome, error, .. } = body {
+            assert_eq!(*outcome, TurnOutcome::Failed);
+            assert!(error.as_ref().unwrap().starts_with("Usage limit reached: {"));
+        }
+        seq += 1;
+        store.ingest("s", seq, body).unwrap();
+    }
+    let queue = store.operator_prompt_queue("s").unwrap();
+    assert_eq!(queue.len(), 1);
+    assert!(queue[0].reason.as_ref().unwrap().starts_with("Scheduled for"));
+    let conn = hennery_kernel::db::open(&db).unwrap();
+    let at: i64 = conn
+        .query_row("SELECT retry_after FROM session_dispatch_queue", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(at, resets_at * 1000);
+    assert!(handle.send(SessionCmd::Close {
+        request_id: "close".into()
+    }));
+}

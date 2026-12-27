@@ -1,0 +1,218 @@
+//! A usage limit that ends an ACP v2 turn with a plain `end_turn`.
+//!
+//! Claude's adapter then says why only beside the turn: a `usage_update` whose
+//! rate limit is `rejected`, and a `notice` of severity `error`. Only those
+//! structured fields are read, never the notice's text.
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+/// The updates that are the agent's work: after one of them the agent went on,
+/// so an earlier rejection did not end the turn. A `tool_call_update` is work
+/// while its call is `pending` or `in_progress` (v2 has no `tool_call` for a new
+/// one), not when it closes a call. Every other kind is not work: the adapter
+/// sends a `cursor_update` between the notice and the idle.
+fn is_work(update: &Value) -> bool {
+    match update["sessionUpdate"].as_str() {
+        Some("agent_message" | "agent_message_chunk" | "agent_thought" | "agent_thought_chunk" | "tool_call") => true,
+        Some("tool_call_update") => matches!(update["status"].as_str(), Some("pending" | "in_progress")),
+        _ => false,
+    }
+}
+
+/// What the root session's updates say of a usage limit.
+#[derive(Default)]
+pub(crate) struct LimitStop {
+    /// The plan windows the adapter last reported as rejected, by type.
+    rejected: BTreeMap<String, Value>,
+    /// An error notice came in this turn.
+    notice: bool,
+}
+
+impl LimitStop {
+    /// A turn begins at `now` (Unix seconds). The adapter reports a window only
+    /// when it changes, so a rejection stays until work or its reset.
+    pub fn begin(&mut self, now: i64) {
+        self.notice = false;
+        self.rejected
+            .retain(|_, window| resets_at(window).is_none_or(|at| at > now));
+    }
+
+    pub fn observe(&mut self, update: &Value) {
+        if is_work(update) {
+            self.rejected.clear();
+            self.notice = false;
+            return;
+        }
+        match update["sessionUpdate"].as_str() {
+            Some("notice") if update["severity"] == "error" => self.notice = true,
+            Some("usage_update") => {
+                let window = &update["_meta"]["_claude/rateLimit"];
+                match window["status"].as_str() {
+                    Some("rejected") => {
+                        let kind = window["rateLimitType"].as_str().unwrap_or_default();
+                        self.rejected.insert(kind.into(), window.clone());
+                    }
+                    Some(_) => self.rejected.clear(),
+                    None => {}
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// The error of a turn that ends now, if a limit ended it. Its data is what
+    /// an adapter's own limit error carries, which the collector reads the reset
+    /// from: the latest one, as every rejected window must have reset.
+    pub fn error(&self) -> Option<String> {
+        let window = self.rejected.values().max_by_key(|window| resets_at(window))?;
+        if !self.notice {
+            return None;
+        }
+        let mut data = json!({"errorKind":"rate_limit","rateLimit":window});
+        if let Some(at) = resets_at(window) {
+            data["resetsAt"] = json!(at);
+        }
+        Some(format!("Usage limit reached: {data}"))
+    }
+}
+
+fn resets_at(window: &Value) -> Option<i64> {
+    window["resetsAt"].as_i64()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RESET: i64 = 1_798_387_200;
+
+    fn window(status: &str, kind: &str, resets_at: Option<i64>) -> Value {
+        json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+            "status":status,"rateLimitType":kind,"resetsAt":resets_at}}})
+    }
+    fn rejected() -> Value {
+        window("rejected", "seven_day", Some(RESET))
+    }
+    fn notice(severity: &str) -> Value {
+        json!({"sessionUpdate":"notice","severity":severity,"title":"any words"})
+    }
+    fn after(updates: &[Value]) -> Option<String> {
+        let mut stop = LimitStop::default();
+        stop.begin(0);
+        for update in updates {
+            stop.observe(update);
+        }
+        stop.error()
+    }
+    fn data(error: &str) -> Value {
+        serde_json::from_str(error.strip_prefix("Usage limit reached: ").unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_rejected_window_and_an_error_notice_stop_the_turn_in_either_order() {
+        for updates in [[rejected(), notice("error")], [notice("error"), rejected()]] {
+            let error = data(&after(&updates).unwrap());
+            assert_eq!(error["errorKind"], "rate_limit");
+            assert_eq!(error["resetsAt"], RESET);
+            assert_eq!(error["rateLimit"]["status"], "rejected");
+            assert_eq!(error["rateLimit"]["rateLimitType"], "seven_day");
+        }
+    }
+
+    #[test]
+    fn either_signal_alone_is_not_a_stop() {
+        assert_eq!(after(&[rejected()]), None);
+        assert_eq!(after(&[notice("error")]), None);
+        assert_eq!(after(&[rejected(), notice("warning")]), None);
+        for status in ["allowed", "allowed_warning"] {
+            assert_eq!(
+                after(&[window(status, "seven_day", Some(RESET)), notice("error")]),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn a_later_window_that_is_not_rejected_withdraws_the_stop() {
+        for status in ["allowed", "allowed_warning"] {
+            let updates = [rejected(), notice("error"), window(status, "seven_day", Some(RESET))];
+            assert_eq!(after(&updates), None);
+        }
+        // A usage update without a rate limit says nothing about it.
+        let plain = json!({"sessionUpdate":"usage_update","used":1,"size":2});
+        assert!(after(&[rejected(), notice("error"), plain]).is_some());
+    }
+
+    #[test]
+    fn work_after_the_signals_withdraws_the_stop() {
+        for work in [
+            json!({"sessionUpdate":"agent_message","messageId":"m","content":[]}),
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"on"}}),
+            json!({"sessionUpdate":"agent_thought","messageId":"m","content":[]}),
+            json!({"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"on"}}),
+            json!({"sessionUpdate":"tool_call","toolCallId":"t"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"pending"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"in_progress"}),
+        ] {
+            assert_eq!(after(&[rejected(), notice("error"), work.clone()]), None, "{work}");
+            assert_eq!(after(&[rejected(), work.clone(), notice("error")]), None, "{work}");
+        }
+    }
+
+    #[test]
+    fn what_closes_or_describes_the_turn_is_not_work() {
+        for other in [
+            json!({"sessionUpdate":"cursor_update","cursorId":"c"}),
+            json!({"sessionUpdate":"user_message","messageId":"u","content":[]}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"failed"}),
+            json!({"sessionUpdate":"tool_call_update","toolCallId":"t","_meta":{}}),
+            json!({"sessionUpdate":"terminal_update","terminalId":"t","exitStatus":{"exitCode":0}}),
+            json!({"sessionUpdate":"token_usage","usage":{}}),
+            json!({"sessionUpdate":"state_update","state":"idle"}),
+            json!({"sessionUpdate":"session_info_update","title":"t"}),
+            json!({"sessionUpdate":"a_later_kind"}),
+        ] {
+            assert!(
+                after(&[rejected(), notice("error"), other.clone()]).is_some(),
+                "{other}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_latest_reset_of_the_rejected_windows_counts() {
+        let updates = [
+            window("rejected", "seven_day", Some(RESET)),
+            window("rejected", "five_hour", Some(RESET - 60)),
+            notice("error"),
+        ];
+        let error = data(&after(&updates).unwrap());
+        assert_eq!(error["resetsAt"], RESET);
+        assert_eq!(error["rateLimit"]["rateLimitType"], "seven_day");
+    }
+
+    #[test]
+    fn no_reported_reset_leaves_the_time_out() {
+        let error = after(&[window("rejected", "seven_day", None), notice("error")]).unwrap();
+        assert!(data(&error).get("resetsAt").is_none(), "{error}");
+    }
+
+    #[test]
+    fn a_rejection_lasts_into_the_next_turn_until_its_reset_but_a_notice_does_not() {
+        let mut stop = LimitStop::default();
+        stop.begin(0);
+        stop.observe(&rejected());
+        stop.observe(&notice("error"));
+        stop.begin(RESET - 1);
+        assert_eq!(stop.error(), None, "the notice was the last turn's");
+        stop.observe(&notice("error"));
+        assert!(
+            stop.error().is_some(),
+            "the adapter reports a window only when it changes"
+        );
+        stop.begin(RESET);
+        stop.observe(&notice("error"));
+        assert_eq!(stop.error(), None, "the window has reset");
+    }
+}
