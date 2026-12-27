@@ -29,6 +29,54 @@ struct Entry {
     active: bool,
     #[serde(default)]
     terminal_ids: BTreeSet<String>,
+    /// A subagent whose run ended in a closed group. Listed again, it is a
+    /// fresh run under the same key: the agent reuses a subagent's session.
+    #[serde(default)]
+    closed: bool,
+}
+
+const SUBAGENT: &str = "subagent:";
+
+/// A subagent's outcome is the stop reason of its idle (`subagent_update`),
+/// as its adapter reads it: Claude's ends a run that was not completed or
+/// stopped as failed. A stop reason not understood is no evidence either way.
+fn subagent_outcome(stop_reason: &str) -> Option<&'static str> {
+    match stop_reason {
+        "end_turn" => Some("succeeded"),
+        "cancelled" => Some("cancelled"),
+        "error" | "refusal" | "max_tokens" | "max_turn_requests" => Some("failed"),
+        _ => None,
+    }
+}
+
+/// A collector before subagents were known filed them under `other:<json>`.
+/// Such a stored state is read as if it had known them: the member goes on
+/// under the subagent key, and the key is no longer retired.
+fn subagent_key_of_other(key: &str) -> Option<String> {
+    let item: Value = serde_json::from_str(key.strip_prefix("other:")?).ok()?;
+    (item["type"].as_str() == Some("subagent"))
+        .then(|| item["sessionId"].as_str().map(|id| format!("{SUBAGENT}{id}")))
+        .flatten()
+}
+
+fn load(raw: Option<String>) -> Result<State> {
+    let mut state: State = raw.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    for entries in [&mut state.members, &mut state.entities] {
+        let renamed: Vec<(String, String)> = entries
+            .keys()
+            .filter_map(|key| subagent_key_of_other(key).map(|new| (key.clone(), new)))
+            .collect();
+        for (old, new) in renamed {
+            if let Some(mut entry) = entries.remove(&old) {
+                if entry.title == old {
+                    entry.title.clear();
+                }
+                entries.entry(new).or_insert(entry);
+            }
+        }
+    }
+    state.retired.retain(|key| subagent_key_of_other(key).is_none());
+    Ok(state)
 }
 
 /// Share counts only: task labels and identifiers can contain transcript data.
@@ -183,7 +231,12 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
     let kind = u["sessionUpdate"].as_str().unwrap_or("");
     if !matches!(
         kind,
-        "state_update" | "terminal_update" | "tool_call_update" | "tool_call_content_chunk" | "grok_background_tasks"
+        "state_update"
+            | "terminal_update"
+            | "tool_call_update"
+            | "tool_call_content_chunk"
+            | "subagent_update"
+            | "grok_background_tasks"
     ) {
         return Ok(vec![]);
     }
@@ -201,7 +254,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
             params![owner, id],
             |row| row.get(0),
         )?;
-        let mut state = raw.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+        let mut state = load(raw)?;
         if grok_tasks(&mut state, u, open).is_none() {
             return Ok(vec![]);
         }
@@ -213,7 +266,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
     if raw.is_none() && kind != "state_update" && version != Some(2) {
         return Ok(vec![]);
     }
-    let mut state: State = raw.map(|s| serde_json::from_str(&s)).transpose()?.unwrap_or_default();
+    let mut state = load(raw)?;
     if kind == "state_update" {
         let activity = match u["state"].as_str() {
             Some("running") => "running",
@@ -246,6 +299,7 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
                     let key = match kind {
                         "terminal" => format!("terminal:{}", v["terminalId"].as_str()?),
                         "tool_call" => format!("tool_call:{}", v["toolCallId"].as_str()?),
+                        "subagent" => format!("{SUBAGENT}{}", v["sessionId"].as_str()?),
                         _ => format!("other:{}", serde_json::to_string(v).ok()?),
                     };
                     Some((key, kind.into()))
@@ -285,7 +339,14 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
                         .unwrap_or_default();
                     entry.kind = kind;
                     entry.active = true;
-                    if entry.title.is_empty() {
+                    if entry.closed {
+                        // The same subagent, run again: its earlier end is not this run's.
+                        entry.closed = false;
+                        entry.outcome = None;
+                        entry.status = "running".into();
+                        state.entities.insert(key.clone(), entry.clone());
+                    }
+                    if entry.title.is_empty() && !key.starts_with(SUBAGENT) {
                         entry.title = key.clone();
                     }
                     if entry.status.is_empty() {
@@ -294,10 +355,46 @@ pub(crate) fn apply(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value
                     state.members.insert(key, entry);
                 }
                 for entry in state.members.values_mut() {
-                    if !entry.active && !matches!(entry.kind.as_str(), "terminal" | "tool_call") {
+                    // Work the list dropped without a word of its end: a subagent's
+                    // idle may have said how it ended; other kinds have no updates.
+                    if !entry.active
+                        && entry.outcome.is_none()
+                        && !matches!(entry.kind.as_str(), "terminal" | "tool_call")
+                    {
                         merge_outcome(&mut entry.outcome, "unknown");
                     }
                 }
+            }
+        }
+    } else if kind == "subagent_update" {
+        if let Some(child) = u["sessionId"].as_str() {
+            let key = format!("{SUBAGENT}{child}");
+            let previous = state.members.get(&key).cloned().unwrap_or_default();
+            let entry = state.entities.entry(key.clone()).or_insert(previous);
+            entry.kind = "subagent".into();
+            if let Some(title) = u["title"].as_str().filter(|s| !s.is_empty()) {
+                entry.title = title.chars().take(512).collect();
+            }
+            // The mirror of the child's own state; its list is the child's, not the root's.
+            match u["state"]["state"].as_str() {
+                Some("running") => {
+                    // A run in progress has no outcome yet, whatever an earlier run's was.
+                    entry.status = "running".into();
+                    entry.outcome = None;
+                }
+                Some("requires_action") => entry.status = "pending".into(),
+                Some("idle") => {
+                    entry.status = "completed".into();
+                    if let Some(outcome) = u["state"]["stopReason"].as_str().and_then(subagent_outcome) {
+                        merge_outcome(&mut entry.outcome, outcome);
+                    }
+                }
+                _ => {}
+            }
+            if let Some(member) = state.members.get_mut(&key) {
+                let active = member.active;
+                *member = entry.clone();
+                member.active = active;
             }
         }
     } else {
@@ -355,10 +452,10 @@ pub(crate) fn turn_ended(tx: &Transaction<'_>, owner: &str, id: &str, ts: &str) 
         params![owner, id],
         |r| r.get(0),
     )?;
-    let Some(raw) = raw else {
+    if raw.is_none() {
         return Ok(vec![]);
-    };
-    let mut state: State = serde_json::from_str(&raw)?;
+    }
+    let mut state = load(raw)?;
     state.idle = state.adapter_idle;
     if state.idle {
         tx.execute(
@@ -377,10 +474,16 @@ fn persist(tx: &Transaction<'_>, owner: &str, id: &str, mut state: State, ts: &s
         && state.members.values().all(|e| !e.active && e.outcome.is_some())
     {
         let mut totals = BTreeMap::<String, u32>::new();
-        for (key, e) in std::mem::take(&mut state.members) {
-            *totals.entry(e.outcome.unwrap()).or_default() += 1;
-            state.retired.insert(key.clone());
-            state.entities.remove(&key);
+        for (key, mut e) in std::mem::take(&mut state.members) {
+            *totals.entry(e.outcome.clone().unwrap()).or_default() += 1;
+            if key.starts_with(SUBAGENT) {
+                // A subagent's session outlives its run: listed again, it works again.
+                e.closed = true;
+                state.entities.insert(key, e);
+            } else {
+                state.retired.insert(key.clone());
+                state.entities.remove(&key);
+            }
         }
         state.group += 1;
         events.push(crate::store::collector_event(tx,owner,id,"background_tasks_finished",json!({"group":state.group,"succeeded":totals.get("succeeded").copied().unwrap_or(0),"failed":totals.get("failed").copied().unwrap_or(0),"cancelled":totals.get("cancelled").copied().unwrap_or(0),"unknown":totals.get("unknown").copied().unwrap_or(0)}),ts)?);
@@ -420,7 +523,11 @@ fn persist(tx: &Transaction<'_>, owner: &str, id: &str, mut state: State, ts: &s
                 .iter()
                 .map(|(id, e)| BackgroundItem {
                     id: id.clone(),
-                    title: e.title.clone(),
+                    title: if e.title.is_empty() && id.starts_with(SUBAGENT) {
+                        "Subagent".into()
+                    } else {
+                        e.title.clone()
+                    },
                     kind: e.kind.clone(),
                     status: if e.active {
                         e.status.clone()
@@ -885,6 +992,275 @@ mod tests {
         assert_eq!(
             store.find_session("s").unwrap().unwrap().activity.as_deref(),
             Some("blocked")
+        );
+    }
+
+    fn v2_session(agent: &str) -> Store {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", agent, "/tmp", "hat", None).unwrap();
+        store
+            .ingest(
+                "s",
+                1,
+                &SessionBody::SessionStarted {
+                    request_id: "r".into(),
+                    agent_session_id: "a".into(),
+                    indexed: Indexed {
+                        acp_protocol: Some(2),
+                        ..Default::default()
+                    },
+                    agent_home: None,
+                },
+            )
+            .unwrap();
+        store
+    }
+    fn listing(state: &str, children: &[&str]) -> Value {
+        let background: Vec<_> = children
+            .iter()
+            .map(|id| json!({"type":"subagent","sessionId":id}))
+            .collect();
+        json!({"sessionUpdate":"state_update","state":state,"background":background})
+    }
+    fn child_state(id: &str, state: &str, stop_reason: Option<&str>) -> Value {
+        let mut state = json!({"state":state});
+        if let Some(reason) = stop_reason {
+            state["stopReason"] = json!(reason);
+        }
+        json!({"sessionUpdate":"subagent_update","sessionId":id,"state":state})
+    }
+    fn finished(events: &[EventDto]) -> Option<&Value> {
+        events
+            .iter()
+            .find(|e| e.kind == "background_tasks_finished")
+            .map(|e| &e.body)
+    }
+
+    #[test]
+    fn subagent_listed_again_after_its_group_closed_is_active_again() {
+        let store = v2_session("claude");
+        update(&store, 2, listing("running", &["child"]));
+        update(&store, 3, child_state("child", "idle", Some("end_turn")));
+        let events = update(&store, 4, listing("idle", &[]));
+        assert_eq!(finished(&events).unwrap()["succeeded"], 1);
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+        // The same subagent (same session id) is run again in the background.
+        update(&store, 5, child_state("child", "running", None));
+        update(&store, 6, listing("idle", &["child"]));
+        let info = store
+            .find_session_item("s")
+            .unwrap()
+            .unwrap()
+            .background
+            .expect("a resumed subagent is background work again");
+        assert_eq!((info.active, info.done, info.all), (1, 0, 1));
+        assert_eq!(info.items[0].status, "running");
+        update(&store, 7, child_state("child", "idle", Some("cancelled")));
+        let events = update(&store, 8, listing("idle", &[]));
+        let summary = finished(&events).unwrap();
+        assert_eq!(
+            (summary["cancelled"].as_u64(), summary["succeeded"].as_u64()),
+            (Some(1), Some(0))
+        );
+    }
+
+    #[test]
+    fn terminals_stay_retired_after_their_group_closed() {
+        let store = v2_session("codex");
+        update(
+            &store,
+            2,
+            json!({"sessionUpdate":"state_update","state":"running","background":[{"type":"terminal","terminalId":"t"}]}),
+        );
+        update(
+            &store,
+            3,
+            json!({"sessionUpdate":"terminal_update","terminalId":"t","exitStatus":{"exitCode":0}}),
+        );
+        assert!(finished(&update(&store, 4, listing("idle", &[]))).is_some());
+        update(
+            &store,
+            5,
+            json!({"sessionUpdate":"state_update","state":"idle","background":[{"type":"terminal","terminalId":"t"}]}),
+        );
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+    }
+
+    #[test]
+    fn subagent_entry_is_titled_from_its_announcement_or_as_subagent() {
+        let store = v2_session("claude");
+        update(
+            &store,
+            2,
+            json!({"sessionUpdate":"subagent_update","sessionId":"child","title":"Scout","capabilities":{"cancel":{}}}),
+        );
+        update(&store, 3, listing("running", &["child", "quiet"]));
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        let titles: Vec<(&str, &str, &str)> = info
+            .items
+            .iter()
+            .map(|item| (item.id.as_str(), item.kind.as_str(), item.title.as_str()))
+            .collect();
+        assert_eq!(
+            titles,
+            [
+                ("subagent:child", "subagent", "Scout"),
+                ("subagent:quiet", "subagent", "Subagent")
+            ]
+        );
+        // A title that arrives after the list renames the entry.
+        update(
+            &store,
+            4,
+            json!({"sessionUpdate":"subagent_update","sessionId":"quiet","title":"Reviewer"}),
+        );
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        assert_eq!(info.items[1].title, "Reviewer");
+    }
+
+    #[test]
+    fn subagent_outcome_comes_from_its_idle_stop_reason_only() {
+        for (stop_reason, expected) in [
+            (Some("end_turn"), "succeeded"),
+            (Some("cancelled"), "cancelled"),
+            (Some("error"), "failed"),
+            (Some("max_turn_requests"), "failed"),
+            (None, "unknown"),
+        ] {
+            let store = v2_session("codex");
+            update(&store, 2, listing("running", &["child"]));
+            update(&store, 3, child_state("child", "idle", stop_reason));
+            let events = update(&store, 4, listing("idle", &[]));
+            let summary = finished(&events).unwrap_or_else(|| panic!("{stop_reason:?} closes the group"));
+            assert_eq!(summary[expected], 1, "{stop_reason:?} is {expected}: {summary}");
+            for other in ["succeeded", "failed", "cancelled", "unknown"] {
+                if other != expected {
+                    assert_eq!(summary[other], 0, "{stop_reason:?} is only {expected}: {summary}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn subagent_idle_after_the_list_dropped_it_still_counts_while_the_turn_is_open() {
+        let store = v2_session("claude");
+        store
+            .conn()
+            .execute("UPDATE sessions SET open_turn_id='t' WHERE id='s'", [])
+            .unwrap();
+        update(&store, 2, listing("running", &["child"]));
+        assert!(finished(&update(&store, 3, listing("idle", &[]))).is_none());
+        update(&store, 4, child_state("child", "idle", Some("end_turn")));
+        let mut conn = store.conn();
+        let tx = conn.transaction().unwrap();
+        tx.execute("UPDATE sessions SET open_turn_id=NULL WHERE id='s'", [])
+            .unwrap();
+        let events = turn_ended(&tx, store.owner_id(), "s", "now").unwrap();
+        let summary = finished(&events).unwrap();
+        assert_eq!(
+            (summary["succeeded"].as_u64(), summary["unknown"].as_u64()),
+            (Some(1), Some(0))
+        );
+    }
+
+    #[test]
+    fn late_list_after_the_subagent_ended_closes_with_its_outcome_once() {
+        let store = v2_session("claude");
+        update(
+            &store,
+            2,
+            json!({"sessionUpdate":"subagent_update","sessionId":"child","title":"Scout","state":{"state":"running"}}),
+        );
+        update(&store, 3, child_state("child", "idle", Some("end_turn")));
+        assert!(finished(&update(&store, 4, listing("idle", &["child"]))).is_none());
+        let events = update(&store, 5, listing("idle", &[]));
+        assert_eq!(finished(&events).unwrap()["succeeded"], 1);
+        // The same end and the same empty list again: nothing new.
+        update(&store, 6, child_state("child", "idle", Some("end_turn")));
+        assert!(finished(&update(&store, 7, listing("idle", &[]))).is_none());
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+    }
+
+    #[test]
+    fn same_events_delivered_again_change_nothing() {
+        let store = v2_session("codex");
+        update(&store, 2, listing("running", &["child"]));
+        assert!(update(&store, 2, listing("running", &["child"])).is_empty());
+        update(&store, 3, child_state("child", "idle", Some("end_turn")));
+        let closed = update(&store, 4, listing("idle", &[]));
+        assert!(finished(&closed).is_some());
+        assert!(update(&store, 4, listing("idle", &[])).is_empty());
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+    }
+
+    #[test]
+    fn nested_subagents_count_only_the_roots_children() {
+        let store = v2_session("claude");
+        // The child's own list, mirrored in the root's subagent_update, names a grandchild.
+        update(
+            &store,
+            2,
+            json!({"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"running","background":[{"type":"subagent","sessionId":"grandchild"}]}}),
+        );
+        update(&store, 3, listing("running", &["child"]));
+        // The child's session reports its list on its own stream.
+        store
+            .ingest(
+                "s",
+                4,
+                &SessionBody::AcpUpdate {
+                    indexed: Indexed::default(),
+                    payload: json!({"sessionId":"child","update":{"sessionUpdate":"state_update","state":"running","background":[{"type":"subagent","sessionId":"grandchild"}]}}),
+                },
+            )
+            .unwrap();
+        store
+            .ingest(
+                "s",
+                5,
+                &SessionBody::AcpUpdate {
+                    indexed: Indexed::default(),
+                    payload: json!({"sessionId":"child","update":{"sessionUpdate":"subagent_update","sessionId":"grandchild","title":"Deep","state":{"state":"running"}}}),
+                },
+            )
+            .unwrap();
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        assert_eq!(info.all, 1);
+        assert_eq!(info.items[0].id, "subagent:child");
+    }
+
+    #[test]
+    fn stored_state_with_the_old_other_key_is_read_as_the_subagent() {
+        let store = v2_session("codex");
+        let old_active = "other:{\"type\":\"subagent\",\"sessionId\":\"child\"}";
+        let old_retired = "other:{\"type\":\"subagent\",\"sessionId\":\"done\"}";
+        let state = json!({
+            "idle": false, "adapter_idle": false, "reported": true,
+            "members": { old_active: {"title": old_active, "kind": "subagent", "status": "running", "outcome": null, "active": true} },
+            "retired": [old_retired, "terminal:t"],
+            "entities": {},
+            "group": 1
+        });
+        store
+            .conn()
+            .execute(
+                "UPDATE sessions SET background_state=?1 WHERE id='s'",
+                params![state.to_string()],
+            )
+            .unwrap();
+        update(&store, 2, listing("running", &["child", "done"]));
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        let ids: Vec<&str> = info.items.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, ["subagent:child", "subagent:done"]);
+        assert_eq!((info.active, info.done, info.all), (2, 0, 2));
+        assert_eq!(info.items[0].title, "Subagent", "the raw key is not a title");
+        update(&store, 3, child_state("child", "idle", Some("end_turn")));
+        update(&store, 4, child_state("done", "idle", Some("end_turn")));
+        let events = update(&store, 5, listing("idle", &[]));
+        let summary = finished(&events).unwrap();
+        assert_eq!(
+            (summary["succeeded"].as_u64(), summary["unknown"].as_u64()),
+            (Some(2), Some(0))
         );
     }
 }
