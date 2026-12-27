@@ -6,10 +6,11 @@
 //! rules are the live path's: the quota's count from the root's idles
 //! first, the root's calls as an approximation only with no summary at all.
 use crate::usage::{self, StoredTotals};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use hennery_proto::{frames::SessionBody, usage::*};
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 /// Preview by default: nothing is written without `write`.
 #[derive(Debug, Clone, Default)]
@@ -112,6 +113,32 @@ struct Acc {
 enum Verdict {
     Count(TurnUsage, Option<SubagentCalls>, Precision),
     Unknown(&'static str),
+}
+
+/// The database at `path` for the recount: read-only for a preview (no
+/// migration, no checkpoint, no byte of the database or its WAL changes),
+/// read-write for a write. Refused at a `user_version` other than this
+/// build's: a preview must not migrate, and a write must not run on a
+/// layout this code does not know.
+pub fn open_database(path: &Path, write: bool) -> Result<Connection> {
+    let flags = if write {
+        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    } else {
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    };
+    let conn = Connection::open_with_flags(path, flags).with_context(|| format!("open {}", path.display()))?;
+    conn.busy_timeout(std::time::Duration::from_secs(5))?;
+    let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+    let expected = crate::store::Store::schema_version();
+    if version != expected {
+        bail!(
+            "the database is at version {version}, this binary expects {expected}: start the collector of this version once first, then stop it and run this again"
+        );
+    }
+    if write {
+        conn.pragma_update(None, "foreign_keys", "ON")?;
+    }
+    Ok(conn)
 }
 
 pub fn recount(conn: &mut Connection, options: &RecountOptions, progress: &mut dyn FnMut(Progress)) -> Result<Report> {
