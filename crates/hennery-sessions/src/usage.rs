@@ -151,6 +151,44 @@ fn add_calls(total: &mut Option<SubagentCalls>, calls: &SubagentCalls) {
 pub(crate) fn add_subagents(total: &mut Option<SubagentTotals>, part: &SubagentTotals) {
     total.get_or_insert_with(Default::default).add_all(part);
 }
+fn less(a: u64, b: u64) -> u64 {
+    a.saturating_sub(b)
+}
+/// A turn's calls out of one bucket (saturating; an emptied bucket goes).
+fn take_calls(bucket: &mut Option<SubagentCalls>, calls: &SubagentCalls) {
+    let Some(have) = bucket else { return };
+    have.calls = less(have.calls, calls.calls);
+    if have.calls == 0 {
+        *bucket = None;
+        return;
+    }
+    let t = &mut have.tokens;
+    t.input_tokens = less(t.input_tokens, calls.tokens.input_tokens);
+    t.output_tokens = less(t.output_tokens, calls.tokens.output_tokens);
+    t.total_tokens = less(t.total_tokens, calls.tokens.total_tokens);
+    t.cache_read_tokens = t
+        .cache_read_tokens
+        .zip(calls.tokens.cache_read_tokens)
+        .map(|(a, b)| less(a, b));
+    t.cache_write_tokens = t
+        .cache_write_tokens
+        .zip(calls.tokens.cache_write_tokens)
+        .map(|(a, b)| less(a, b));
+}
+fn bucket(totals: &mut SubagentTotals, how: SubagentCounted) -> &mut Option<SubagentCalls> {
+    match how {
+        SubagentCounted::Apart => &mut totals.apart,
+        SubagentCounted::Within => &mut totals.within,
+        SubagentCounted::Unknown => &mut totals.unknown,
+    }
+}
+/// A turn's calls from one bucket of the session's total to another, when
+/// a late exact count's shape says differently; the sum is unchanged.
+fn move_calls(total: &mut Option<SubagentTotals>, calls: &SubagentCalls, from: SubagentCounted, to: SubagentCounted) {
+    let Some(totals) = total else { return };
+    take_calls(bucket(totals, from), calls);
+    add_calls(bucket(totals, to), calls);
+}
 /// A turn's or a run's own price into the session's sum (one currency; a
 /// second one makes the sum partial and is left out). None is a counted
 /// turn without a price: the sum is partial.
@@ -620,8 +658,30 @@ pub(crate) fn record_turn_in(
                 .flatten();
             let previous: Option<TurnUsage> = stored_row.map(|s| serde_json::from_str(&s)).transpose()?;
             if let Some(previous) = previous.filter(|p| p.precision == Precision::Approximate) {
-                if record.subagents.is_none() {
-                    record.subagents = previous.subagents.clone();
+                // The turn's subagents stay named on it. The approximation
+                // had them apart by construction (or unknown, carried);
+                // the exact count has a shape of its own to read them by,
+                // except for carried calls, which no shape can tell.
+                let mut moved = None;
+                if record.subagents.is_none()
+                    && let Some(theirs) = &previous.subagents
+                {
+                    let calls = SubagentCalls {
+                        calls: theirs.calls,
+                        tokens: theirs.tokens.clone(),
+                    };
+                    let how = match theirs.counted {
+                        SubagentCounted::Unknown => SubagentCounted::Unknown,
+                        _ => counted(&record, &calls, false, false),
+                    };
+                    if how != theirs.counted {
+                        moved = Some((calls.clone(), theirs.counted, how));
+                    }
+                    record.subagents = Some(SubagentUsage {
+                        calls: calls.calls,
+                        tokens: calls.tokens,
+                        counted: how,
+                    });
                 }
                 // The least the rebuild may come to: the stored total less
                 // the approximate count, plus the exact one. The row is
@@ -638,6 +698,9 @@ pub(crate) fn record_turn_in(
                         "UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
                         params![owner, id, turn, serde_json::to_string(&record)?, ts],
                     )?;
+                    if let Some((calls, from, to)) = moved {
+                        move_calls(&mut stored.totals.subagents, &calls, from, to);
+                    }
                     changed = true;
                 } else {
                     tracing::warn!(
