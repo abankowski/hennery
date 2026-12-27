@@ -109,6 +109,8 @@ fn codex_turn() -> Box<TurnUsage> {
             tokens: count,
         }],
         subagents: None,
+        precision: Default::default(),
+        cost: None,
     })
 }
 /// The turn as the host reads a claude-agent-acp idle: `token_count` is the
@@ -135,6 +137,8 @@ fn claude_turn(rows: u64) -> Box<TurnUsage> {
             },
         }],
         subagents: None,
+        precision: Default::default(),
+        cost: None,
     })
 }
 fn sub(u: &SessionUsage) -> &SubagentTotals {
@@ -342,6 +346,8 @@ fn a_0_119_2_turn_reports_no_calls_and_grok_is_unchanged() {
             tokens: tokens(700),
             models: vec![],
             subagents: None,
+            precision: Default::default(),
+            cost: None,
         })),
         TurnOutcome::Completed,
     );

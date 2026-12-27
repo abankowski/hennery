@@ -6419,6 +6419,26 @@
       ],
       "type": "object"
     },
+    "Precision": {
+      "description": "How far a turn's count can be trusted (usage marks, 2026-12-27).",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "The adapter's summary of the whole turn.",
+          "type": "string"
+        },
+        {
+          "const": "approximate",
+          "description": "Summed from the adapter's per-call reports; the turn had no summary.",
+          "type": "string"
+        },
+        {
+          "const": "incomplete",
+          "description": "The adapter's own summary, which it says covers only part of the turn.",
+          "type": "string"
+        }
+      ]
+    },
     "Project": {
       "description": "One git repository `list_projects` found under a workspace root (ACP\ncore §7).",
       "properties": {
@@ -9484,6 +9504,27 @@
       ],
       "type": "object"
     },
+    "TurnCost": {
+      "description": "What the runtime priced one turn or run at (Grok's `costUsdTicks`): its\nown valuation, not a bill. `partial` is the runtime's own word that the\nprice covers only part of the work.",
+      "properties": {
+        "amount": {
+          "format": "double",
+          "type": "number"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "amount",
+        "currency",
+        "partial"
+      ],
+      "type": "object"
+    },
     "TurnOutcome": {
       "description": "How a turn ended. Exactly one `turn_ended` per accepted turn (ACP core §4.4).",
       "enum": [
@@ -9496,14 +9537,29 @@
     },
     "TurnUsage": {
       "properties": {
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnCost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The runtime's own price for the turn, when it gave one."
+        },
         "models": {
           "items": {
             "$ref": "#/$defs/ModelUsage"
           },
           "type": "array"
         },
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "description": "How far the count can be trusted; exact unless the adapter said\notherwise."
+        },
         "source": {
-          "description": "Adapter profile, not an asserted billing identity.",
+          "description": "Adapter profile, not an asserted billing identity; `grok` when the\nadapter advertised `grokShell` and the count is its `_meta.usage`.",
           "type": "string"
         },
         "subagents": {
@@ -9525,6 +9581,24 @@
         "source",
         "tokens",
         "models"
+      ],
+      "type": "object"
+    },
+    "TurnsSubtotal": {
+      "description": "Turns under one precision mark, and what they add to the total.",
+      "properties": {
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turns",
+        "tokens"
       ],
       "type": "object"
     },
@@ -9728,6 +9802,17 @@
     },
     "UsageTotals": {
       "properties": {
+        "approximate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnsSubtotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Turns in `tokens` whose count was summed from per-call reports."
+        },
         "cost": {
           "anyOf": [
             {
@@ -9737,6 +9822,17 @@
               "type": "null"
             }
           ]
+        },
+        "incomplete": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnsSubtotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Turns in `tokens` whose adapter said the count covers only part of\nthe turn."
         },
         "models": {
           "items": {
@@ -9785,6 +9881,13 @@
           ]
         },
         "turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wakes": {
+          "default": 0,
+          "description": "Runs the agent made on its own after a subagent woke it (Grok),\ncounted in `tokens` and `models` but in no turn.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

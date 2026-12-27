@@ -91,6 +91,8 @@ pub fn from_response(response: &PromptResponse, profile: Profile) -> Option<Box<
         tokens,
         models,
         subagents: None,
+        precision: Default::default(),
+        cost: None,
     }))
 }
 
