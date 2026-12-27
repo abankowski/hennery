@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 /// (subagent usage design, 2026-12-26). Serde defaults read a row from
 /// before the staging; an older collector ignores it.
 #[derive(Debug, Serialize, Deserialize)]
-struct StoredTotals {
+pub(crate) struct StoredTotals {
     #[serde(flatten)]
     totals: UsageTotals,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -57,6 +57,18 @@ struct StagedTurn {
     /// the sum; the turn's count may or may not hold it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     mixed: bool,
+    /// The root session's own calls in the turn: the turn's approximate
+    /// count, should its idle give none (turns without a summary,
+    /// 2026-12-27).
+    #[serde(default, skip_serializing_if = "no_calls")]
+    root: SubagentCalls,
+    /// The root's idle carried a summary (`usage` or a quota count): the
+    /// turn is then never approximated.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    summary: bool,
+}
+fn no_calls(calls: &SubagentCalls) -> bool {
+    calls.calls == 0
 }
 impl Staging {
     fn is_empty(&self) -> bool {
@@ -215,13 +227,16 @@ fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool, mixed: bool) -
     }
 }
 
-/// A `token_usage` update (ACP v2), root's or a subagent's: the session
-/// reports calls from the first one; a subagent's call (a `sessionId`
-/// other than the root's) is staged for the turn the host stamped on it,
-/// or as pending between turns. One read and, when anything changed, one
+/// A `token_usage` update (ACP v2), root's or a subagent's, or the root's
+/// idle: the session reports calls from the first `token_usage`; a
+/// subagent's call (a `sessionId` other than the root's) is staged for the
+/// turn the host stamped on it, or as pending between turns; the root's
+/// call is staged for its turn as the turn's approximate count, and one
+/// with no open turn belongs to no turn; the root's idle with a summary
+/// marks the turn as summarised. One read and, when anything changed, one
 /// write of the session row, in the fact's transaction. Replayed history
-/// (`early`) is not a call of this attachment.
-pub(crate) fn observe_call_in(
+/// (`early`) is not an update of this attachment.
+pub(crate) fn observe_update_in(
     conn: &Connection,
     owner: &str,
     id: &str,
@@ -238,49 +253,66 @@ pub(crate) fn observe_call_in(
     {
         return observe_grok_rows_in(conn, owner, id, indexed, update, ts);
     }
-    let Some(update) = payload.get("update").filter(|u| u["sessionUpdate"] == "token_usage") else {
+    let Some(update) = payload.get("update") else {
         return Ok(());
     };
+    let kind = update["sessionUpdate"].as_str().unwrap_or_default();
+    let idle = kind == "state_update" && update["state"] == "idle";
+    if kind != "token_usage" && !idle {
+        return Ok(());
+    }
     let root: Option<String> = conn.query_row(
         "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
         |r| r.get(0),
     )?;
+    let child = payload
+        .get("sessionId")
+        .and_then(Value::as_str)
+        .zip(root.as_deref())
+        .is_some_and(|(session, root)| session != root);
+    if idle {
+        if child || !idle_has_summary(update) {
+            return Ok(());
+        }
+        let Some(turn) = indexed.turn_id.as_deref() else {
+            return Ok(());
+        };
+        let mut stored = stored_in(conn, owner, id)?;
+        let staging = stored.staging.get_or_insert_with(Default::default);
+        let staged = staged_turn(staging, turn);
+        if !staged.summary {
+            staged.summary = true;
+            write_stored(conn, owner, id, &stored)?;
+        }
+        return Ok(());
+    }
     let mut stored = stored_in(conn, owner, id)?;
     let mut changed = false;
     if !stored.totals.reports_calls {
         stored.totals.reports_calls = true;
         changed = true;
     }
-    let child = payload
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .zip(root.as_deref())
-        .is_some_and(|(session, root)| session != root);
-    if child && let Some(tokens) = subagent_call(&update["usage"]) {
-        let staging = stored.staging.get_or_insert_with(Default::default);
-        match indexed.turn_id.as_deref() {
-            Some(turn) => {
-                if staging.turn.as_ref().is_some_and(|staged| staged.turn_id != turn)
-                    && let Some(stale) = staging.turn.take()
-                {
-                    // A turn that ended without taking its calls: their
-                    // relation to any count is unknown now.
-                    add_calls(&mut staging.pending, &stale.sum);
-                }
-                staging
-                    .turn
-                    .get_or_insert_with(|| StagedTurn {
-                        turn_id: turn.into(),
-                        sum: SubagentCalls::default(),
-                        mixed: false,
-                    })
-                    .sum
-                    .add(&tokens);
+    if let Some(tokens) = subagent_call(&update["usage"]) {
+        match (child, indexed.turn_id.as_deref()) {
+            (true, Some(turn)) => {
+                let staging = stored.staging.get_or_insert_with(Default::default);
+                staged_turn(staging, turn).sum.add(&tokens);
+                changed = true;
             }
-            None => add_calls(&mut staging.pending, &SubagentCalls { calls: 1, tokens }),
+            (true, None) => {
+                let staging = stored.staging.get_or_insert_with(Default::default);
+                add_calls(&mut staging.pending, &SubagentCalls { calls: 1, tokens });
+                changed = true;
+            }
+            (false, Some(turn)) => {
+                let staging = stored.staging.get_or_insert_with(Default::default);
+                staged_turn(staging, turn).root.add(&tokens);
+                changed = true;
+            }
+            // The root's call with no open turn: no turn's count.
+            (false, None) => {}
         }
-        changed = true;
     }
     if changed {
         write_stored(conn, owner, id, &stored)?;
@@ -360,16 +392,7 @@ fn observe_grok_rows_in(
                     Some(turn) => {
                         let staging = stored.staging.get_or_insert_with(Default::default);
                         let same_turn = staging.started.get(child).is_some_and(|t| t.as_deref() == Some(turn));
-                        if staging.turn.as_ref().is_some_and(|staged| staged.turn_id != turn)
-                            && let Some(stale) = staging.turn.take()
-                        {
-                            add_calls(&mut staging.pending, &stale.sum);
-                        }
-                        let staged = staging.turn.get_or_insert_with(|| StagedTurn {
-                            turn_id: turn.into(),
-                            sum: SubagentCalls::default(),
-                            mixed: false,
-                        });
+                        let staged = staged_turn(staging, turn);
                         staged.sum.add_all(&calls);
                         staged.mixed |= !same_turn;
                         if !same_turn {
@@ -428,6 +451,25 @@ fn observe_grok_rows_in(
     Ok(())
 }
 
+/// The staged turn `turn`, started now if none is: a turn that ended
+/// without taking its calls leaves its children's calls as pending (their
+/// relation to any count is unknown now) and its root's calls behind.
+fn staged_turn<'a>(staging: &'a mut Staging, turn: &str) -> &'a mut StagedTurn {
+    if staging.turn.as_ref().is_some_and(|staged| staged.turn_id != turn)
+        && let Some(stale) = staging.turn.take()
+        && stale.sum.calls > 0
+    {
+        add_calls(&mut staging.pending, &stale.sum);
+    }
+    staging.turn.get_or_insert_with(|| StagedTurn {
+        turn_id: turn.into(),
+        sum: SubagentCalls::default(),
+        mixed: false,
+        root: SubagentCalls::default(),
+        summary: false,
+    })
+}
+
 fn add_models(total: &mut Vec<ModelUsage>, models: &[ModelUsage]) {
     for model in models {
         if let Some(row) = total.iter_mut().find(|row| row.model == model.model) {
@@ -445,6 +487,11 @@ fn add_models(total: &mut Vec<ModelUsage>, models: &[ModelUsage]) {
 /// late duplicate moves nothing. The staged sum for this turn is taken
 /// whenever the turn has ended, so a count that comes late (after a
 /// detach) still names its subagents.
+///
+/// With no count from the host, and no summary in the root's idle, the
+/// root's staged calls are the turn's approximate count (turns without a
+/// summary, 2026-12-27); a late exact count replaces an approximate one,
+/// never the reverse, and the totals are rebuilt from the rows.
 pub(crate) fn record_turn_in(
     conn: &Connection,
     owner: &str,
@@ -466,6 +513,8 @@ pub(crate) fn record_turn_in(
     let mut stored = stored_in(conn, owner, id)?;
     let mut changed = false;
     let mut sum = SubagentCalls::default();
+    let mut root = SubagentCalls::default();
+    let mut summary = false;
     let mut carried = false;
     let mut mixed = false;
     if let Some(staging) = &mut stored.staging {
@@ -475,6 +524,8 @@ pub(crate) fn record_turn_in(
         {
             sum.add_all(&staged.sum);
             mixed = staged.mixed;
+            root = staged.root;
+            summary = staged.summary;
             changed = true;
         }
         if ended_now && let Some(pending) = staging.pending.take() {
@@ -488,35 +539,98 @@ pub(crate) fn record_turn_in(
     }
     let subagents = (sum.calls > 0).then_some(sum);
     let mut counted_as = None;
-    if let Some(usage) = usage {
-        let mut record = usage.clone();
-        if let Some(sum) = &subagents {
-            let how = counted(usage, sum, carried, mixed);
-            counted_as = Some(how);
-            record.subagents = Some(SubagentUsage {
-                calls: sum.calls,
-                tokens: sum.tokens.clone(),
-                counted: how,
-            });
+    let approximate;
+    let record = match usage {
+        Some(usage) => {
+            let mut record = usage.clone();
+            if let Some(sum) = &subagents {
+                let how = counted(usage, sum, carried, mixed);
+                counted_as = Some(how);
+                record.subagents = Some(SubagentUsage {
+                    calls: sum.calls,
+                    tokens: sum.tokens.clone(),
+                    counted: how,
+                });
+            }
+            Some(record)
         }
+        None if !summary && root.calls > 0 && ended => {
+            let agent: String = conn.query_row(
+                "SELECT agent FROM sessions WHERE owner_id = ?1 AND id=?2",
+                params![owner, id],
+                |r| r.get(0),
+            )?;
+            let children = subagents.as_ref().map(|sum| {
+                // The root's calls hold no child's: apart by construction,
+                // unless some were carried from between turns.
+                let how = if carried {
+                    SubagentCounted::Unknown
+                } else {
+                    SubagentCounted::Apart
+                };
+                counted_as = Some(how);
+                SubagentUsage {
+                    calls: sum.calls,
+                    tokens: sum.tokens.clone(),
+                    counted: how,
+                }
+            });
+            Some(approximate_turn(&agent, &root, children))
+        }
+        None => None,
+    };
+    approximate = record.as_ref().is_some_and(|r| r.precision == Precision::Approximate);
+    if let Some(mut record) = record {
         let first = conn.execute("UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended' AND usage IS NULL",
             params![owner,id,turn,serde_json::to_string(&record)?,ts])?;
         if first > 0 {
             let total = &mut stored.totals;
-            total.partial |= !add_tokens(&mut total.tokens, &usage.tokens);
-            add_models(&mut total.models, &usage.models);
+            total.partial |= !add_tokens(&mut total.tokens, &record.tokens);
+            add_models(&mut total.models, &record.models);
             total.reported_turns += 1;
             total.since.get_or_insert_with(|| ts.into());
-            match usage.precision {
+            match record.precision {
                 Precision::Exact => {}
                 Precision::Approximate => total
                     .approximate
                     .get_or_insert_with(Default::default)
-                    .add(&usage.tokens),
-                Precision::Incomplete => total.incomplete.get_or_insert_with(Default::default).add(&usage.tokens),
+                    .add(&record.tokens),
+                Precision::Incomplete => total.incomplete.get_or_insert_with(Default::default).add(&record.tokens),
             }
-            add_cost(&mut stored, usage.cost.as_ref(), ts);
+            add_cost(&mut stored, record.cost.as_ref(), ts);
             changed = true;
+        } else if !approximate {
+            // An exact count for a turn counted approximately so far: it
+            // replaces the approximation, keeps the turn's subagents, and
+            // the totals are the sum of the rows again.
+            let stored_row: Option<String> = conn
+                .query_row(
+                    "SELECT usage FROM turns WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
+                    params![owner, id, turn],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .flatten();
+            let previous: Option<TurnUsage> = stored_row.map(|s| serde_json::from_str(&s)).transpose()?;
+            if let Some(previous) = previous.filter(|p| p.precision == Precision::Approximate) {
+                if record.subagents.is_none() {
+                    record.subagents = previous.subagents.clone();
+                }
+                conn.execute(
+                    "UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
+                    params![owner, id, turn, serde_json::to_string(&record)?, ts],
+                )?;
+                let rebuilt = rebuild_totals(conn, owner, id, &mut stored, Some(&previous.tokens))?;
+                if !rebuilt.applied {
+                    tracing::warn!(
+                        session = id,
+                        turn,
+                        reason = rebuilt.reason,
+                        "usage totals kept: the rebuild would lower them"
+                    );
+                }
+                changed = true;
+            }
         }
     }
     if let Some(sum) = subagents {
@@ -528,6 +642,112 @@ pub(crate) fn record_turn_in(
         write_stored(conn, owner, id, &stored)?;
     }
     Ok(())
+}
+
+/// The turn as the root's calls count it: no summary, no model rows (Codex
+/// names no model in `token_usage`), the session's profile as the source.
+pub(crate) fn approximate_turn(agent: &str, root: &SubagentCalls, children: Option<SubagentUsage>) -> TurnUsage {
+    TurnUsage {
+        source: match agent {
+            "claude" => "claude",
+            "codex" => "codex",
+            _ => "acp",
+        }
+        .into(),
+        tokens: root.tokens.clone(),
+        models: Vec::new(),
+        subagents: children,
+        precision: Precision::Approximate,
+    }
+}
+
+/// What a rebuild of the totals from the turn rows came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rebuilt {
+    /// The rebuilt totals were taken; false when they would have lowered
+    /// the stored ones and the stored ones stand.
+    pub applied: bool,
+    pub reason: Option<&'static str>,
+}
+
+/// The stored totals exceed what the turn rows add up to.
+pub const REBUILD_EXCEEDS: &str = "the stored totals exceed the sum of the turns";
+
+/// Rebuild `tokens`, `models`, `reported_turns`, `since`, `approximate` and
+/// `incomplete` from the session's counted turns, with the same additions
+/// the live path makes. Never a loss: when the rebuilt `tokens.total_tokens`
+/// or `reported_turns` would be below the stored ones for any reason other
+/// than `allowance` (an approximate count the caller is replacing), the
+/// stored totals stay. The wakes (Grok's runs in no turn row) are added
+/// back from `wake_sum`. What is not computed here is carried over:
+/// `subagents`, `reports_calls`, `partial` (true stays true), `wakes`, the
+/// summed prices (`cost_sum`, `cost_missing`), the staging.
+pub(crate) fn rebuild_totals(
+    conn: &Connection,
+    owner: &str,
+    id: &str,
+    stored: &mut StoredTotals,
+    allowance: Option<&TokenUsage>,
+) -> Result<Rebuilt> {
+    let mut rows = conn.prepare(
+        "SELECT usage, usage_at FROM turns WHERE owner_id = ?1 AND session_id=?2 AND state='ended' AND usage IS NOT NULL
+         ORDER BY COALESCE(usage_at, created_at), rowid",
+    )?;
+    let mut tokens: Option<TokenUsage> = None;
+    let mut models = Vec::new();
+    let mut reported_turns = 0u64;
+    let mut since: Option<String> = None;
+    let mut approximate: Option<TurnsSubtotal> = None;
+    let mut incomplete: Option<TurnsSubtotal> = None;
+    let mut exact = true;
+    for row in rows.query_map(params![owner, id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
+    })? {
+        let (raw, at) = row?;
+        let usage: TurnUsage = serde_json::from_str(&raw)?;
+        exact &= add_tokens(&mut tokens, &usage.tokens);
+        add_models(&mut models, &usage.models);
+        reported_turns += 1;
+        if since.is_none() {
+            since = at;
+        }
+        match usage.precision {
+            Precision::Exact => {}
+            Precision::Approximate => {
+                approximate.get_or_insert_with(Default::default).add(&usage.tokens);
+            }
+            Precision::Incomplete => {
+                incomplete.get_or_insert_with(Default::default).add(&usage.tokens);
+            }
+        }
+    }
+    if let Some(wake_sum) = &stored.wake_sum {
+        exact &= add_tokens(&mut tokens, &wake_sum.tokens);
+        add_models(&mut models, &wake_sum.models);
+    }
+    let total = &mut stored.totals;
+    let floor = total
+        .tokens
+        .as_ref()
+        .map_or(0, |t| t.total_tokens)
+        .saturating_sub(allowance.map_or(0, |a| a.total_tokens));
+    if tokens.as_ref().map_or(0, |t| t.total_tokens) < floor || reported_turns < total.reported_turns {
+        return Ok(Rebuilt {
+            applied: false,
+            reason: Some(REBUILD_EXCEEDS),
+        });
+    }
+    total.tokens = tokens;
+    total.models = models;
+    total.reported_turns = reported_turns;
+    total.since = since.or(total.since.take());
+    total.approximate = approximate;
+    total.incomplete = incomplete;
+    total.partial |= !exact;
+    Ok(Rebuilt {
+        applied: true,
+        reason: None,
+    })
 }
 
 pub(crate) fn observe_context_in(
@@ -619,6 +839,21 @@ impl Store {
             params![self.owner_id(), id, serde_json::to_value(value)?.as_str()],
         )?;
         Ok(())
+    }
+    /// Rebuild a session's token totals from its turn rows
+    /// (`rebuild_totals`), under the no-loss guard; `allowance` is a count
+    /// the caller has just replaced.
+    pub fn recompute_usage_totals(&self, id: &str, allowance: Option<&TokenUsage>) -> Result<Rebuilt> {
+        let mut conn = self.conn();
+        let tx = conn.transaction()?;
+        let owner = self.owner_id();
+        let mut stored = stored_in(&tx, owner, id)?;
+        let rebuilt = rebuild_totals(&tx, owner, id, &mut stored, allowance)?;
+        if rebuilt.applied {
+            write_stored(&tx, owner, id, &stored)?;
+        }
+        tx.commit()?;
+        Ok(rebuilt)
     }
     pub fn session_usage(&self, id: &str) -> Result<Option<SessionUsage>> {
         let mut conn = self.conn();

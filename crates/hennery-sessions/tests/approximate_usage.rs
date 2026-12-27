@@ -1,0 +1,430 @@
+//! A turn whose idle gave no count is summed from the root session's
+//! `token_usage` updates stamped with it, marked approximate, never beside
+//! or instead of an idle count (turns without a summary, 2026-12-27).
+use hennery_proto::{
+    frames::{Indexed, ParkReason, SessionBody, TurnOutcome},
+    usage::*,
+};
+use hennery_sessions::store::Store;
+use serde_json::{Value, json};
+
+const ROOT: &str = "agent-id";
+
+fn seed(store: &Store, id: &str, hat: &str) {
+    store.create_session(id, "host", "codex", "/tmp", hat, None).unwrap();
+    store
+        .ingest(id, 1, &SessionBody::session_started("start", ROOT))
+        .unwrap();
+}
+fn start(store: &Store, id: &str, turn: &str, seq: u64) {
+    assert!(
+        store
+            .open_turn(id, turn, &[json!({"type":"text","text":"test"})])
+            .unwrap()
+    );
+    store
+        .ingest(
+            id,
+            seq,
+            &SessionBody::TurnStarted {
+                request_id: turn.into(),
+                turn_id: turn.into(),
+            },
+        )
+        .unwrap();
+}
+fn end(store: &Store, id: &str, turn: &str, seq: u64, usage: Option<Box<TurnUsage>>, outcome: TurnOutcome) {
+    store
+        .ingest(
+            id,
+            seq,
+            &SessionBody::TurnEnded {
+                turn_id: turn.into(),
+                outcome,
+                stop_reason: None,
+                error: None,
+                usage,
+            },
+        )
+        .unwrap();
+}
+fn update(store: &Store, id: &str, seq: u64, session: &str, turn: Option<&str>, update: Value) {
+    store
+        .ingest(
+            id,
+            seq,
+            &SessionBody::AcpUpdate {
+                indexed: Indexed {
+                    turn_id: turn.map(str::to_string),
+                    ..Default::default()
+                },
+                payload: json!({"sessionId":session,"update":update}),
+            },
+        )
+        .unwrap();
+}
+/// A `token_usage` on `session`, stamped with the turn open on the actor.
+fn call(store: &Store, id: &str, seq: u64, session: &str, turn: Option<&str>, total: u64) {
+    update(
+        store,
+        id,
+        seq,
+        session,
+        turn,
+        json!({"sessionUpdate":"token_usage","usage":{"totalTokens":total,"inputTokens":total - 100,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":100,"thoughtTokens":0}}),
+    );
+}
+/// The root's idle, as codex-acp 2.18.0 sends it, with the given `_meta`
+/// and `usage` fields (absent when null).
+fn idle(store: &Store, id: &str, seq: u64, turn: &str, extra: Value) {
+    let mut body = json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[]});
+    for (key, value) in extra.as_object().unwrap() {
+        body[key] = value.clone();
+    }
+    update(store, id, seq, ROOT, Some(turn), body);
+}
+fn detach(store: &Store, id: &str, seq: u64) {
+    store
+        .ingest(
+            id,
+            seq,
+            &SessionBody::SessionParked {
+                reason: ParkReason::AdapterExited,
+            },
+        )
+        .unwrap();
+}
+fn codex_turn() -> Box<TurnUsage> {
+    let count = TokenUsage {
+        input_tokens: 316,
+        output_tokens: 25,
+        total_tokens: 43093,
+        cache_read_tokens: Some(42752),
+        cache_write_tokens: Some(0),
+    };
+    Box::new(TurnUsage {
+        source: "codex".into(),
+        tokens: count.clone(),
+        models: vec![ModelUsage {
+            model: "gpt-5.2-codex".into(),
+            tokens: count,
+        }],
+        subagents: None,
+        precision: Precision::Exact,
+    })
+}
+fn last(u: &SessionUsage) -> &TurnUsage {
+    u.last_turn.as_ref().unwrap().usage.as_ref().expect("a counted turn")
+}
+
+/// The host detached in the middle of the turn (adapter exit, host
+/// restart): the collector ends the turn interrupted and counts the root's
+/// calls, those after the null-quota idle included, as approximate; the
+/// child's call is apart by construction.
+#[test]
+fn a_detached_turn_is_approximated_from_the_roots_calls() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 5000);
+    call(&store, "s", 4, ROOT, Some("t1"), 3000);
+    call(&store, "s", 5, "sub", Some("t1"), 2000);
+    idle(
+        &store,
+        "s",
+        6,
+        "t1",
+        json!({"_meta":{"quota":{"token_count":null,"model_usage":[]}}}),
+    );
+    call(&store, "s", 7, ROOT, Some("t1"), 1000);
+    detach(&store, "s", 8);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(u.last_turn.as_ref().unwrap().outcome, "interrupted");
+    let turn = last(&u);
+    assert_eq!(turn.tokens.total_tokens, 9000);
+    assert_eq!(turn.tokens.input_tokens, 9000 - 300);
+    assert_eq!(turn.precision, Precision::Approximate);
+    assert_eq!(turn.source, "codex");
+    assert!(turn.models.is_empty());
+    let sub = turn.subagents.as_ref().unwrap();
+    assert_eq!(
+        (sub.calls, sub.tokens.total_tokens, sub.counted),
+        (1, 2000, SubagentCounted::Apart)
+    );
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 9000);
+    assert_eq!((u.session.turns, u.session.reported_turns), (1, 1));
+    assert!(!u.session.partial);
+    let approximate = u.session.approximate.as_ref().unwrap();
+    assert_eq!((approximate.turns, approximate.tokens.total_tokens), (1, 9000));
+    assert_eq!(
+        u.session
+            .subagents
+            .as_ref()
+            .unwrap()
+            .apart
+            .as_ref()
+            .unwrap()
+            .tokens
+            .total_tokens,
+        2000
+    );
+    let wire = serde_json::to_value(&u).unwrap();
+    assert_eq!(wire["last_turn"]["usage"]["precision"], "approximate");
+    assert_eq!(wire["session"]["approximate"]["turns"], 1);
+}
+
+/// An idle that counts is the turn's number; the root's calls are not added
+/// to it and leave no mark.
+#[test]
+fn an_idle_with_a_count_discards_the_root_sum() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 5000);
+    call(&store, "s", 4, ROOT, Some("t1"), 3000);
+    end(&store, "s", "t1", 5, Some(codex_turn()), TurnOutcome::Completed);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).tokens.total_tokens, 43093);
+    assert_eq!(last(&u).precision, Precision::Exact);
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 43093);
+    assert_eq!(u.session.approximate, None);
+    let wire = serde_json::to_value(&u).unwrap();
+    assert!(wire["last_turn"]["usage"].get("precision").is_none());
+}
+
+/// An idle that carried a summary which does not count (an invalid
+/// `usage`) leaves the turn unknown, as on #531: the calls never stand in
+/// for a number the adapter gave.
+#[test]
+fn an_idle_with_an_invalid_summary_stays_unknown() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 5000);
+    idle(
+        &store,
+        "s",
+        4,
+        "t1",
+        json!({"usage":{"totalTokens":1,"inputTokens":5,"outputTokens":5}}),
+    );
+    end(&store, "s", "t1", 5, None, TurnOutcome::Completed);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(u.last_turn.as_ref().unwrap().usage, None);
+    assert_eq!(u.session.tokens, None);
+    assert_eq!(u.session.approximate, None);
+    assert!(u.session.partial);
+}
+
+/// A quota whose `token_count` is null is what Codex reports before its
+/// first model call: no summary, so a cancelled turn with calls is
+/// approximate, not unknown.
+#[test]
+fn a_null_token_count_is_no_summary() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 5000);
+    idle(
+        &store,
+        "s",
+        4,
+        "t1",
+        json!({"usage":null,"_meta":{"quota":{"token_count":null,"model_usage":[]}}}),
+    );
+    end(&store, "s", "t1", 5, None, TurnOutcome::Cancelled);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).tokens.total_tokens, 5000);
+    assert_eq!(last(&u).precision, Precision::Approximate);
+    assert_eq!(last(&u).subagents, None);
+    assert_eq!(u.last_turn.as_ref().unwrap().outcome, "cancelled");
+}
+
+/// A root call with no open turn belongs to no turn: it is not in the next
+/// turn's approximation, nor pending.
+#[test]
+fn a_root_call_between_turns_counts_nowhere() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    call(&store, "s", 2, ROOT, None, 7000);
+    start(&store, "s", "t1", 3);
+    call(&store, "s", 4, ROOT, Some("t1"), 5000);
+    end(&store, "s", "t1", 5, None, TurnOutcome::Cancelled);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).tokens.total_tokens, 5000);
+    assert_eq!(u.session.subagents, None);
+    assert!(u.session.reports_calls);
+}
+
+/// The host's real `turn_ended` reaches the collector after the detach
+/// (its outbox is durable): the exact count replaces the approximate one,
+/// once, and the totals are the sum of the rows again.
+#[test]
+fn a_late_exact_count_replaces_the_approximate_one_once() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 5000);
+    call(&store, "s", 4, "sub", Some("t1"), 2000);
+    detach(&store, "s", 5);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).precision, Precision::Approximate);
+    let late = SessionBody::TurnEnded {
+        turn_id: "t1".into(),
+        outcome: TurnOutcome::Completed,
+        stop_reason: None,
+        error: None,
+        usage: Some(codex_turn()),
+    };
+    store.ingest("s", 6, &late).unwrap();
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).tokens.total_tokens, 43093);
+    assert_eq!(last(&u).precision, Precision::Exact);
+    assert_eq!(last(&u).models.len(), 1);
+    // The turn's subagents stay named on it, and apart in the session.
+    assert_eq!(last(&u).subagents.as_ref().unwrap().tokens.total_tokens, 2000);
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 43093);
+    assert_eq!(u.session.models[0].tokens.total_tokens, 43093);
+    assert_eq!((u.session.turns, u.session.reported_turns), (1, 1));
+    assert_eq!(u.session.approximate, None);
+    assert_eq!(
+        u.session
+            .subagents
+            .as_ref()
+            .unwrap()
+            .apart
+            .as_ref()
+            .unwrap()
+            .tokens
+            .total_tokens,
+        2000
+    );
+    assert!(!u.session.partial);
+    store.ingest("s", 7, &late).unwrap();
+    assert_eq!(store.session_usage("s").unwrap().unwrap().session, u.session);
+    // Never the reverse: an approximate count does not touch an exact one.
+    assert_eq!(
+        last(&store.session_usage("s").unwrap().unwrap()).precision,
+        Precision::Exact
+    );
+}
+
+/// A stored total above the sum of the rows (old turns, a saturation) is
+/// never lowered: the rebuild stands aside, unless the gap is exactly the
+/// approximate count being replaced.
+#[test]
+fn recompute_never_lowers_the_stored_totals() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    end(&store, "s", "t1", 3, Some(codex_turn()), TurnOutcome::Completed);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.tokens.total_tokens',1000000) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    let rebuilt = store.recompute_usage_totals("s", None).unwrap();
+    assert!(!rebuilt.applied);
+    assert!(rebuilt.reason.unwrap().contains("exceed"));
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 1_000_000);
+    let gap = TokenUsage {
+        total_tokens: 1_000_000 - 43093,
+        ..Default::default()
+    };
+    let rebuilt = store.recompute_usage_totals("s", Some(&gap)).unwrap();
+    assert!(rebuilt.applied);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 43093);
+    // Fewer rows than reported turns is a loss too.
+    conn.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.reported_turns',2) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    assert!(!store.recompute_usage_totals("s", None).unwrap().applied);
+}
+
+/// What the rebuild does not compute it carries over: the subagent
+/// buckets, `reports_calls`, a `partial` that was true, the staging.
+#[test]
+fn recompute_keeps_subagents_reports_calls_and_partial() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, "sub", Some("t1"), 2000);
+    end(&store, "s", "t1", 4, Some(codex_turn()), TurnOutcome::Completed);
+    call(&store, "s", 5, "sub", None, 700);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.partial',json('true')) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    let before = store.session_usage("s").unwrap().unwrap().session;
+    assert!(store.recompute_usage_totals("s", None).unwrap().applied);
+    let after = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!(after, before);
+    assert!(after.partial && after.reports_calls);
+    assert_eq!(
+        after
+            .subagents
+            .as_ref()
+            .unwrap()
+            .pending
+            .as_ref()
+            .unwrap()
+            .tokens
+            .total_tokens,
+        700
+    );
+    assert_eq!(
+        after
+            .subagents
+            .as_ref()
+            .unwrap()
+            .apart
+            .as_ref()
+            .unwrap()
+            .tokens
+            .total_tokens,
+        2000
+    );
+}
+
+/// The family sums its members' approximate turns beside their tokens.
+#[test]
+fn approximate_turns_count_in_the_family() {
+    use hennery_kernel::hosts::Hosts;
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let hosts = Hosts::open(&db).unwrap();
+    let hat = hosts.default_hat_for_new_hosts().unwrap();
+    let store = Store::open(&db).unwrap();
+    seed(&store, "root", &hat);
+    store
+        .create_session("child", "host", "codex", "/tmp", &hat, None)
+        .unwrap();
+    let raw = rusqlite::Connection::open(&db).unwrap();
+    raw.execute("INSERT INTO session_families(owner_id,child_id,parent_id,root_id,hat_id,created_event_id) VALUES (?1,'child','root','root',?2,1)",rusqlite::params![store.owner_id(),hat]).unwrap();
+    store
+        .ingest("child", 1, &SessionBody::session_started("r", ROOT))
+        .unwrap();
+    start(&store, "root", "t1", 2);
+    end(&store, "root", "t1", 3, Some(codex_turn()), TurnOutcome::Completed);
+    start(&store, "child", "c1", 2);
+    call(&store, "child", 3, ROOT, Some("c1"), 4000);
+    end(&store, "child", "c1", 4, None, TurnOutcome::Cancelled);
+    let u = store.session_usage("root").unwrap().unwrap();
+    assert_eq!(u.family.sessions, 2);
+    assert_eq!(u.family.totals.tokens.as_ref().unwrap().total_tokens, 43093 + 4000);
+    let approximate = u.family.totals.approximate.as_ref().unwrap();
+    assert_eq!((approximate.turns, approximate.tokens.total_tokens), (1, 4000));
+    assert_eq!(u.session.approximate, None);
+    assert!(!u.family.totals.partial);
+}
