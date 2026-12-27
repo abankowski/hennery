@@ -4,7 +4,7 @@
 //! collector from before the feature stored them, so the live path counts
 //! nothing and the turn ends without a count.
 use hennery_proto::{
-    frames::{Indexed, SessionBody, TurnOutcome},
+    frames::{Indexed, ParkReason, SessionBody, TurnOutcome},
     usage::*,
 };
 use hennery_sessions::store::Store;
@@ -240,11 +240,13 @@ fn a_second_run_adds_nothing() {
     assert_eq!((totals(&raw), turn_usage(&raw, "a")), once);
 }
 
-/// The agent's session id changes at a resume: the root of a turn is the id
-/// the `session_started` before it announced, so the old turn's calls are
-/// the root's and the new turn's child is the only child.
+/// A session parked and resumed has a new agent session id: the root of a
+/// turn is the one the applied `session_started` before it announced. A
+/// `session_started` the store did not apply (a retried start of an active
+/// session) names no root, and an update without a `sessionId` is neither
+/// the root's nor a child's: it is skipped, never guessed.
 #[test]
-fn the_root_of_an_old_turn_is_the_session_started_before_it() {
+fn the_root_of_an_old_turn_is_the_applied_session_started_before_it() {
     let dir = tempfile::tempdir().unwrap();
     let (store, mut raw) = open(dir.path());
     let owner = store.owner_id().to_string();
@@ -252,11 +254,45 @@ fn the_root_of_an_old_turn_is_the_session_started_before_it() {
     start(&store, "s", "t1", 2);
     stored_update(&raw, &owner, "s", 3, "a", Some("t1"), false, call_json(5000));
     end(&store, &raw, "s", "t1", 4, None);
-    started(&store, "s", 5, "b");
-    start(&store, "s", "t2", 6);
-    stored_update(&raw, &owner, "s", 7, "b", Some("t2"), false, call_json(7000));
-    stored_update(&raw, &owner, "s", 8, "c", Some("t2"), false, call_json(2000));
-    end(&store, &raw, "s", "t2", 9, None);
+    // Parked, resumed: the resume's start is applied and announces "b".
+    store
+        .ingest(
+            "s",
+            5,
+            &SessionBody::SessionParked {
+                reason: ParkReason::Idle,
+            },
+        )
+        .unwrap();
+    store.request_resume("s", "hat").unwrap();
+    started(&store, "s", 6, "b");
+    // A start re-emitted while active: stored, not applied, no new root.
+    started(&store, "s", 7, "zzz");
+    start(&store, "s", "t2", 8);
+    stored_update(&raw, &owner, "s", 9, "b", Some("t2"), false, call_json(7000));
+    stored_update(&raw, &owner, "s", 10, "c", Some("t2"), false, call_json(2000));
+    // No session id at all: skipped.
+    let body = SessionBody::AcpUpdate {
+        indexed: Indexed {
+            turn_id: Some("t2".into()),
+            ..Default::default()
+        },
+        payload: json!({"update": {"sessionUpdate":"token_usage","usage": call_json(9000)["usage"]}}),
+    };
+    raw.execute(
+        "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id) VALUES ('s', 11, 'acp_update', ?1, '2026-12-20T10:00:00Z', ?2)",
+        params![serde_json::to_string(&body).unwrap(), owner],
+    )
+    .unwrap();
+    end(&store, &raw, "s", "t2", 12, None);
+    let applied: Vec<i64> = raw
+        .prepare("SELECT applied FROM events WHERE session_id='s' AND kind='session_started' ORDER BY event_id")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(applied, [1, 1, 0], "the resume applied, the retry did not");
     drop(store);
     let report = run(&mut raw, true, None);
     assert_eq!((report.exact(), report.approximate(), report.unknown()), (0, 2, 0));

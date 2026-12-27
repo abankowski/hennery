@@ -37,7 +37,7 @@ pub const UNKNOWN_INVALID_SUMMARY: &str = "idle with an invalid count";
 pub const UNKNOWN_NO_EVENTS: &str = "no events of this turn";
 /// Only replayed history (`early`) of the turn is stored.
 pub const UNKNOWN_REPLAYED_ONLY: &str = "replayed history only";
-/// No `session_started` before the turn names the agent's session id.
+/// No applied `session_started` before the turn names the agent's session id.
 pub const UNKNOWN_NO_ROOT: &str = "no root id";
 /// Events, but no model call and no idle of the root.
 pub const UNKNOWN_NO_CALLS: &str = "no model calls stored";
@@ -199,16 +199,15 @@ fn recount_session(
         _ => ("acp", false),
     };
     let mut accs: HashMap<String, Acc> = candidates.into_iter().map(|t| (t, Acc::default())).collect();
-    let fallback_root: Option<String> = conn.query_row(
-        "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2",
-        params![owner, id],
-        |r| r.get(0),
-    )?;
+    // The root is what the applied `session_started` before the turn
+    // announced (a resume announces a new one); a stored fact the store did
+    // not apply (a retried start, a replay) names none, as it changed
+    // nothing when it arrived.
     let mut current_root: Option<String> = None;
     let mut any_calls = false;
     {
         let mut rows = conn.prepare(
-            "SELECT kind, body FROM events WHERE session_id = ?1 AND owner_id = ?2
+            "SELECT kind, body FROM events WHERE session_id = ?1 AND owner_id = ?2 AND applied = 1
              AND kind IN ('session_started', 'acp_update') ORDER BY event_id",
         )?;
         let mut cursor = rows.query(params![id, owner])?;
@@ -240,7 +239,7 @@ fn recount_session(
                 continue;
             }
             if acc.root_id.is_none() {
-                acc.root_id = current_root.clone().or_else(|| fallback_root.clone());
+                acc.root_id = current_root.clone();
             }
             let Some(root) = acc.root_id.as_deref() else {
                 acc.no_root = true;
@@ -249,10 +248,12 @@ fn recount_session(
             let Some(update) = payload.get("update") else {
                 continue;
             };
-            let child = payload
-                .get("sessionId")
-                .and_then(serde_json::Value::as_str)
-                .is_some_and(|s| s != root);
+            // An update that names no session is neither the root's nor a
+            // child's: skipped, never guessed.
+            let Some(session) = payload.get("sessionId").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            let child = session != root;
             match update["sessionUpdate"].as_str() {
                 Some("token_usage") => {
                     any_calls = true;
