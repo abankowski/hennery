@@ -8,9 +8,6 @@ use hennery_view::work::{
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashMap;
 
-/// How many of the newest text chunks the root's last words are searched
-/// for in: a list row reads at most this many of a subagent's chunks.
-pub(crate) const LAST_MESSAGE_SEARCH: i64 = 2000;
 
 const CONTENT_EVENTS: usize = 512;
 const CONTENT_BYTES: usize = 128 * 1024;
@@ -160,47 +157,28 @@ const TEXT_CHUNK: &str = "e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
          AND length(json_extract(e.body,'$.payload.update.content.text'))>0";
 
 /// When the root's last words were said: a subagent's text is not the
-/// session's reply. The newest `LAST_MESSAGE_SEARCH` chunks are walked from
-/// the index, newest first, and a row is read only until the root's chunk
-/// is met: one row when the root spoke last. A subagent that has streamed
-/// more than that since the root last spoke leaves the newest chunk's time
-/// standing, as before the search; a list row never reads its whole stream.
+/// session's reply. One query walks the partial index
+/// `events_work_last_message` newest first and reads a row only until the
+/// root's chunk: one row when the root spoke last, and the subagent's
+/// stream since the root last spoke otherwise, however long (the user
+/// sees the root's last message with the time it was said, never a
+/// subagent's time and never none; a list row pays the longer read in that
+/// case alone). No schema change: a column or an index on the payload's
+/// session id would be a migration.
 fn last_message_at(conn: &Connection, owner: &str, session: &str) -> Result<Option<String>> {
-    let floor: Option<i64> = conn
-        .query_row(
-            &format!(
-                "SELECT MIN(event_id) FROM (SELECT e.event_id FROM events e WHERE {TEXT_CHUNK}
-                 ORDER BY e.event_id DESC LIMIT ?3)"
-            ),
-            params![owner, session, LAST_MESSAGE_SEARCH],
-            |r| r.get(0),
-        )
-        .optional()?
-        .flatten();
-    let Some(floor) = floor else {
-        return Ok(None);
-    };
-    let root: Option<String> = conn
-        .query_row(
-            &format!(
-                "SELECT e.ts FROM events e WHERE {TEXT_CHUNK} AND e.event_id >= ?3 AND {}
-                 ORDER BY e.event_id DESC LIMIT 1",
-                crate::acp_view::ROOT_UPDATE
-            ),
-            params![owner, session, floor],
-            |r| r.get(0),
-        )
-        .optional()?;
-    if root.is_some() {
-        return Ok(root);
-    }
-    Ok(conn
-        .query_row(
-            &format!("SELECT e.ts FROM events e WHERE {TEXT_CHUNK} ORDER BY e.event_id DESC LIMIT 1"),
-            params![owner, session],
-            |r| r.get(0),
-        )
-        .optional()?)
+    let [sql] = last_message_queries();
+    Ok(conn.query_row(&sql, params![owner, session], |r| r.get(0)).optional()?)
+}
+
+/// The query behind `last_message_at`, over the partial index
+/// `events_work_last_message`, named so the planner never prefers another
+/// (the review measured 103 ms when it chose `events_by_kind`).
+pub(crate) fn last_message_queries() -> [String; 1] {
+    [format!(
+        "SELECT e.ts FROM events e INDEXED BY events_work_last_message WHERE {TEXT_CHUNK} AND {}
+         ORDER BY e.event_id DESC LIMIT 1",
+        crate::acp_view::ROOT_UPDATE
+    )]
 }
 
 fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkContent> {
@@ -665,16 +643,42 @@ mod tests {
         assert_eq!(plan.updated_at, "root-plan");
     }
 
-    /// The root's last words are searched for through the newest
-    /// `LAST_MESSAGE_SEARCH` chunks alone, so a list row never reads a
-    /// subagent's whole stream. Beyond that, the newest chunk's time stands,
-    /// as before this bound.
+    /// A `session_started` the collector did not apply (the session was
+    /// active) makes no root: an update under its id is a subagent's, so
+    /// the last message and its time stay the root's.
     #[test]
-    fn a_long_subagent_stream_bounds_the_search_for_the_roots_last_words() {
+    fn a_rejected_starts_id_is_not_the_roots() {
         let store = store();
         turn(&store, "first");
         message(&store, "Root", "root-last");
-        for n in 1..LAST_MESSAGE_SEARCH {
+        assert!(
+            store
+                .ingest("session", 2, &SessionBody::session_started("again", "b"))
+                .unwrap()
+                .is_empty()
+        );
+        event(
+            &store,
+            "acp_update",
+            json!({"payload":{"sessionId":"b","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" and B"}}}}),
+            "b-last",
+            true,
+        );
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("root-last"));
+        assert_eq!(work.content.unwrap().last_message.unwrap().text, "Root");
+    }
+
+    /// The root's last words are found however long a subagent's stream
+    /// since: it never makes the root's time vanish nor puts a subagent's
+    /// in its place. The user sees the root's last message with the time
+    /// it was said; a list row pays for the longer read in that case alone.
+    #[test]
+    fn a_long_subagent_stream_still_yields_the_roots_last_words() {
+        let store = store();
+        turn(&store, "first");
+        message(&store, "Root", "root-last");
+        for n in 1..2500 {
             event(
                 &store,
                 "acp_update",
@@ -693,6 +697,75 @@ mod tests {
             true,
         );
         let work = store.session_work("session").unwrap().unwrap();
-        assert_eq!(work.last_message_at.as_deref(), Some("child-beyond"));
+        assert_eq!(work.last_message_at.as_deref(), Some("root-last"));
+    }
+
+    /// How long the root's last words take to find behind a subagent's
+    /// stream of 0, 5 000 and 50 000 chunks: a measurement for the report.
+    #[test]
+    #[ignore = "a measurement, about half a minute: run with --ignored --nocapture"]
+    fn the_roots_last_words_behind_a_long_tail_are_measured() {
+        let store = store();
+        turn(&store, "first");
+        message(&store, "Root", "root-last");
+        let time = |label: &str| {
+            let start = std::time::Instant::now();
+            let mut at = None;
+            for _ in 0..20 {
+                at = last_message_at(&store.conn(), store.owner_id(), "session").unwrap();
+            }
+            assert_eq!(at.as_deref(), Some("root-last"));
+            eprintln!("{label}: {:?} per read", start.elapsed() / 20);
+        };
+        time("no tail");
+        let mut written = 0;
+        for (upto, label) in [(5_000, "5 000 chunks"), (50_000, "50 000 chunks")] {
+            while written < upto {
+                event(
+                    &store,
+                    "acp_update",
+                    json!({"payload":{"sessionId":"sub","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}),
+                    &format!("child-{written}"),
+                    true,
+                );
+                written += 1;
+            }
+            time(label);
+        }
+    }
+
+    /// Every query behind `last_message_at` walks the partial index
+    /// `events_work_last_message` newest first, never another index or
+    /// the table: the planner's choice is pinned, with or without
+    /// statistics (the review measured 103 ms when it chose `events_by_kind`).
+    #[test]
+    fn the_roots_last_words_are_read_by_the_partial_index() {
+        let store = store();
+        let conn = store.conn();
+        for sql in last_message_queries() {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let owner = store.owner_id().to_string();
+            let all: [&dyn rusqlite::ToSql; 3] = [&owner, &"session", &0i64];
+            let bound = stmt.parameter_count();
+            let plan: Vec<String> = stmt
+                .query_map(&all[..bound], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            // The session's events are `e`; the roots subqueries read
+            // `events` by other indexes, which is theirs to choose.
+            let events_rows: Vec<_> = plan
+                .iter()
+                .filter(|line| line.starts_with("SEARCH e ") || line.starts_with("SCAN e"))
+                .collect();
+            assert!(!events_rows.is_empty(), "{sql}\n{plan:#?}");
+            for line in events_rows {
+                assert!(
+                    line.contains("USING INDEX events_work_last_message")
+                        || line.contains("USING COVERING INDEX events_work_last_message"),
+                    "{sql}\n{plan:#?}"
+                );
+            }
+        }
     }
 }
