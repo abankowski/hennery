@@ -237,6 +237,7 @@ impl Store {
                 ])?;
                 let mut count = 0;
                 let mut gaps = false;
+                let mut events = Vec::new();
                 while let Some(row) = rows.next()? {
                     if count == MAX_EVENTS {
                         gaps = true;
@@ -244,17 +245,25 @@ impl Store {
                     }
                     count += 1;
                     let raw: String = row.get(3)?;
-                    let event = EventDto {
+                    events.push(EventDto {
                         event_id: row.get(0)?,
                         session_id: candidate.session_id.clone(),
                         host_seq: row.get::<_, Option<i64>>(1)?.map(|n| n as u64),
                         kind: row.get(2)?,
                         body: serde_json::from_str(&raw)?,
                         ts: row.get(4)?,
-                    };
-                    fold.apply(&event, &|_: &str| false);
+                    });
+                }
+                drop(rows);
+                // A subagent's words are its own, never the turn's reply.
+                crate::acp_view::enrich_all(core, self.owner_id(), &candidate.session_id, &mut events)?;
+                for event in &events {
+                    fold.apply(event, &|_: &str| false);
                 }
                 for item in fold.take() {
+                    if item.subagent.is_some() {
+                        continue;
+                    }
                     match item.body {
                         Body::Message(text) => {
                             assistant.push(&text.text);
