@@ -124,18 +124,37 @@ enum Verdict {
     Unknown(&'static str),
 }
 
-/// The database at `path` for the recount: read-only for a preview (no
-/// migration, no checkpoint, no byte of the database or its WAL changes),
-/// read-write for a write. Refused at a `user_version` other than this
-/// build's: a preview must not migrate, and a write must not run on a
-/// layout this code does not know.
+/// The database at `path` for the recount: read-only for a preview, read-
+/// write for a write. A preview runs no migration and changes no byte of
+/// the database or its WAL; with a WAL beside the database (a collector
+/// that runs or did not close cleanly) SQLite's `-shm` index is read and
+/// may be created or rewritten, as by any reader; without one (a clean
+/// close) the database is opened as immutable, and no file appears beside
+/// it. Refused at a `user_version` other than this build's: a preview must
+/// not migrate, and a write must not run on a layout this code does not
+/// know.
 pub fn open_database(path: &Path, write: bool) -> Result<Connection> {
-    let flags = if write {
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX
+    let mut wal = path.as_os_str().to_os_string();
+    wal.push("-wal");
+    let conn = if write {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    } else if Path::new(&wal).exists() {
+        Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)
     } else {
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX
-    };
-    let conn = Connection::open_with_flags(path, flags).with_context(|| format!("open {}", path.display()))?;
+        // No WAL to read: nothing a writer left is missed, and an
+        // immutable open creates neither the WAL nor its index.
+        let mut uri = String::from("file:");
+        uri.push_str(path.to_str().context("the database path is not UTF-8")?);
+        uri.push_str("?immutable=1");
+        Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
+        )
+    }
+    .with_context(|| format!("open {}", path.display()))?;
     conn.busy_timeout(std::time::Duration::from_secs(5))?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     let expected = crate::store::Store::schema_version();

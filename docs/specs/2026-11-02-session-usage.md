@@ -188,7 +188,9 @@ were stored without a count by a collector of 0.18.1 to 0.19.0, from the
 `acp_update` events it kept: the idle's `token_count` first, the approximate
 sum only without it, with the same mark; child sessions are not created. A
 preview unless `--write`: the database is opened read-only, no migration
-runs, no file changes. The command refuses a data directory whose collector
+runs, no byte of the database or its WAL changes; beside a WAL, SQLite's
+`-shm` index may be created or rewritten, as by any reader, and without
+one the database is opened as immutable and no file appears. The command refuses a data directory whose collector
 answers on its admin socket and a database at another `user_version`. A
 second run adds nothing (it reads only turns with `usage IS NULL`); a
 session's subagent calls are filled only when the collector never counted

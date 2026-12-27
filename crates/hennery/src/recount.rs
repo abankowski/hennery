@@ -3,7 +3,8 @@
 //! summary, 2026-12-27). A preview unless `--write`. Refused while a
 //! collector serves the data directory, and for a database a collector of
 //! this version has not opened yet; the preview opens the database
-//! read-only and leaves no file behind.
+//! read-only: no byte of it or its WAL changes, and with no WAL beside it
+//! (a clean close) no file appears either.
 use anyhow::{Result, bail};
 use clap::Args;
 use hennery_sessions::usage_recount::{self, Progress, RecountOptions, Report};
@@ -234,9 +235,9 @@ mod tests {
         }
     }
 
-    /// The preview changes no byte of the database, its WAL or its index,
-    /// runs no migration and leaves no socket; it still says what a write
-    /// would do.
+    /// The preview changes no byte of the database or its WAL, runs no
+    /// migration and leaves no socket; it still says what a write would do.
+    /// (The `-shm` index beside a WAL is a reader's: SQLite rewrites it.)
     #[test]
     fn preview_changes_no_byte_of_the_database() {
         let dir = tempfile::tempdir().unwrap();
@@ -260,21 +261,30 @@ mod tests {
         assert!(out.contains("Preview: nothing written"), "{out}");
     }
 
-    /// With the WAL checkpointed away (a clean close), the preview still
-    /// changes nothing of the database.
+    /// With the WAL checkpointed away (a clean close), the preview leaves
+    /// no trace at all: no byte of the database changes and no file beside
+    /// it appears (SQLite would otherwise create the -wal and -shm files
+    /// for a reader).
     #[test]
-    fn preview_after_a_clean_close_changes_nothing() {
+    fn preview_after_a_clean_close_leaves_no_trace() {
         let dir = tempfile::tempdir().unwrap();
         let (store, raw) = fixture(dir.path());
         drop(raw);
         drop(store);
-        let db = bytes(&dir.path().join("hennery.db"));
+        assert!(!dir.path().join("hennery.db-wal").exists(), "a clean close");
+        let listing = |dir: &Path| {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let (db, before) = (bytes(&dir.path().join("hennery.db")), listing(dir.path()));
         let report = recount_in(dir.path(), &preview(), &mut Vec::new()).unwrap();
         assert_eq!(report.exact(), 1);
         assert_eq!(bytes(&dir.path().join("hennery.db")), db);
-        if let Some(wal) = bytes(&dir.path().join("hennery.db-wal")) {
-            assert!(wal.is_empty(), "a reader writes nothing to the WAL");
-        }
+        assert_eq!(listing(dir.path()), before, "no file appeared beside the database");
     }
 
     #[test]

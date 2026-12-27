@@ -861,8 +861,9 @@ the default place, give `--data-dir <dir>` right after `admin`.
   can be counted from the events the collector kept. Stop the collector
   first (the command refuses while it runs), copy `hennery.db`,
   `hennery.db-wal` and `hennery.db-shm` from the data directory somewhere
-  safe, then preview; nothing is written and the database is not changed.
-  Then run it again with `--write`. A second run adds nothing. The idle's own
+  safe, then preview: nothing is written, no byte of the database or its
+  WAL changes (SQLite may create or rewrite its `-shm` index beside a WAL,
+  as for any reader). Then run it again with `--write`. A second run adds nothing. The idle's own
   count is used where it exists; a turn without one gets the sum of its
   model calls, marked approximate (`~`) in the panel, which may be low for
   an interrupted turn. `--session <id>` limits it to one session; for a
