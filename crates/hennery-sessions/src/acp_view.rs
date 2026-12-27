@@ -45,16 +45,26 @@ impl Roots {
     }
 
     /// Mark `event` as a subagent's when it is one.
+    /// Whether an update's payload is a root's: no roots known, no
+    /// `sessionId`, or one of the session's roots.
+    pub(crate) fn owns(&self, payload: &Value) -> bool {
+        self.0.is_empty()
+            || payload
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .is_none_or(|id| self.0.contains(id))
+    }
+
     pub(crate) fn mark(&self, event: &mut EventDto) {
-        if self.0.is_empty() || event.kind != "acp_update" {
+        if event.kind != "acp_update" {
             return;
         }
-        let Some(id) = event.body.pointer("/payload/sessionId").and_then(Value::as_str) else {
+        let Some(payload) = event.body.get("payload") else {
             return;
         };
-        if !self.0.contains(id) {
-            let id = id.to_owned();
-            event.body["_view_child"] = json!(id);
+        if !self.owns(payload) {
+            let id = payload["sessionId"].clone();
+            event.body["_view_child"] = id;
         }
     }
 }
