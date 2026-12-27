@@ -33,7 +33,7 @@ impl CarriedUsage {
         let response = json!({"stopReason":"end_turn","usage":update.get("usage"),"_meta":update.get("_meta")});
         let usage = serde_json::from_value(response)
             .ok()
-            .and_then(|r| crate::usage::from_response(&r, crate::profile::Profile::Claude));
+            .and_then(|r| crate::usage::from_response(&r, crate::profile::Profile::Claude, false));
         let Some(next) = usage else {
             self.incomplete = true;
             return;
@@ -1073,7 +1073,7 @@ mod tests {
             .unwrap()
             .unwrap()
             .unwrap();
-        crate::usage::from_response(&response, crate::profile::Profile::Claude)
+        crate::usage::from_response(&response, crate::profile::Profile::Claude, false)
     }
 
     /// claude-agent-acp 0.119.2 ends a v2 turn with `usage` and `_meta.quota`
@@ -1213,7 +1213,7 @@ mod tests {
     /// What the actor reads from a finished response.
     fn turn_usage(result: Value) -> Option<Box<hennery_proto::usage::TurnUsage>> {
         let response: agent_client_protocol::v1::schema::PromptResponse = serde_json::from_value(result).unwrap();
-        crate::usage::from_response(&response, crate::profile::Profile::Claude)
+        crate::usage::from_response(&response, crate::profile::Profile::Claude, false)
     }
 
     /// A `usage` that is there but malformed is unknown, as before: the

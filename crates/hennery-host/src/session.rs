@@ -2025,7 +2025,7 @@ impl Actor {
                         // The adapter explicitly reports cancellation and refusal.
                         Ok(response) => {
                             let outcome = prompt_outcome(&response);
-                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile));
+                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile, conn.billing_advertised()));
                             self.probe_git(&probe_cwd, false);
                             self.probe_quota(&conn);
                         }
