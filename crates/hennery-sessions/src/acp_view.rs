@@ -147,6 +147,18 @@ fn identity(event: &EventDto) -> Option<(String, String)> {
 }
 
 pub(crate) fn enrich(conn: &Connection, owner: &str, event: &mut EventDto) -> Result<()> {
+    enrich_with(conn, owner, event, true)
+}
+
+/// `enrich` without the snapshot: the entity's prefix, never what it held
+/// before this event's group (its seed and terminal bytes). A plugin reads
+/// a turn so, from its start: what an entity held before the turn may be
+/// from before the plugin's grant.
+pub(crate) fn enrich_unseeded(conn: &Connection, owner: &str, event: &mut EventDto) -> Result<()> {
+    enrich_with(conn, owner, event, false)
+}
+
+fn enrich_with(conn: &Connection, owner: &str, event: &mut EventDto, seeded: bool) -> Result<()> {
     let row: Option<(String, Option<String>, Option<String>)> = conn
         .query_row(
             "SELECT prefix,seed,terminal_bytes FROM acp_view_refs WHERE owner_id = ?1 AND session_id=?2 AND event_id=?3",
@@ -155,6 +167,7 @@ pub(crate) fn enrich(conn: &Connection, owner: &str, event: &mut EventDto) -> Re
         )
         .optional()?;
     if let Some((prefix, seed, bytes)) = row {
+        let (seed, bytes) = if seeded { (seed, bytes) } else { (None, None) };
         decorate(event, &prefix, seed.as_deref(), bytes.as_deref())?;
     }
     Ok(())
