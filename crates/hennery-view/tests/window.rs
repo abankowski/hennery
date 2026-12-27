@@ -524,3 +524,44 @@ fn a_fold_taken_up_from_its_state_goes_on_as_the_same_fold() {
         same(session, &index_resuming(&events, Window::DEFAULT, 13), &whole);
     }
 }
+
+/// The review's round 2, P1: an index's first batch takes up
+/// `FoldState::default()`; before the first turn it must name items as a
+/// fresh windowed fold (a stream) does, `start:…`, or neither reads the
+/// other's back once the window lets one go. A state stored with an empty
+/// group (from before the rule) reads the same.
+#[test]
+fn a_fold_from_the_default_state_names_the_preamble_as_a_fresh_one_does() {
+    let mut events: Vec<EventDto> = (1..=8).map(|i| tool(i, &format!("call-{i}"), "pending")).collect();
+    events.push(tool(9, "call-1", "completed"));
+    let whole = latest(fold(&events, &none));
+    assert!(
+        whole.iter().all(|item| item.id.starts_with("start:")),
+        "{:?}",
+        whole[0].id
+    );
+    let legacy = FoldState {
+        group: String::new(),
+        ..FoldState::default()
+    };
+    for (label, state) in [("default", FoldState::default()), ("legacy", legacy)] {
+        let kept = Arc::new(Mutex::new(Kept::default()));
+        let source = kept.clone();
+        let mut windowed = Fold::windowed_from(
+            Window {
+                items: 3,
+                bytes: 1 << 20,
+            },
+            move |id: &str| source.lock().unwrap().items.get(id).cloned(),
+            state,
+        );
+        for event in &events {
+            windowed.apply(event, &none);
+            let mut kept = kept.lock().unwrap();
+            for (item, bytes) in windowed.drain() {
+                kept.put(item, bytes);
+            }
+        }
+        same(label, &kept.lock().unwrap().entries(), &whole);
+    }
+}
