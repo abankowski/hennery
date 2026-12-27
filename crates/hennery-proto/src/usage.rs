@@ -1178,7 +1178,7 @@ mod tests {
     /// A steered turn's idles add up as the host's carried sum did; one
     /// that does not count makes the whole sum incomplete.
     #[test]
-    fn a_turn_sum_adds_steered_idles_and_marks_overflow() {
+    fn a_turn_sum_adds_steered_idles_and_an_uncounted_one_makes_it_incomplete() {
         let count = |total: u64| json!({"totalTokens":total,"inputTokens":total - 25,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":25});
         let idle = |total: u64| json!({"stopReason":"end_turn","_meta":{"quota":{"token_count":count(total),"model_usage":[{"model":"gpt-5.2-codex","token_count":count(total)}]}}});
         let mut sum = TurnSum::default();
@@ -1206,5 +1206,33 @@ mod tests {
                 .cache_read_tokens,
             Some(2)
         );
+    }
+
+    /// Two idles whose counts add up past the wire limit: the sum is
+    /// marked incomplete and its numbers, the model row's too, stop at
+    /// the limit instead of wrapping or going past it.
+    #[test]
+    fn a_turn_sum_past_the_wire_limit_is_incomplete_and_stops_at_the_limit() {
+        let count = |total: u64| json!({"totalTokens":total,"inputTokens":total - 25,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":25});
+        let idle = |total: u64| json!({"stopReason":"end_turn","_meta":{"quota":{"token_count":count(total),"model_usage":[{"model":"gpt-5.2-codex","token_count":count(total)}]}}});
+        let mut sum = TurnSum::default();
+        sum.add(&idle(TokenUsage::MAX - 1), "codex", true);
+        assert!(!sum.incomplete);
+        assert_eq!(sum.usage.as_ref().unwrap().tokens.total_tokens, TokenUsage::MAX - 1);
+        sum.add(&idle(100), "codex", true);
+        assert!(sum.incomplete, "MAX - 1 + 100 is past the wire limit");
+        let usage = sum.usage.as_ref().unwrap();
+        assert_eq!(usage.tokens.total_tokens, TokenUsage::MAX);
+        assert_eq!(usage.models[0].tokens.total_tokens, TokenUsage::MAX);
+        // The parts stop at the limit too and need not add up any more:
+        // an incomplete sum is never a count (the host's driver and the
+        // recount both leave the turn unknown), the mark is what matters.
+        assert!(usage.tokens.input_tokens <= TokenUsage::MAX);
+        // Past u64 itself as well: no wrap.
+        let mut sum = TurnSum::default();
+        sum.add(&idle(TokenUsage::MAX), "codex", true);
+        sum.add(&idle(TokenUsage::MAX), "codex", true);
+        assert!(sum.incomplete);
+        assert_eq!(sum.usage.as_ref().unwrap().tokens.total_tokens, TokenUsage::MAX);
     }
 }
