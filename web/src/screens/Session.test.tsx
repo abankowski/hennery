@@ -561,16 +561,24 @@ describe('SessionView', () => {
     expect(within(header).queryByText('old step')).toBeNull()
   })
 
-  it('keeps the root plan in the Plan panel after a child plan is cleared', async () => {
-    const plan = (id: string, version: number, entries: { content: string }[]) =>
-      ({ id, version, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries }) as Item
-    const root = plan('acp:plan:root:p', 2, [{ content: 'root step' }])
-    const child = plan('acp:plan:child:p', 3, [])
-    const s = server({ pages: [() => json(page([root, child]))] })
+  it.each([
+    ['a reset with one plan', false, true, 'No plan has been shared.'],
+    ['one of two root plans', true, true, 'keep step'],
+    ['a child removal with the same wire ID', false, false, 'old step'],
+  ])('clears only the matching plan in the Plan panel for %s', async (_label, other, clearRoot, expected) => {
+    const plan = (id: string, key: string, version: number, entries: { content: string }[]) =>
+      ({ id, version, first_event_id: version, ts: '2026-10-02T10:00:00.000Z', turn_id: version <= 2 ? 't1' : 't5', kind: 'plan', plan_key: key, entries }) as Item
+    const old = plan('t1:plan:a', 'root:a', 2, [{ content: 'old step' }])
+    const keep = plan('t1:plan:b', 'root:b', 1, [{ content: 'keep step' }])
+    const removed = plan('t5:plan:a', 'root:a', 3, [])
+    const unknown = plan('t5:plan:c', 'child:a', 4, [])
+    const s = server({ pages: [() => json(page([...(other ? [keep] : []), old, ...(clearRoot ? [removed] : []), unknown]))] })
     const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
-    await screen.findAllByText('root step')
+    await screen.findByText('old step')
     await showDetailsTab('Plan')
-    expect(container.querySelector('.session-details .steps')).toHaveTextContent('root step')
+    const panel = container.querySelector('.session-details')!
+    if (clearRoot) expect(panel).not.toHaveTextContent('old step')
+    expect(panel).toHaveTextContent(expected)
   })
 
   it('names the hats of a reassignment from the hat list', async () => {

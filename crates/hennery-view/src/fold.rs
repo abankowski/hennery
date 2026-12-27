@@ -283,10 +283,13 @@ pub fn weight(item: &Item) -> usize {
                 signal,
                 ..
             } => terminal_id.len() + opt(command) + opt(cwd) + output.len() + opt(signal),
-            Body::Plan { entries, .. } => entries
-                .iter()
-                .map(|e| e.content.len() + opt(&e.priority) + opt(&e.status) + 16)
-                .sum(),
+            Body::Plan { entries, plan_key, .. } => {
+                opt(plan_key)
+                    + entries
+                        .iter()
+                        .map(|e| e.content.len() + opt(&e.priority) + opt(&e.status) + 16)
+                        .sum::<usize>()
+            }
             Body::Question(question) => question.pending_id.len() + question::weight(&question.request),
             Body::Marker(marker) => {
                 opt(&marker.reason) + opt(&marker.text) + opt(&marker.from) + opt(&marker.to) + opt(&marker.about_turn)
@@ -389,10 +392,6 @@ fn scoped_id(event: &EventDto, update: &Value, field: &str) -> Option<String> {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     Some(format!("{prefix}:{wire_id}"))
-}
-
-fn plan_id(event: &EventDto, plan: &Value) -> Option<String> {
-    scoped_id(event, plan, "planId").map(|key| format!("acp:plan:{key}"))
 }
 
 impl Default for Fold {
@@ -978,38 +977,12 @@ impl<H: Hydrate> Fold<H> {
                         }
                     })
                     .collect();
-                let id = plan_id(event, plan).unwrap_or_else(|| format!("{}:plan", self.group));
-                if !self.present(&id)
-                    && !self.create(
-                        event,
-                        id.clone(),
-                        Body::Plan {
-                            entries: Vec::new(),
-                            truncated: false,
-                        },
-                        false,
-                    )
-                {
-                    return;
-                }
-                self.change(event, &id, |body| {
-                    let new = Body::Plan { entries, truncated };
-                    let changed = *body != new;
-                    *body = new;
-                    changed
-                });
+                let plan_key = scoped_id(event, plan, "planId");
+                self.plan_snapshot(event, plan_key, entries, truncated);
             }
             "plan_removed" => {
-                if let Some(id) = plan_id(event, update) {
-                    // An empty snapshot replaces the old row in both pages and live upserts.
-                    self.change(event, &id, |body| match body {
-                        Body::Plan { entries, truncated } if !entries.is_empty() || *truncated => {
-                            entries.clear();
-                            *truncated = false;
-                            true
-                        }
-                        _ => false,
-                    });
+                if let Some(key) = scoped_id(event, update, "planId") {
+                    self.plan_snapshot(event, Some(key), Vec::new(), false);
                 }
             }
             "compaction_update" | "compaction_summary_chunk" => self.compaction(event, update, kind),
@@ -1066,6 +1039,27 @@ impl<H: Hydrate> Fold<H> {
         if let Some(id) = self.create_ordinal(event, body) {
             self.run = Some(id);
         }
+    }
+
+    fn plan_snapshot(&mut self, event: &EventDto, plan_key: Option<String>, entries: Vec<PlanEntry>, truncated: bool) {
+        let id = match &plan_key {
+            Some(key) => format!("{}:plan:{key}", self.group),
+            None => format!("{}:plan", self.group),
+        };
+        let snapshot = Body::Plan {
+            entries,
+            plan_key,
+            truncated,
+        };
+        if !self.present(&id) {
+            self.create(event, id, snapshot, false);
+            return;
+        }
+        self.change(event, &id, |body| {
+            let changed = *body != snapshot;
+            *body = snapshot;
+            changed
+        });
     }
 
     fn compaction(&mut self, event: &EventDto, update: &Value, kind: &str) {

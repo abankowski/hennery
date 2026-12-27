@@ -78,9 +78,13 @@ pub enum Body {
         exit_code: Option<i64>,
         signal: Option<String>,
     },
-    /// The latest snapshot of a plan. Empty entries clear its displayed row.
+    /// A plan as it stood at the end of this turn, or an empty snapshot clearing it.
     Plan {
         entries: Vec<PlanEntry>,
+        /// Session-scoped identity shared by snapshots of the same ACP plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        plan_key: Option<String>,
         /// Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(optional, as = "Option<bool>")]

@@ -944,7 +944,7 @@
           "type": "object"
         },
         {
-          "description": "The latest snapshot of a plan. Empty entries clear its displayed row.",
+          "description": "A plan as it stood at the end of this turn, or an empty snapshot clearing it.",
           "properties": {
             "entries": {
               "items": {
@@ -955,6 +955,13 @@
             "kind": {
               "const": "plan",
               "type": "string"
+            },
+            "plan_key": {
+              "description": "Session-scoped identity shared by snapshots of the same ACP plan.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "truncated": {
               "description": "Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.",

@@ -1973,6 +1973,46 @@ mod tests {
         }
     }
 
+    #[test]
+    fn updated_plan_appears_on_the_latest_entry_page_and_preserves_earlier_turns() {
+        use serde_json::json;
+
+        let (_dir, store, conn) = store();
+        let update = |step| {
+            write(
+                &conn,
+                &store,
+                "acp_update",
+                json!({
+                    "kind":"acp_update","indexed":{"acp_protocol":2},"payload":{"sessionId":"root",
+                    "update":{"sessionUpdate":"plan_update","plan":{"planId":"p","entries":[{"content":step}]}}}
+                }),
+            )
+        };
+        write(&conn, &store, "user_turn", json!({"turn_id":"t1","content":[]}));
+        update("old step");
+        for turn_id in ["t2", "t3", "t4", "t5"] {
+            write(&conn, &store, "user_turn", json!({"turn_id":turn_id,"content":[]}));
+        }
+        update("new step");
+        assert!(store.catch_up("s").unwrap().done);
+        let last = store.entries_before("s", None, 2).unwrap();
+        assert_eq!(last[0].item.turn_id.as_deref(), Some("t5"));
+        assert_eq!(
+            serde_json::to_value(&last[0].item).unwrap()["entries"][0]["content"],
+            "new step"
+        );
+        let all = store.entries_before("s", None, 10).unwrap();
+        let old = all
+            .iter()
+            .find(|entry| entry.item.turn_id.as_deref() == Some("t1") && matches!(entry.item.body, Body::Plan { .. }))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&old.item).unwrap()["entries"][0]["content"],
+            "old step"
+        );
+    }
+
     #[tokio::test]
     async fn reindex_and_reconnect_apply_plan_removal_and_compaction_across_turns() {
         use hennery_view::Body;
@@ -2020,12 +2060,15 @@ mod tests {
         let index = store.index_state("s").unwrap().unwrap();
         assert_eq!((index.fold_version, index.generation), (13, 2));
         let entries = store.entries_before("s", None, 10).unwrap();
-        assert_eq!(entries.len(), 4);
-        assert!(
-            entries
-                .iter()
-                .any(|entry| matches!(&entry.item.body, Body::Plan { entries, .. } if entries.is_empty()))
-        );
+        assert!(entries.iter().any(|entry| entry.item.turn_id.as_deref() == Some("t1")
+            && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.len() == 1)));
+        let cleared = entries
+            .iter()
+            .find(|entry| {
+                entry.item.turn_id.as_deref() == Some("t2")
+                    && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.is_empty())
+            })
+            .unwrap();
         assert!(entries.iter().any(
             |entry| matches!(&entry.item.body, Body::Compaction { summary, .. } if summary == "kept")
                 && entry.item.version == completed.event_id
@@ -2049,10 +2092,18 @@ mod tests {
             .filter_map(|line| line.strip_prefix("data: "))
             .map(|data| serde_json::from_str(data).unwrap())
             .collect();
-        assert_eq!(sent.len(), 3);
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.item.turn_id.as_deref() == Some("t2"))
+        {
+            assert!(sent.iter().any(|item| item.id == entry.item.id
+                && item.version == entry.item.version
+                && item.body == entry.item.body));
+        }
+        assert!(sent.iter().any(|item| item.id == cleared.item.id));
         assert!(
             sent.iter()
-                .any(|item| matches!(&item.body, Body::Plan { entries, .. } if entries.is_empty()))
+                .all(|item| !matches!(&item.body, Body::Plan { .. }) || item.turn_id.as_deref() == Some("t2"))
         );
         assert!(
             sent.iter()

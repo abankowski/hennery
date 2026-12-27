@@ -34,6 +34,10 @@ entry?: number, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "ki
  */
 truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "subagent" } & NativeSubagent | { "kind": "session_message" } & SessionMessage | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
 /**
+ * Session-scoped identity shared by snapshots of the same ACP plan.
+ */
+plan_key?: string,
+/**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
 truncated?: boolean, } | { "kind": "compaction", status: CompactionStatus, summary: string, error?: string, truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised);
@@ -43,6 +47,10 @@ export type Body = { "kind": "artifact", artifact: ArtifactRevision, } | { "kind
  * A text block went past `TEXT_MAX_BYTES` and was cut there.
  */
 truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "subagent" } & NativeSubagent | { "kind": "session_message" } & SessionMessage | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
+/**
+ * Session-scoped identity shared by snapshots of the same ACP plan.
+ */
+plan_key?: string,
 /**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */

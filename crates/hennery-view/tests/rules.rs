@@ -471,7 +471,7 @@ fn a_plan_keeps_every_step_and_says_when_it_was_cut() {
     let plan = |entries: Vec<Value>| {
         let items = fold(&[acp(1, json!({"sessionUpdate": "plan", "entries": entries}))], &none);
         match &items[0].body {
-            Body::Plan { entries, truncated } => (entries.clone(), *truncated),
+            Body::Plan { entries, truncated, .. } => (entries.clone(), *truncated),
             other => panic!("{other:?}"),
         }
     };
@@ -1710,7 +1710,7 @@ fn native_streamed_text_does_not_spend_one_block_per_fragment() {
 }
 
 #[test]
-fn v2_plan_removal_is_scoped_and_can_reach_an_earlier_turn() {
+fn v2_plan_removal_adds_only_scoped_empty_snapshots_in_its_turn() {
     let v2 = |id, session, update| {
         let mut event = acp(id, update);
         event.body["payload"]["sessionId"] = json!(session);
@@ -1725,26 +1725,28 @@ fn v2_plan_removal_is_scoped_and_can_reach_an_earlier_turn() {
         }),
     );
     let remove = |id, session, key| v2(id, session, json!({"sessionUpdate":"plan_removed","planId":key}));
-    let mut f = Fold::windowed(hennery_view::Window::DEFAULT, hennery_view::fold::NoHydrate);
+    let mut f = Fold::new();
     for event in [turn(1, "t1"), plan, turn(3, "t2")] {
         f.apply(&event, &none);
     }
     let before = f.take();
-    let hydrate = |id: &str| {
-        before
-            .iter()
-            .find(|item| item.id == id)
-            .map(|item| (item.clone(), vec![]))
-    };
-    let mut f = Fold::windowed(hennery_view::Window::DEFAULT, hydrate);
-    assert!(!f.apply(&remove(4, "root", "unknown"), &none));
-    assert!(!f.apply(&remove(5, "child", "p"), &none));
+    assert!(f.apply(&remove(4, "root", "unknown"), &none));
+    assert!(f.apply(&remove(5, "child", "p"), &none));
     assert!(f.apply(&remove(6, "root", "p"), &none));
-    let after = f.take();
-    assert_eq!(after.len(), 1);
-    assert_eq!(after[0].id, before[1].id);
-    assert!(matches!(&after[0].body, Body::Plan { entries, .. } if entries.is_empty()));
     assert!(!f.apply(&remove(7, "root", "p"), &none));
+    let after = f.take();
+    assert_eq!(after.len(), 3);
+    let Body::Plan { plan_key: root, .. } = &before[1].body else {
+        panic!("root plan")
+    };
+    for (index, item) in after.iter().enumerate() {
+        assert_eq!(item.turn_id.as_deref(), Some("t2"));
+        let Body::Plan { plan_key, entries, .. } = &item.body else {
+            panic!("plan snapshot")
+        };
+        assert!(entries.is_empty());
+        assert_eq!(plan_key == root, index == 2);
+    }
 }
 
 #[test]
