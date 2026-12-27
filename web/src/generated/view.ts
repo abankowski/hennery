@@ -28,7 +28,16 @@ ts: string,
  * the session's events ever made from 1 in the order each first
  * appeared: on an entry page (`EntryPage`) only.
  */
-entry?: number, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
+entry?: number,
+/**
+ * The native session id of the subagent whose update made the item,
+ * when it was a subagent's and not the root's (the collector marks a
+ * child's update by the session's roots; `subagent` items, the
+ * root's announcements of a child, are the root's). Absent for the
+ * root's items: a client shows the item as the subagent's, labelled
+ * from the `subagent` item with this `session_id`.
+ */
+subagent?: string, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
 /**
  * A text block went past `TEXT_MAX_BYTES` and was cut there.
  */
