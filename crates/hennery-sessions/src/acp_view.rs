@@ -472,10 +472,7 @@ mod tests {
         started(&store, 4, "second");
         store
             .conn()
-            .execute(
-                "UPDATE sessions SET agent_session_id='second' WHERE id='s'",
-                [],
-            )
+            .execute("UPDATE sessions SET agent_session_id='second' WHERE id='s'", [])
             .unwrap();
         update_under(&store, 5, "second", "after");
         update_under(&store, 6, "first", "late from the first");

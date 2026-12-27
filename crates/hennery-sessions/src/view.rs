@@ -2734,7 +2734,10 @@ mod tests {
         let live: Vec<_> = live.iter().map(shape).collect();
         let indexed: Vec<_> = indexed.iter().map(|e| shape(&e.item)).collect();
         assert_eq!(live, indexed);
-        let texts: Vec<_> = live.iter().map(|(_, sub, text)| (sub.as_deref(), text.as_str())).collect();
+        let texts: Vec<_> = live
+            .iter()
+            .map(|(_, sub, text)| (sub.as_deref(), text.as_str()))
+            .collect();
         assert_eq!(
             texts,
             [

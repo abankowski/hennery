@@ -2148,9 +2148,7 @@ mod tests {
             "session_started",
             &json!({"kind": "session_started", "request_id": "r", "agent_session_id": "a"}),
         );
-        let acp = |session: &str, update: Value| {
-            json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session, "update": update}})
-        };
+        let acp = |session: &str, update: Value| json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session, "update": update}});
         let mut events = 1;
         for t in 0..200 {
             db.write("s", "user_turn", &turn(&format!("t{t}")));
@@ -2171,7 +2169,11 @@ mod tests {
                 db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The parser keeps the path separator as the platform has it. "}})));
                 events += 1;
             }
-            db.write("s", "turn_ended", &json!({"kind": "turn_ended", "turn_id": format!("t{t}"), "outcome": "completed"}));
+            db.write(
+                "s",
+                "turn_ended",
+                &json!({"kind": "turn_ended", "turn_id": format!("t{t}"), "outcome": "completed"}),
+            );
             events += 1;
         }
         let started = Instant::now();
@@ -2179,7 +2181,10 @@ mod tests {
         let first = started.elapsed();
         let entries = db.store.entry_count("s").unwrap();
         db.conn()
-            .execute("UPDATE view_index_state SET fold_version = 0 WHERE session_id = 's'", [])
+            .execute(
+                "UPDATE view_index_state SET fold_version = 0 WHERE session_id = 's'",
+                [],
+            )
             .unwrap();
         let started = Instant::now();
         assert!(db.store.catch_up("s").unwrap().done);

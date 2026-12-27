@@ -4004,9 +4004,7 @@ mod tests {
     /// is unknown.
     #[test]
     fn a_childs_title_and_commands_are_not_the_sessions() {
-        let title = |session: &str| {
-            serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "session_info_update", "title": "Scout's work"}})
-        };
+        let title = |session: &str| serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "session_info_update", "title": "Scout's work"}});
         let commands = |session: &str| {
             serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "available_commands_update",
                 "availableCommands": [{"name": "review", "description": "Review the diff"}]}})
@@ -4015,13 +4013,22 @@ mod tests {
             SessionBody::AcpUpdate { indexed, .. } => (indexed.title, indexed.commands.map(|c| c.len())),
             other => panic!("{other:?}"),
         };
-        assert_eq!(extracts(update(title("root"), None, Some("root"))), (Some("Scout's work".into()), None));
+        assert_eq!(
+            extracts(update(title("root"), None, Some("root"))),
+            (Some("Scout's work".into()), None)
+        );
         assert_eq!(extracts(update(title("sub"), None, Some("root"))), (None, None));
         assert_eq!(extracts(update(commands("root"), None, Some("root"))), (None, Some(1)));
         assert_eq!(extracts(update(commands("sub"), None, Some("root"))), (None, None));
         // The root unknown (an early update): the extract is taken, as before.
-        assert_eq!(extracts(update(title("sub"), None, None)), (Some("Scout's work".into()), None));
-        assert_eq!(extracts(early_update(title("sub"))), (Some("Scout's work".into()), None));
+        assert_eq!(
+            extracts(update(title("sub"), None, None)),
+            (Some("Scout's work".into()), None)
+        );
+        assert_eq!(
+            extracts(early_update(title("sub"))),
+            (Some("Scout's work".into()), None)
+        );
         // A payload without a session id is not the root's to judge, and
         // the typed parse of the notification needs one: no extract, as
         // before this change.
