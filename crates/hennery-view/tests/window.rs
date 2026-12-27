@@ -327,10 +327,13 @@ fn many_subagents_do_not_hold_the_window_open() {
 /// next chunk comes, and goes on as the whole fold has it.
 #[test]
 fn a_childs_run_goes_on_after_its_item_left_the_window() {
+    // The root's tool calls between the child's chunks: items of another
+    // lineage, which push the child's message out of the window without
+    // breaking the child's run.
     let mut events = vec![turn(1, "t1"), child_chunk(2, "sub", "child one")];
     let mut id = 3;
-    for _ in 0..20 {
-        events.push(ev(id, "brand_new_kind", json!({})));
+    for n in 0..20 {
+        events.push(tool(id, &format!("call-{n}"), "pending"));
         id += 1;
     }
     events.push(child_chunk(id, "sub", " two"));
