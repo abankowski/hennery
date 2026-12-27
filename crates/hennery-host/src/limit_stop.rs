@@ -30,11 +30,12 @@ pub(crate) struct LimitStop {
 
 impl LimitStop {
     /// A turn begins at `now` (Unix seconds). The adapter reports a window only
-    /// when it changes, so a rejection stays until work or its reset.
+    /// when it changes, so a rejection stays until work or its reset; one with
+    /// no reset reported ends with its turn.
     pub fn begin(&mut self, now: i64) {
         self.notice = false;
         self.rejected
-            .retain(|_, window| resets_at(window).is_none_or(|at| at > now));
+            .retain(|_, window| resets_at(window).is_some_and(|at| at > now));
     }
 
     pub fn observe(&mut self, update: &Value) {
@@ -47,12 +48,15 @@ impl LimitStop {
             Some("notice") if update["severity"] == "error" => self.notice = true,
             Some("usage_update") => {
                 let window = &update["_meta"]["_claude/rateLimit"];
+                // An event without a type reports extra usage, a window of its own.
+                let kind = window["rateLimitType"].as_str().unwrap_or("overage");
                 match window["status"].as_str() {
-                    Some("rejected") => {
-                        let kind = window["rateLimitType"].as_str().unwrap_or_default();
+                    Some("rejected") if !on_extra_usage(kind, window) => {
                         self.rejected.insert(kind.into(), window.clone());
                     }
-                    Some(_) => self.rejected.clear(),
+                    Some(_) => {
+                        self.rejected.remove(kind);
+                    }
                     None => {}
                 }
             }
@@ -74,6 +78,14 @@ impl LimitStop {
         }
         Some(format!("Usage limit reached: {data}"))
     }
+}
+
+/// The plan window is full, and the account's extra usage carries the work on.
+/// Extra usage that is only available, or itself rejected, does not.
+fn on_extra_usage(kind: &str, window: &Value) -> bool {
+    kind != "overage"
+        && window["overageStatus"] != "rejected"
+        && (window["isUsingOverage"] == true || window["overageInUse"] == true)
 }
 
 fn resets_at(window: &Value) -> Option<i64> {
@@ -133,14 +145,47 @@ mod tests {
     }
 
     #[test]
-    fn a_later_window_that_is_not_rejected_withdraws_the_stop() {
+    fn only_a_later_report_of_the_same_window_withdraws_the_stop() {
         for status in ["allowed", "allowed_warning"] {
-            let updates = [rejected(), notice("error"), window(status, "seven_day", Some(RESET))];
-            assert_eq!(after(&updates), None);
+            let updates = |kind| [rejected(), notice("error"), window(status, kind, Some(RESET))];
+            assert_eq!(after(&updates("seven_day")), None);
+            assert!(after(&updates("five_hour")).is_some(), "another window");
+            // Without a type the report is of extra usage alone.
+            let mut untyped = updates("");
+            let info = untyped[2].pointer_mut("/_meta/_claude~1rateLimit").unwrap();
+            info.as_object_mut().unwrap().remove("rateLimitType");
+            assert!(after(&untyped).is_some());
         }
         // A usage update without a rate limit says nothing about it.
         let plain = json!({"sessionUpdate":"usage_update","used":1,"size":2});
         assert!(after(&[rejected(), notice("error"), plain]).is_some());
+    }
+
+    #[test]
+    fn a_full_window_is_no_stop_while_extra_usage_carries_the_work() {
+        let with = |kind: &str, fields: Value| {
+            let mut update = window("rejected", kind, Some(RESET));
+            let info = update.pointer_mut("/_meta/_claude~1rateLimit").unwrap();
+            for (key, value) in fields.as_object().unwrap() {
+                info[key] = value.clone();
+            }
+            update
+        };
+        for fields in [
+            json!({"isUsingOverage":true}),
+            json!({"overageInUse":true,"overageStatus":"allowed_warning"}),
+        ] {
+            let carried = with("seven_day", fields);
+            assert_eq!(after(&[carried.clone(), notice("error")]), None);
+            assert_eq!(after(&[rejected(), carried, notice("error")]), None);
+        }
+        for refused in [
+            with("seven_day", json!({"overageStatus":"allowed","isUsingOverage":false})),
+            with("seven_day", json!({"isUsingOverage":true,"overageStatus":"rejected"})),
+            with("overage", json!({"isUsingOverage":true})),
+        ] {
+            assert!(after(&[refused.clone(), notice("error")]).is_some(), "{refused}");
+        }
     }
 
     #[test]
@@ -214,5 +259,27 @@ mod tests {
         stop.begin(RESET);
         stop.observe(&notice("error"));
         assert_eq!(stop.error(), None, "the window has reset");
+    }
+
+    /// An API error's notice in the turn after a limit is not that limit again.
+    #[test]
+    fn an_unrelated_error_in_the_next_turn_is_not_an_earlier_limit() {
+        for (resets_at, now) in [(None, 1), (Some(RESET), RESET), (Some(RESET), RESET + 60)] {
+            let mut stop = LimitStop::default();
+            stop.begin(0);
+            stop.observe(&window("rejected", "seven_day", resets_at));
+            stop.observe(&notice("error"));
+            assert!(stop.error().is_some());
+            stop.begin(now);
+            stop.observe(&notice("error"));
+            assert_eq!(stop.error(), None, "{resets_at:?} {now}");
+        }
+        let mut stop = LimitStop::default();
+        stop.begin(0);
+        stop.observe(&rejected());
+        stop.begin(1);
+        stop.observe(&json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"on"}}));
+        stop.observe(&notice("error"));
+        assert_eq!(stop.error(), None, "the agent worked again before the error");
     }
 }
