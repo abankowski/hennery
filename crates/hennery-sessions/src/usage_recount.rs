@@ -400,11 +400,11 @@ fn recount_session(
         session.skipped = Some(SKIPPED_ROWS_MISMATCH.into());
         return Ok(Some(session));
     }
-    if !options.write {
-        return Ok(Some(session));
-    }
     // After the rows are filled, the rebuild must come to exactly the
-    // stored aggregate plus what was recovered.
+    // stored aggregate plus what was recovered, and lose no model row.
+    // Foreseen here with the recovered counts in the places the write
+    // would give them, so the preview names the session the write would
+    // skip; the write checks again on the rows as written.
     let floor = usage::Floor {
         tokens: stored
             .totals
@@ -414,6 +414,19 @@ fn recount_session(
             .saturating_add(added_tokens),
         reported_turns: stored.totals.reported_turns.saturating_add(recovered.len() as u64),
     };
+    let pending: Vec<(&str, &TurnUsage)> = recovered
+        .iter()
+        .map(|(turn, usage, _)| (turn.as_str(), usage))
+        .collect();
+    let mut foreseen = usage::stored_in(conn, owner, id)?;
+    let rebuilt = usage::rebuild_totals(conn, owner, id, &mut foreseen, floor, &pending)?;
+    if !rebuilt.applied {
+        session.skipped = Some(rebuilt.reason.unwrap_or(usage::REBUILD_EXCEEDS).into());
+        return Ok(Some(session));
+    }
+    if !options.write {
+        return Ok(Some(session));
+    }
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut stored: StoredTotals = usage::stored_in(&tx, owner, id)?;
     for (turn, usage, buckets) in &recovered {
@@ -431,7 +444,7 @@ fn recount_session(
     if any_calls {
         stored.totals.reports_calls = true;
     }
-    let rebuilt = usage::rebuild_totals(&tx, owner, id, &mut stored, floor, None)?;
+    let rebuilt = usage::rebuild_totals(&tx, owner, id, &mut stored, floor, &[])?;
     if !rebuilt.applied {
         tx.rollback()?;
         session.skipped = Some(rebuilt.reason.unwrap_or(usage::REBUILD_EXCEEDS).into());
@@ -440,6 +453,18 @@ fn recount_session(
     usage::write_stored(&tx, owner, id, &stored)?;
     tx.commit().context("commit the session's recount")?;
     Ok(Some(session))
+}
+
+/// The counts an idle carries: its standard `usage`, the quota's
+/// `token_count` and its `model_usage`. Two idles of one boundary are the
+/// same when these are; the rest (`background`, `stopReason`) may differ
+/// between the one sent and the one sent again.
+fn idle_counts(update: &serde_json::Value) -> [Option<&serde_json::Value>; 3] {
+    [
+        update.get("usage"),
+        update.pointer("/_meta/quota/token_count"),
+        update.pointer("/_meta/quota/model_usage"),
+    ]
 }
 
 fn verdict(acc: Acc, source: &str, verified: bool) -> Verdict {
@@ -455,18 +480,6 @@ fn verdict(acc: Acc, source: &str, verified: bool) -> Verdict {
     }
     // The segments' idles, summed as the host's driver sums them: one
     // without a count makes the sum incomplete, so a later count is never
-/// The counts an idle carries: its standard `usage`, the quota's
-/// `token_count` and its `model_usage`. Two idles of one boundary are the
-/// same when these are; the rest (`background`, `stopReason`) may differ
-/// between the one sent and the one sent again.
-fn idle_counts(update: &serde_json::Value) -> [Option<&serde_json::Value>; 3] {
-    [
-        update.get("usage"),
-        update.pointer("/_meta/quota/token_count"),
-        update.pointer("/_meta/quota/model_usage"),
-    ]
-}
-
     // the turn's.
     let mut summary = false;
     let mut uncounted_segment = false;

@@ -760,6 +760,52 @@ fn a_repeated_idle_of_one_boundary_replaces_the_earlier_one() {
     );
 }
 
+/// The stored totals keep the first 32 model rows; an old turn recovered
+/// now sorts before them (its `usage_at` becomes its `created_at`), so a
+/// rebuild would drop the 32nd. The preview says the session would be
+/// skipped, with the reason the write gives, and the write changes nothing.
+#[test]
+fn the_preview_foresees_a_rebuild_that_would_lose_a_model_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "a", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("a"), false, codex_idle(1000));
+    end(&store, &raw, "s", "a", 4, None);
+    for i in 0..32u64 {
+        let id = format!("t{i:02}");
+        let mut turn = codex_turn();
+        turn.models[0].model = format!("model-{i:02}");
+        start(&store, "s", &id, 5 + 2 * i);
+        end(&store, &raw, "s", &id, 6 + 2 * i, Some(turn));
+    }
+    drop(store);
+    let before: String = raw
+        .query_row("SELECT usage_totals FROM sessions WHERE id='s'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(&before).unwrap()["models"]
+            .as_array()
+            .unwrap()
+            .len(),
+        32
+    );
+    let preview = run(&mut raw, false, None);
+    assert_eq!((preview.skipped(), preview.exact()), (1, 0));
+    assert!(
+        preview.sessions[0].skipped.as_deref().unwrap().contains("model"),
+        "{preview:?}"
+    );
+    let report = run(&mut raw, true, None);
+    assert_eq!(report.sessions[0].skipped, preview.sessions[0].skipped);
+    assert_eq!(turn_usage(&raw, "a"), None);
+    let after: String = raw
+        .query_row("SELECT usage_totals FROM sessions WHERE id='s'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(after, before);
+}
+
 /// A stored total above its rows is a loss a rebuild would make: the
 /// session is skipped whole before anything is added, with the reason, and
 /// its turns stay as they are.

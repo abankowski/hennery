@@ -227,7 +227,10 @@ session's recovered exact and approximate turns, the turns left without a
 count and why (an invalid count, replayed history only, no root id, no model
 calls, no events), and the sessions skipped because their stored totals do
 not match what their turn rows add up to (a turn lost before; checked before
-anything is added, so a recovered count never stands in for it). Events are
+anything is added, so a recovered count never stands in for it) or whose
+rebuild would refuse (a model row the recovered turns would push past the
+32-row cap), foreseen by the preview with the recovered counts in the
+places the write would give them. Events are
 read once in order with constant
 memory; progress goes to stderr every 10 000 events (200 400 synthetic
 events in about 3 s).

@@ -695,7 +695,7 @@ pub(crate) fn record_turn_in(
                     .tokens
                     .saturating_sub(previous.tokens.total_tokens)
                     .saturating_add(record.tokens.total_tokens);
-                let rebuilt = rebuild_totals(conn, owner, id, &mut stored, floor, Some((turn, &record)))?;
+                let rebuilt = rebuild_totals(conn, owner, id, &mut stored, floor, &[(turn, &record)])?;
                 if rebuilt.applied {
                     // The row keeps its `usage_at`: the order a rebuild
                     // sums the rows in stays the order the live path saw.
@@ -800,17 +800,19 @@ impl RowsSum {
         self.tokens.as_ref().map_or(0, |t| t.total_tokens)
     }
 }
-/// The rows summed in the order the live path added them; `substitute`
-/// stands in for one row's count (a replacement not written yet).
+/// The rows summed in the order the live path added them; `pending` are
+/// counts not written yet, by turn: a replacement of a row's count, or a
+/// count for a row without one (a recount's preview), each in the place
+/// the write would give it.
 pub(crate) fn sum_rows(
     conn: &Connection,
     owner: &str,
     id: &str,
     stored: &StoredTotals,
-    substitute: Option<(&str, &TurnUsage)>,
+    pending: &[(&str, &TurnUsage)],
 ) -> Result<RowsSum> {
     let mut rows = conn.prepare(
-        "SELECT turn_id, usage, usage_at FROM turns WHERE owner_id = ?1 AND session_id=?2 AND state='ended' AND usage IS NOT NULL
+        "SELECT turn_id, usage, usage_at FROM turns WHERE owner_id = ?1 AND session_id=?2 AND state='ended'
          ORDER BY COALESCE(usage_at, created_at), rowid",
     )?;
     let mut sum = RowsSum {
@@ -825,14 +827,17 @@ pub(crate) fn sum_rows(
     for row in rows.query_map(params![owner, id], |r| {
         Ok((
             r.get::<_, String>(0)?,
-            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(1)?,
             r.get::<_, Option<String>>(2)?,
         ))
     })? {
         let (turn, raw, at) = row?;
-        let usage: TurnUsage = match substitute {
-            Some((replaced, next)) if replaced == turn => next.clone(),
-            _ => serde_json::from_str(&raw)?,
+        let usage: TurnUsage = match pending.iter().find(|(t, _)| *t == turn) {
+            Some((_, next)) => (*next).clone(),
+            None => match raw {
+                Some(raw) => serde_json::from_str(&raw)?,
+                None => continue,
+            },
         };
         sum.exact &= add_tokens(&mut sum.tokens, &usage.tokens);
         add_models(&mut sum.models, &usage.models);
@@ -867,7 +872,7 @@ fn by_model(models: &[ModelUsage]) -> BTreeMap<&str, u64> {
 /// recount adds anything, so a count it recovers cannot stand in for a
 /// turn the rows lost.
 pub(crate) fn rows_match_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<bool> {
-    let rows = sum_rows(conn, owner, id, stored, None)?;
+    let rows = sum_rows(conn, owner, id, stored, &[])?;
     let total = &stored.totals;
     Ok(rows.total() == total.tokens.as_ref().map_or(0, |t| t.total_tokens)
         && rows.reported_turns == total.reported_turns
@@ -896,9 +901,10 @@ impl Floor {
 /// or `reported_turns` would be below `floor` (the stored ones, or the
 /// stored ones less a count the caller replaces plus its replacement), or
 /// when a model the stored totals have would be missing (the 32-row cap
-/// in another order), the stored totals stay. `substitute` is a row's count not written yet: the
-/// caller writes it only when the rebuild applies, so the row and the
-/// aggregate change together or not at all. The wakes (Grok's runs in no
+/// in another order), the stored totals stay. `pending` are rows' counts
+/// not written yet: the caller writes them only when the rebuild applies,
+/// so the rows and the aggregate change together or not at all, and a
+/// preview can foresee the refusal. The wakes (Grok's runs in no
 /// turn row) are added back from `wake_sum`. What is not computed here is
 /// carried over: `subagents`, `reports_calls`, `partial` (true stays true),
 /// `wakes`, the summed prices (`cost_sum`, `cost_missing`), the staging.
@@ -908,9 +914,9 @@ pub(crate) fn rebuild_totals(
     id: &str,
     stored: &mut StoredTotals,
     floor: Floor,
-    substitute: Option<(&str, &TurnUsage)>,
+    pending: &[(&str, &TurnUsage)],
 ) -> Result<Rebuilt> {
-    let rows = sum_rows(conn, owner, id, stored, substitute)?;
+    let rows = sum_rows(conn, owner, id, stored, pending)?;
     if rows.total() < floor.tokens || rows.reported_turns < floor.reported_turns {
         return Ok(Rebuilt {
             applied: false,
@@ -1043,7 +1049,7 @@ impl Store {
         let owner = self.owner_id();
         let mut stored = stored_in(&tx, owner, id)?;
         let floor = Floor::stored(&stored.totals);
-        let rebuilt = rebuild_totals(&tx, owner, id, &mut stored, floor, None)?;
+        let rebuilt = rebuild_totals(&tx, owner, id, &mut stored, floor, &[])?;
         if rebuilt.applied {
             write_stored(&tx, owner, id, &stored)?;
         }
