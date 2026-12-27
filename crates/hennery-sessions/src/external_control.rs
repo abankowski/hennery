@@ -1422,6 +1422,90 @@ mod tests {
     }
 
     #[test]
+    fn an_external_prompt_waits_for_the_configuration_of_a_resuming_session() {
+        use hennery_proto::{
+            delegation_host::{
+                CatalogFreshness, ConfigCompleteness, ConfigEvidence, HostCatalog, SecurityClassification,
+            },
+            frames::{AgentIsolation, Capabilities, SessionConfig},
+        };
+        let (_dir, state, identity) = world();
+        let (mailbox, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let socket = state
+            .hub
+            .register("host", mailbox, Capabilities(vec![]), AgentIsolation::default())
+            .unwrap();
+        state.hub.mark_ready("host", socket.conn_id);
+        schedule_after_limit(&state, 2).unwrap();
+        let required = SessionConfig {
+            model: Some("asked-for-at-the-resume".into()),
+            ..Default::default()
+        };
+        state
+            .store
+            .conn()
+            .execute(
+                "UPDATE session_dispatch_queue SET state='waiting_config',retry_after=1,required_config=?1",
+                [serde_json::to_string(&required).unwrap()],
+            )
+            .unwrap();
+        external_prompt(&state, &identity, "after");
+        let catalog = HostCatalog {
+            saved_at: None,
+            agent: "fake".into(),
+            adapter_revision: "fixture".into(),
+            freshness: CatalogFreshness::Fresh,
+            config_options: vec![],
+            defaults: SessionConfig::default(),
+            security: SecurityClassification {
+                known: true,
+                axes: Default::default(),
+            },
+        };
+        for (model, confirmed) in [("another", false), ("asked-for-at-the-resume", true)] {
+            assert!(state.store.external_pending().unwrap().is_empty(), "{model}");
+            let evidence = ConfigEvidence {
+                attach_generation: 1,
+                config_revision: 1,
+                completeness: ConfigCompleteness::Complete,
+                actual: SessionConfig {
+                    model: Some(model.into()),
+                    ..Default::default()
+                },
+            };
+            state
+                .store
+                .conn()
+                .execute(
+                    "INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config,launch_sent,evidence)
+                     VALUES (?1,'session',1,'{}',1,?2) ON CONFLICT(owner_id,session_id) DO UPDATE SET
+                     attach_generation=1,evidence=excluded.evidence",
+                    rusqlite::params![state.store.owner_id(), serde_json::to_string(&evidence).unwrap()],
+                )
+                .unwrap();
+            let sent = state
+                .store
+                .dispatch_operator_prompt("session", &state.hub, &mut None, Some(&catalog))
+                .unwrap();
+            assert!(!sent && frames.try_recv().is_err(), "the continuation is never sent");
+            assert_eq!(state.store.external_pending().unwrap().len(), usize::from(confirmed));
+        }
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_external_prompt_returned_to_the_queue_replaces_a_schedule_made_meanwhile() {
+        let (_dir, state, identity) = world();
+        external_prompt(&state, &identity, "started");
+        let (command, _) = state.store.external_pending().unwrap().remove(0);
+        assert!(state.store.external_begin(&command).unwrap());
+        schedule_after_limit(&state, 2).unwrap();
+        state.store.external_finish(&command, "queued", None, None).unwrap();
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+        assert_eq!(state.store.external_pending().unwrap().len(), 1);
+    }
+
+    #[test]
     fn external_steering_returned_to_the_queue_replaces_a_schedule() {
         use hennery_proto::frames::SteeringOutcome;
         let (_dir, state, identity) = world();
