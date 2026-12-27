@@ -36,6 +36,30 @@ and runs a turn nobody prompted.
   root's chunks, then a second root `turn_completed` with a new `prompt_id`
   and no JSON-RPC response.
 
+Second live probe (1.0.116, three prompts, three subagents), confirmed:
+
+- The answer's `result._meta.promptId` equals the `prompt_id` of that
+  turn's `turn_completed` (3 of 3). Around our prompt, within about 1 ms:
+  an empty `queue/changed`, `turn_completed`, `prompt_complete`,
+  `sessions/changed`, the JSON-RPC answer.
+- `queue/changed` carries `runningPromptId` at the top level of `params`.
+  A prompt sent to a free session: `entries:[{id:P}]` without a running
+  id, then `entries:[]` with `runningPromptId:P`. `runningKind` is always
+  `"prompt"` and tells nothing.
+- Each subagent gets its own wake turn, named `subagent-completed-<subagent_id>`:
+  `subagent_finished{will_wake:true}`, an empty `queue/changed`, one with
+  `runningPromptId:W`, then only `turn_completed` (no `prompt_complete`, no
+  answer, no empty queue after).
+- A prompt sent during a wake turn waits in the queue and interrupts
+  nothing: `queue/changed` entries `[P3]` running `W3`, `turn_completed` of
+  W3, running `P3`, `turn_completed` of P3, the answer. P3's `_meta.usage`
+  (21 990) does not hold W3 (21 947).
+- A turn that started background subagents has `usageIsIncomplete: true`
+  and no cost, with no later correction; wake turns and subagents are
+  priced.
+- Not checked: a subagent ending during another wake turn, `will_wake:
+  false`, a subagent's error or cancellation.
+
 ## Goals, non-goals
 
 - Tokens, models and cost per Grok turn; the share of its subagents with the
@@ -65,12 +89,12 @@ null and `grok` (the connection's `billing_advertised`), the count is
 `TurnCost{amount, currency: "USD", partial: costIsPartial}`. A shape that does not fit is unknown, never zero.
 
 `session/grok.rs` keeps `GrokWork`: the watched subagents (`subagent:<child>`)
-and the wakes owed (`wake:<child>`, or `wake:<prompt_id>` for a turn only the
-queue announced) with the instant of their last signal, plus what it knows
-of the prompt: whether the actor's request is outstanding (`prompt_sent`,
-`prompt_answered`), the prompt ids known to be prompts' own and those of the
-wake turns already paid (32 each), and the answer's `_meta.usage` while its
-own `turn_completed` is still expected. Its `notification` projects:
+and the wakes owed (`wake:<child>`, or `wake:subagent-completed-<id>` for a
+subagent this host never saw) with the instant of their last signal, the
+`subagent_id` → child map, whether the actor's prompt request is
+outstanding (`prompt_sent`, `prompt_answered`), and the prompt ids known to
+be prompts' own and those of the wake turns already paid (32 each). Its
+`notification` projects:
 
 | Grok | Projection (host → collector, numbers and labels only) |
 |---|---|
@@ -78,9 +102,10 @@ own `turn_completed` is still expected. Its `notification` projects:
 | `subagent_progress` | nothing while watched (the signal is noted); the spawned projection again when the subagent had expired |
 | `turn_completed` of a child | row `{id: child, kind: "subagent", status: "running", usage: RunUsage}` |
 | `subagent_finished` | row with `status` mapped (`completed` → `completed`, `failed`/`error` → `failed`, `cancelled`/`canceled` → `cancelled`, else `unknown`) + `subagent_update{state{idle, stopReason}}`; with `will_wake` a row `{id: child, kind: "wake", title: "Continuing after: <title>", status: "running"}` |
-| `turn_completed` of the root, the prompt's own | nothing: the response carries the count. Known by its `prompt_id` when that is known (`_meta.promptId` of the response if Grok writes one, `queue/changed.runningPromptId` seen during the prompt, or a `turn_completed` seen while the prompt was open); else it is the one `turn_completed` still expected after the answer, when its count equals the answer's `_meta.usage` (or either does not parse, the same shape failing the same way) |
-| `turn_completed` of the root, any other (a wake turn) | paid once per `prompt_id`: every wake owed becomes a row `{id, kind: "wake", status: "succeeded"}`, and exactly one row carries `turn: true` and the turn's `usage: RunUsage`; with nothing owed, the row is `{id: prompt_id, kind: "wake", title: "Continuing after a subagent", status: "succeeded", turn: true, usage}`. A count that does not fit leaves `turn: true` without `usage` |
-| `queue/changed` | the `runningPromptId` alone, nothing else of it: during the prompt it names the prompt's turn; otherwise, unless known, paid or a wake is already owed, Grok runs a turn of its own: row `{id: prompt_id, kind: "wake", title: "Continuing after a subagent", status: "running"}` |
+| `turn_completed` of the root named `subagent-completed-<subagent_id>` (a wake turn) | paid once per `prompt_id`: the wake owed to that subagent alone becomes `{id: child, kind: "wake", status: "succeeded", turn: true, usage: RunUsage}`; other wakes stay owed. With nothing owed to it, the same row under the turn's name. A count that does not fit leaves `turn: true` without `usage` |
+| `turn_completed` of the root, any other id, prompt open or id known from the answer's `_meta.promptId` | nothing: the answer carries the count |
+| `turn_completed` of the root, any other id, no prompt open and unknown | settles nothing, counts nothing: a row `{id: prompt_id, kind: "wake", status: "succeeded", turn: true}` without `usage`, so the total is partial |
+| `queue/changed` | `runningPromptId` alone, nothing else of it: a wake turn's name opens its wake unless owed or paid; any other id during our prompt is the prompt's; otherwise nothing |
 | anything else | nothing |
 
 The replayed form (`_x.ai/session/update`) gives rows with `replay: true`,
@@ -104,11 +129,11 @@ while any watch is live; the actor wakes at the next expiry. A row's
   turn's staged sum; started elsewhere or unknown → the staged sum marked
   `mixed`;
 - a `wake` row with `usage` (the host puts it on one row per wake turn):
-  with no open turn → `tokens`, `models`, `wakes += 1`, `since`, cost;
-  inside a turn (a prompt arrived during the wake) → nothing added and
-  `partial = true`: whether the prompt's response counts the wake is
-  unverified; a settled `wake` row with `turn: true` and no `usage` → `partial`
-  (the turn's count did not fit, never a silent loss);
+  `tokens`, `models`, `wakes += 1`, `since`, cost, whether or not a prompt
+  turn is open (a prompt sent during a wake waits behind it in Grok's queue
+  and its answer does not hold the wake: probe 2); a settled `wake` row
+  with `turn: true` and no `usage` → `partial` (the count did not fit, or
+  the turn was of no known kind: never a silent loss);
 - every `RunUsage.cost` and every `TurnUsage.cost` → the session's summed
   cost (`StoredTotals.cost_sum`), `partial` when any priced run lacks a cost
   or says `costIsPartial`;
@@ -150,18 +175,11 @@ list shows Background and the host does not park, until the root's
 responses, so a prompt sent in that window opens its own turn and the wake
 cannot close it.
 
-How long the status is held with several subagents is decided by what Grok
-does, which the probe did not show. One wake turn for all of them: every
-wake owed is settled by its `turn_completed`, the status ends with the work,
-the count enters once. One wake turn per subagent: the first settles all
-the wakes owed (the host cannot know more are coming); Grok's
-`queue/changed` with the next `runningPromptId` reopens Background for the
-next turn as `wake:<prompt_id>` until its `turn_completed`, so the status
-is held for exactly the turns Grok runs and nothing is lost; should the
-queue frame not come, the second turn's count still enters (as a row never
-owed) and only the status is Idle during it. No grace period is held
-without a signal: a lost `turn_completed` ends at the 15-minute ceiling as
-before.
+Several subagents: each has its own wake and its own wake turn, so the turn
+named after one settles that wake alone and the others keep the session
+Background until their turns complete. A prompt sent in the window waits in
+Grok's queue: its own turn ends with its answer, the wake turn's count
+enters beside it. A lost `turn_completed` ends at the 15-minute ceiling.
 
 ## Compatibility
 

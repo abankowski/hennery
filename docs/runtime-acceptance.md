@@ -193,27 +193,20 @@ collector counts the rows by start turn and the wakes into the session
 view pins that a subagent's streamed text joins the root's reply
 (`hennery-view --test rules a_child_chunk`). No test starts Grok.
 
-Before a release that changes any of these paths, the operator runs one real
-Grok session with a background subagent on a scratch host and confirms:
-the entry appears at spawn and ends with the subagent's status, the session
-reads Background and is not parked until the wake's `turn_completed`, the
-Usage panel shows the turn's cost and model row, and a subagent that ended
-inside its turn says "included in the counts above". Not qualified by the
-probe, to watch for: a prompt sent during the wake, a `subagent_finished`
-with `will_wake: false`, a subagent's error or cancellation, the shape of
-`subagent_progress`, and Grok `status` words other than `completed`.
+Two live probes on 2026-12-27 confirmed the wire facts the code relies on:
+the answer's `_meta.promptId` is its turn's `prompt_id`; the prompt's
+`turn_completed` precedes its answer by about 1 ms; `queue/changed` carries
+`runningPromptId` at the top level; each subagent gets its own wake turn
+named `subagent-completed-<subagent_id>`; a prompt sent during a wake turn
+waits behind it and its answer does not hold the wake; a turn that
+started background subagents is `incomplete` and unpriced. The second
+probe's nine turns are replayed in `the_probe_sequence_counts_each_of_nine_turns_once`
+on both the host and the collector side.
 
-A second probe settles the two shapes the code accepts both ways. Prompt
-Grok to run two subagents in the background at once (both with
-`will_wake`), and record, with the wire order and times: whether the prompt
-response's `_meta` carries a `promptId` (or any field equal to the
-`turn_completed.prompt_id`); whether `_x.ai/queue/changed` comes at the
-start of the operator's own prompt and what its `runningPromptId` is then;
-how many root `turn_completed` frames with distinct `prompt_id` follow the
-two `subagent_finished` (one for both, or one each) and whether a
-`queue/changed` with the next `runningPromptId` precedes each; and whether
-the root's `turn_completed` precedes or follows the JSON-RPC response. The
-expected reading in Hennery: `wakes` equal to the number of wake turns,
-their tokens once, the session Background from the first `will_wake` to the
-last wake turn's end, and the prompt's turn counted once in
-`reported_turns`.
+Before a release that changes any of these paths, the operator runs one real
+Grok session with a background subagent on a scratch host and confirms the
+entry, Background until the wake turn ends, and the Usage panel's counts.
+Still not qualified: a subagent ending during another wake turn, a
+`subagent_finished` with `will_wake: false`, a subagent's error or
+cancellation, the shape of `subagent_progress`, and Grok `status` words
+other than `completed`.
