@@ -539,7 +539,6 @@ pub(crate) fn record_turn_in(
     }
     let subagents = (sum.calls > 0).then_some(sum);
     let mut counted_as = None;
-    let approximate;
     let record = match usage {
         Some(usage) => {
             let mut record = usage.clone();
@@ -579,7 +578,7 @@ pub(crate) fn record_turn_in(
         }
         None => None,
     };
-    approximate = record.as_ref().is_some_and(|r| r.precision == Precision::Approximate);
+    let approximate = record.as_ref().is_some_and(|r| r.precision == Precision::Approximate);
     if let Some(mut record) = record {
         let first = conn.execute("UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended' AND usage IS NULL",
             params![owner,id,turn,serde_json::to_string(&record)?,ts])?;

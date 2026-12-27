@@ -111,7 +111,7 @@ struct Acc {
 
 /// What a candidate turn comes to.
 enum Verdict {
-    Count(TurnUsage, Option<SubagentCalls>, Precision),
+    Count(Box<TurnUsage>, Option<SubagentCalls>, Precision),
     Unknown(&'static str),
 }
 
@@ -146,8 +146,10 @@ pub fn recount(conn: &mut Connection, options: &RecountOptions, progress: &mut d
         .prepare("SELECT DISTINCT owner_id FROM sessions ORDER BY owner_id")?
         .query_map([], |r| r.get(0))?
         .collect::<rusqlite::Result<_>>()?;
-    let mut report = Report::default();
-    report.written = options.write;
+    let mut report = Report {
+        written: options.write,
+        ..Report::default()
+    };
     for owner in owners {
         let sessions: Vec<(String, String)> = conn
             .prepare(
@@ -308,7 +310,7 @@ fn recount_session(
                     });
                     buckets = Some(SubagentTotals::of(&children, Some(how)));
                 }
-                recovered.push((turn, usage, buckets));
+                recovered.push((turn, *usage, buckets));
             }
         }
     }
@@ -371,13 +373,13 @@ fn verdict(acc: Acc, agent: &str) -> Verdict {
     let children = (acc.children.calls > 0).then_some(acc.children);
     if acc.summary {
         return match acc.sum.usage.filter(|u| !acc.sum.incomplete && u.valid()) {
-            Some(usage) => Verdict::Count(usage, children, Precision::Exact),
+            Some(usage) => Verdict::Count(Box::new(usage), children, Precision::Exact),
             None => Verdict::Unknown(UNKNOWN_INVALID_SUMMARY),
         };
     }
     if acc.root.calls > 0 {
         let usage = usage::approximate_turn(agent, &acc.root, None);
-        return Verdict::Count(usage, children, Precision::Approximate);
+        return Verdict::Count(Box::new(usage), children, Precision::Approximate);
     }
     // No live update named a root: only replays were stored.
     if acc.root_id.is_none() && acc.replayed {
