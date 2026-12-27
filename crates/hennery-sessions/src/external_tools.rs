@@ -112,7 +112,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
         ),
         (
             "session_usage",
-            "Read runtime-reported token, cache, context and cost usage for this session. Unknown usage is not estimated; no family data is exposed. The account's plan limits are in usage_limits, not here. Native subagent calls (ACP v2 token_usage) are named apart from the turn count under session.subagents; session.reports_calls says whether the runtime reports calls at all.",
+            "Read runtime-reported token, cache, context and cost usage for this session. Unknown usage is not estimated; no family data is exposed. The account's plan limits are in usage_limits, not here. Native subagent calls (ACP v2 token_usage) are named apart from the turn count under session.subagents; session.reports_calls says whether the runtime reports calls at all. A turn that ended without a count carries precision: approximate (summed from its model calls, possibly low); session.approximate counts such turns and their tokens in the total.",
             json!({"session_id":id}),
             vec!["session_id"],
             false,

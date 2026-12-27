@@ -96,6 +96,46 @@ partial. The query is bounded to 256 members (one additional member detects
 truncation); currencies are not mixed. Native subagent model rows are not
 counted again as independent Hennery family sessions.
 
+### Turns without a summary
+
+A turn whose idle carries neither `usage` nor `_meta.quota.token_count`
+(interrupted, a steered turn whose last idle has no count, a cancellation)
+gets the sum of the root session's `token_usage` updates stamped with that
+turn, marked `precision: approximate` on the turn and added to
+`UsageTotals.approximate` (`turns`, `tokens`) of the session and the family.
+The sum is used only when the idle gave no number: an idle with a count
+discards it, and an idle whose `usage` is there but invalid leaves the turn
+unknown, as before. A root call between turns counts nowhere. A turn whose
+exact count arrives late replaces its approximate one, never the reverse.
+A subagent's calls stay in `subagents`. An approximate count can be low: an
+interrupted turn's model call in flight may never report, so the UI keeps
+the `~` and the note. `precision` is omitted on the wire when exact;
+`incomplete` is the adapter's own mark (Grok), rebuilt the same way.
+
+Rebuilding a session's totals from its turn rows (a late replacement, the
+command below) never writes a decrease: a rebuilt sum below the stored one,
+for any reason other than the approximate count it replaces, is refused and
+the stored totals stand; `subagents`, `reports_calls`, `partial` and the
+staged calls are carried over, not recomputed.
+
+`hennery collector recount-usage [--data-dir <dir>] [--write] [--session
+<id>]` fills the ended turns of Codex and Claude sessions over ACP v2 that
+were stored without a count by a collector of 0.18.1 to 0.19.0, from the
+`acp_update` events it kept: the idle's `token_count` first, the approximate
+sum only without it, with the same mark; child sessions are not created. A
+preview unless `--write`: the database is opened read-only, no migration
+runs, no file changes. The command refuses a data directory whose collector
+answers on its admin socket and a database at another `user_version`. A
+second run adds nothing (it reads only turns with `usage IS NULL`); a
+session's subagent calls are filled only when the collector never counted
+them live (`reports_calls`), so nothing counts twice. The report names each
+session's recovered exact and approximate turns, the turns left without a
+count and why (an invalid count, replayed history only, no root id, no model
+calls, no events), and the sessions skipped because the rebuilt total would
+fall below the stored one. Events are read once in order with constant
+memory; progress goes to stderr every 10 000 events (200 400 synthetic
+events in about 3 s).
+
 ## API and presentation
 
 - `GET /api/sessions/{id}/usage` returns the typed `SessionUsage` projection.
