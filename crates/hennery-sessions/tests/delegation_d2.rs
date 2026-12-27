@@ -2221,6 +2221,61 @@ fn d3_report_uses_exact_source_turn_and_keeps_utf8_tail_under_eight_kib() {
     assert!(text.contains("\"truncated\":true"));
 }
 
+/// The child's root speaks, then its own subagent (Grok 1.0.116: under the
+/// subagent's session id, no message id). The report handed to the parent
+/// is the root's words alone.
+fn child_turn_with_a_subagents_words(
+    w: &World,
+    p: &SessionIdentity,
+    h: &Arc<Hub>,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<CollectorFrame>,
+) {
+    ready(w);
+    ready_parent(w);
+    queue(w, p, "report");
+    assert!(w.store.dispatch_delegated("child", &catalog(), h).unwrap());
+    let (request, turn) = take_prompt(rx);
+    w.store
+        .ingest(
+            "child",
+            3,
+            &SessionBody::TurnStarted {
+                request_id: request,
+                turn_id: turn.clone(),
+            },
+        )
+        .unwrap();
+    let chunk = |seq: u64, session: &str, text: &str| {
+        w.store.ingest("child",seq,&SessionBody::AcpUpdate {indexed:Indexed {turn_id:Some(turn.clone()),..Default::default()},payload:json!({"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})}).unwrap();
+    };
+    chunk(4, "agent-child", "ROOT-REPORT");
+    chunk(5, "sub", "SUB-ONLY");
+    ended(w, "child", 6, &turn);
+}
+
+#[test]
+fn a_subagents_words_are_not_the_childs_report_to_the_parent() {
+    let (w, p) = pair();
+    let (h, mut rx) = connected();
+    child_turn_with_a_subagents_words(&w, &p, &h, &mut rx);
+    assert!(w.store.dispatch_child_notice("parent", &catalog(), &h).unwrap());
+    let CollectorFrame::DelegatedPrompt { content, .. } = rx.try_recv().unwrap() else {
+        panic!()
+    };
+    let text = content[0]["text"].as_str().unwrap();
+    assert!(text.contains("ROOT-REPORT"), "{text}");
+    assert!(!text.contains("SUB-ONLY"), "{text}");
+}
+
+#[test]
+fn a_subagents_words_are_not_the_childs_last_report() {
+    let (w, p) = pair();
+    let (h, mut rx) = connected();
+    child_turn_with_a_subagents_words(&w, &p, &h, &mut rx);
+    let status = w.store.child_status(&p, 1, "child", None).unwrap();
+    assert_eq!(status.last_report.as_deref(), Some("ROOT-REPORT"));
+}
+
 #[test]
 fn d3_reverse_delivery_reserves_once_and_only_facts_acknowledge_it() {
     let (w, _) = pair();
