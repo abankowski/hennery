@@ -645,9 +645,12 @@ impl Store {
             params![self.owner_id(), session, id, payload],
         )?;
         // Edited, a scheduled continuation is the operator's own message, also
-        // when its words are the generated ones again.
+        // when its words are the generated ones again. An unmarked row still
+        // scheduled is one that an older collector let them edit before.
         tx.execute(
-            "UPDATE session_operations SET digest=?4 WHERE owner_id=?1 AND operation_id=?2 AND digest=?3",
+            "UPDATE session_operations SET digest=?4 WHERE owner_id=?1 AND operation_id=?2
+             AND (digest=?3 OR (digest='' AND EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id=?1
+                 AND q.operation_id=?2 AND q.busy_refusals=0 AND q.retry_after>0)))",
             params![self.owner_id(), id, CONTINUATION, TAKEN_OVER],
         )?;
         tx.commit()?;
