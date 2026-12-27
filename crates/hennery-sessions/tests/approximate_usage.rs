@@ -114,6 +114,47 @@ fn codex_turn() -> Box<TurnUsage> {
         cost: None,
     })
 }
+/// A Claude turn's count, whose model rows hold its subagents: they exceed
+/// the count by 2000, one subagent call's worth.
+fn claude_turn() -> Box<TurnUsage> {
+    let count = TokenUsage {
+        input_tokens: 9_000,
+        output_tokens: 1_000,
+        total_tokens: 10_000,
+        cache_read_tokens: None,
+        cache_write_tokens: None,
+    };
+    Box::new(TurnUsage {
+        source: "claude".into(),
+        tokens: count.clone(),
+        models: vec![ModelUsage {
+            model: "claude-opus-5-5".into(),
+            tokens: TokenUsage {
+                input_tokens: 10_900,
+                output_tokens: 1_100,
+                total_tokens: 12_000,
+                ..count
+            },
+        }],
+        subagents: None,
+        precision: Precision::Exact,
+        cost: None,
+    })
+}
+fn late(turn: &str, usage: Box<TurnUsage>) -> SessionBody {
+    SessionBody::TurnEnded {
+        turn_id: turn.into(),
+        outcome: TurnOutcome::Completed,
+        stop_reason: None,
+        error: None,
+        usage: Some(usage),
+    }
+}
+fn bucket(u: &SessionUsage, pick: fn(&SubagentTotals) -> &Option<SubagentCalls>) -> Option<(u64, u64)> {
+    pick(u.session.subagents.as_ref().unwrap())
+        .as_ref()
+        .map(|c| (c.calls, c.tokens.total_tokens))
+}
 fn last(u: &SessionUsage) -> &TurnUsage {
     u.last_turn.as_ref().unwrap().usage.as_ref().expect("a counted turn")
 }
@@ -308,6 +349,55 @@ fn a_late_exact_count_replaces_the_approximate_one_once() {
         last(&store.session_usage("s").unwrap().unwrap()).precision,
         Precision::Exact
     );
+}
+
+/// The approximate turn's subagents were apart by construction (the
+/// root's calls hold no child's). A late exact count has its own shape:
+/// with Claude's, whose model rows hold the subagents, the turn's calls are
+/// within, and the session's buckets move with them, the sum unchanged.
+/// Calls carried from between turns stay unknown: the shape cannot tell.
+#[test]
+fn a_late_exact_count_moves_the_turns_subagents_to_the_bucket_its_shape_says() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 5000);
+    call(&store, "s", 4, "sub", Some("t1"), 2000);
+    detach(&store, "s", 5);
+    let u = store.session_usage("s").unwrap().unwrap();
+    assert_eq!(last(&u).subagents.as_ref().unwrap().counted, SubagentCounted::Apart);
+    assert_eq!(bucket(&u, |b| &b.apart), Some((1, 2000)));
+    store.ingest("s", 6, &late("t1", claude_turn())).unwrap();
+    let u = store.session_usage("s").unwrap().unwrap();
+    let turn = last(&u).subagents.as_ref().unwrap();
+    assert_eq!(
+        (turn.counted, turn.calls, turn.tokens.total_tokens),
+        (SubagentCounted::Within, 1, 2000)
+    );
+    assert_eq!(bucket(&u, |b| &b.apart), None);
+    assert_eq!(bucket(&u, |b| &b.within), Some((1, 2000)));
+    let all = u.session.subagents.as_ref().unwrap();
+    assert_eq!((all.calls, all.turns, all.tokens.total_tokens), (1, 1, 2000));
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 10_000);
+    // Once: the same count again moves nothing.
+    store.ingest("s", 7, &late("t1", claude_turn())).unwrap();
+    assert_eq!(store.session_usage("s").unwrap().unwrap().session, u.session);
+
+    // Carried calls: a child's call between turns, taken by the next turn
+    // to end, is unknown and stays so under the late exact count.
+    seed(&store, "c", "hat");
+    call(&store, "c", 2, "sub", None, 700);
+    start(&store, "c", "c1", 3);
+    call(&store, "c", 4, ROOT, Some("c1"), 5000);
+    detach(&store, "c", 5);
+    let u = store.session_usage("c").unwrap().unwrap();
+    assert_eq!(last(&u).subagents.as_ref().unwrap().counted, SubagentCounted::Unknown);
+    store.ingest("c", 6, &late("c1", claude_turn())).unwrap();
+    let u = store.session_usage("c").unwrap().unwrap();
+    assert_eq!(last(&u).precision, Precision::Exact);
+    assert_eq!(last(&u).subagents.as_ref().unwrap().counted, SubagentCounted::Unknown);
+    assert_eq!(bucket(&u, |b| &b.unknown), Some((1, 700)));
+    assert_eq!(bucket(&u, |b| &b.within), None);
 }
 
 /// A late exact count whose rebuild would come out below the stored

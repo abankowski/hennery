@@ -117,7 +117,12 @@ interrupted by a detach gets its approximation.
 
 A late exact count replaces an approximate one, never the reverse (decision
 3): `UPDATE turns … WHERE usage IS NULL OR precision = 'approximate'` when
-the incoming count is valid, then `recompute_totals_in`.
+the incoming count is valid, then `recompute_totals_in`. The turn's
+subagents stay named on it; the approximation had them apart by
+construction, the exact count has a shape of its own to read them by
+(`counted`), so a Claude count whose model rows hold them moves the calls to
+`within` in the session's buckets too; calls carried from between turns
+stay unknown, which no shape can tell.
 
 ### `recompute_totals_in`
 
