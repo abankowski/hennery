@@ -4,8 +4,8 @@
 use hennery_proto::frames::{PendingKind, PendingReason};
 use hennery_proto::rest::{EventDto, PendingItem, PendingState, StoredBlock};
 use hennery_view::cap::{
-    GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES, PLAN_MAX_ENTRIES,
-    RAW_MAX_BYTES, TEXT_MAX_BYTES,
+    GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES, NOTE_MAX_BYTES,
+    PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES,
 };
 use hennery_view::{Body, Fold, Item, Marker, MarkerKind, Pairing, PairingKind, Question, Request, fold};
 use serde_json::{Value, json};
@@ -637,6 +637,79 @@ fn every_collector_and_host_divider_is_a_marker() {
         let items = fold(&[turn(1, "t1"), ev(2, kind, body.clone())], &none);
         assert_eq!(items.len(), 2, "{kind} {body}");
         assert_eq!(items[1].body, Body::Marker(expected), "{kind} {body}");
+    }
+}
+
+/// The severity and text of the one `notice` marker an update makes.
+fn notice(update: Value) -> (Option<String>, String) {
+    let items = fold(&[acp(1, update)], &none);
+    let [
+        Item {
+            body: Body::Marker(marker),
+            ..
+        },
+    ] = items.as_slice()
+    else {
+        panic!("not one marker: {items:?}")
+    };
+    assert_eq!(marker.marker, MarkerKind::Notice);
+    assert_eq!(marker.reset_at_ms, None);
+    (marker.reason.clone(), marker.text.clone().expect("a notice has a text"))
+}
+
+/// ACP v2's `notice` (every v2 client gets it, whatever it announced): a
+/// marker with its severity and its text, title first. A severity the fold
+/// does not know, or none, reads as info.
+#[test]
+fn a_notice_is_a_marker_with_its_severity_and_text() {
+    let limit = "You've hit your Fable limit · resets 4pm (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.";
+    for (severity, reads) in [
+        (json!("error"), "error"),
+        (json!("warning"), "warning"),
+        (json!("info"), "info"),
+        (json!("catastrophe"), "info"),
+        (json!(7), "info"),
+        (Value::Null, "info"),
+    ] {
+        assert_eq!(
+            notice(json!({"sessionUpdate": "notice", "severity": severity, "title": limit})),
+            (Some(reads.into()), limit.into()),
+            "{severity}"
+        );
+    }
+    assert_eq!(
+        notice(
+            json!({"sessionUpdate": "notice", "severity": "warning", "title": " MCP server \"x\" failed to start ", "description": "Its tools are unavailable.\n"})
+        ),
+        (
+            Some("warning".into()),
+            "MCP server \"x\" failed to start\nIts tools are unavailable.".into()
+        )
+    );
+    assert_eq!(
+        notice(json!({"sessionUpdate": "notice", "severity": "info", "title": "", "description": "only this"})).1,
+        "only this"
+    );
+}
+
+#[test]
+fn a_notices_text_is_capped() {
+    let (_, text) =
+        notice(json!({"sessionUpdate": "notice", "title": "é".repeat(LABEL_MAX_BYTES), "description": "why"}));
+    assert_eq!(text, format!("{}\nwhy", "é".repeat(LABEL_MAX_BYTES / 2)));
+    let (_, text) =
+        notice(json!({"sessionUpdate": "notice", "title": "t", "description": "d".repeat(NOTE_MAX_BYTES * 2)}));
+    assert_eq!(text.len(), NOTE_MAX_BYTES);
+}
+
+/// Nothing to read in it: kept as what it is, with its body.
+#[test]
+fn a_notice_with_no_text_is_unrecognised() {
+    for update in [
+        json!({"sessionUpdate": "notice", "severity": "error"}),
+        json!({"sessionUpdate": "notice", "severity": "error", "title": "  ", "description": 5}),
+    ] {
+        assert_eq!(kinds(&fold(&[acp(1, update)], &none)), ["unrecognised"]);
     }
 }
 

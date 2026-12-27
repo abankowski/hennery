@@ -977,6 +977,20 @@ impl<H: Hydrate> Fold<H> {
                     changed
                 });
             }
+            "notice" => {
+                let said = |key| str_at(update, key).map(str::trim).filter(|s| !s.is_empty());
+                let title = said("title").map(|title| clip(title, LABEL_MAX_BYTES));
+                let text = match (title, said("description")) {
+                    (Some(title), Some(description)) => format!("{title}\n{description}"),
+                    (Some(title), None) => title,
+                    (None, Some(description)) => description.to_string(),
+                    (None, None) => return self.unrecognised(event, &label),
+                };
+                let severity = str_at(update, "severity")
+                    .filter(|s| matches!(*s, "warning" | "error"))
+                    .unwrap_or("info");
+                self.marker(event, MarkerKind::Notice, Some(severity.into()), Some(text));
+            }
             kind if SILENT_UPDATES.contains(&kind) => {}
             _ => self.unrecognised(event, &label),
         }

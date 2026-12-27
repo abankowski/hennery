@@ -410,6 +410,11 @@ pub enum MarkerKind {
     /// `reason`: the note's code (`config_failed` and `reapply_failed`: a
     /// config switch did not take); `text`: the note.
     HostNote,
+    /// The adapter's own words to the operator (ACP v2 `notice`), such as
+    /// why a turn stopped at a usage limit. `reason`: the severity, `info`,
+    /// `warning` or `error`; `text`: the title, then the description on the
+    /// next line. Plain text from outside.
+    Notice,
     /// `reason`: the seq; `text`: the body received, as JSON text.
     Conflict,
     /// `from` and `to`: hat ids.
