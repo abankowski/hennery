@@ -1,5 +1,5 @@
 import type { SessionUsageState } from '../hooks/useSessionUsage'
-import type { CacheRetention, ContextUsage, ReportedCost, SubagentTotals, SubagentUsage, TokenUsage, UsageTotals } from '../generated/protocol'
+import type { CacheRetention, ContextUsage, ReportedCost, SubagentTotals, SubagentUsage, TokenUsage, TurnUsage, UsageTotals } from '../generated/protocol'
 import { agentLabel } from '../lib/agent'
 import { useId } from 'react'
 import '../styles/usage.css'
@@ -40,6 +40,21 @@ export function subagentTotalsLine(t: SubagentTotals | null | undefined): string
 function Subagents({ line }: { line: string | null }) {
   return line ? <p className="usage-note usage-subagents">{line}</p> : null
 }
+/** How a turn's count was obtained when not from the runtime's own count
+ *  (turns without a summary, 2026-12-27): approximate means summed from the
+ *  turn's model calls because it ended without a count. Null when exact. */
+export function precisionNote(u: TurnUsage | null | undefined): string | null {
+  return u?.precision === 'approximate' ? "Approximate: summed from the turn's model calls; it ended without a count." : null
+}
+/** What part of a total is approximate and from how many turns. Null when none. */
+export function approximateTotalsLine(t: UsageTotals): string | null {
+  const a = t.approximate
+  if (!a || a.turns === 0) return null
+  return `~${tokenCount(a.tokens.total_tokens)} of the total is summed from model calls of ${count(a.turns, 'turn')} that ended without a count`
+}
+function Precision({ line }: { line: string | null }) {
+  return line ? <p className="usage-note usage-precision">{line}</p> : null
+}
 function costText(cost: ReportedCost | null): string {
   return cost ? new Intl.NumberFormat('en', { style: 'currency', currency: cost.currency }).format(cost.amount) : '—'
 }
@@ -71,10 +86,11 @@ function Totals({ title, total, source, family, subtitle }: { title: string; tot
   return <section className="usage-total" aria-label={title}>
     <div className="usage-row"><h4>{title}</h4><span className="usage-note">{subtitle ?? (total.since ? `since ${new Date(total.since).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : 'No data yet')}</span></div>
     <dl className="usage-totals-grid">
-      <dt>Tokens</dt><dd><span className="usage-number">{total.tokens && total.partial ? '≥ ' : ''}{tokenCount(total.tokens?.total_tokens)}</span><span className="usage-note">Main loop · {total.reported_turns} of {total.turns} completed turns</span></dd>
+      <dt>Tokens</dt><dd><span className="usage-number">{total.tokens && total.partial ? '≥ ' : ''}{tokenCount(total.tokens?.total_tokens)}</span><span className="usage-note">Main loop · {total.reported_turns} of {total.turns} completed turns{total.approximate && total.approximate.turns > 0 ? ` · ${total.approximate.turns} approximate` : ''}</span></dd>
       <dt>Cost</dt><dd><span className="usage-number">{family && total.cost ? '≥ ' : ''}{costText(total.cost)}</span><span className="usage-note">{total.cost ? `Reported by ${family ? 'runtimes' : source}, not your bill. Coverage unconfirmed.` : `${source} has not reported cost.`}</span></dd>
     </dl>
     <Subagents line={subagentTotalsLine(total.subagents)} />
+    <Precision line={approximateTotalsLine(total)} />
     {total.partial && <p className="usage-coverage">Token totals include reported turns only. Earlier or interrupted turns may be missing.</p>}
     {!family && total.models.length > 0 && <details className="usage-models"><summary>By model</summary>
       <dl>{total.models.map(m => <div key={m.model}><dt><bdi title={m.model}>{m.model}</bdi></dt><dd>{tokenCount(m.tokens.total_tokens)}</dd></div>)}</dl>
@@ -106,8 +122,9 @@ export default function UsagePanel({ state, away, compact, compacting, onCompact
       </div>
     </div>
     <section className="usage-last-turn" aria-label="Last turn">
-      <h4>Last turn{u.last_turn ? ` · ${new Date(u.last_turn.observed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${u.last_turn.outcome === 'completed' ? '' : ` · ${u.last_turn.outcome}`}` : ''}</h4>
-      {u.last_turn?.usage ? <><Breakdown tokens={u.last_turn.usage.tokens} /><Subagents line={subagentLine(u.last_turn.usage.subagents)} /></> : <p className="usage-note">{u.last_turn ? 'No token counts were reported for this turn. It is missing from the token totals.' : 'Appears when the first turn completes.'}</p>}
+      <div className="usage-row"><h4>Last turn{u.last_turn ? ` · ${new Date(u.last_turn.observed_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}${u.last_turn.outcome === 'completed' ? '' : ` · ${u.last_turn.outcome}`}` : ''}</h4>
+        {u.last_turn?.usage?.precision === 'approximate' && <span className="usage-number" title="Summed from the turn's model calls">~{tokenCount(u.last_turn.usage.tokens.total_tokens)}</span>}</div>
+      {u.last_turn?.usage ? <><Breakdown tokens={u.last_turn.usage.tokens} /><Precision line={precisionNote(u.last_turn.usage)} /><Subagents line={subagentLine(u.last_turn.usage.subagents)} /></> : <p className="usage-note">{u.last_turn ? 'No token counts were reported for this turn. It is missing from the token totals.' : 'Appears when the first turn completes.'}</p>}
     </section>
     <Totals title="This session" total={u.session} source={source} />
     <Totals title="Family" total={u.family.totals} source="Family" family subtitle={`${u.family.truncated ? 'At least ' : ''}${u.family.sessions} ${u.family.sessions === 1 ? 'session' : 'sessions'}`} />

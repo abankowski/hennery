@@ -4,7 +4,9 @@
 // session whose runtime reports no calls, which has no line. Synthetic API
 // fixtures in the collector's `SessionUsage` shape; the real embedded
 // bundle. `HENNERY_SUBAGENT_USAGE_CAPTURES=<dir>` saves screenshots at
-// 390 and 1280 px, light and dark.
+// 390 and 1280 px, light and dark. A fourth session's last turn ended
+// without a count and was summed from its model calls (turns without a
+// summary, 2026-12-27): the `~` and the approximate lines.
 import { expect, test, type Page, type Route } from '@playwright/test'
 import { mkdirSync } from 'node:fs'
 import { resolve } from 'node:path'
@@ -22,6 +24,7 @@ const rows: SessionSummary[] = [
   base,
   { ...base, session_id: 'claude-sub', title: 'Review the parser with a scout', agent: 'claude', model: 'claude-opus-4-5-20251101' },
   { ...base, session_id: 'grok-plain', title: 'Grok reads the logs', agent: 'grok', model: 'grok-4-fast' },
+  { ...base, session_id: 'codex-approx', title: 'Rewrite the importer, interrupted twice', last_event_at: '2026-12-26T20:59:00Z' },
 ]
 
 const tokens = (total: number, input: number, read: number | null, write: number | null, output: number): TokenUsage => ({ input_tokens: input, output_tokens: output, total_tokens: total, cache_read_tokens: read, cache_write_tokens: write })
@@ -43,6 +46,13 @@ const USAGE: Record<string, SessionUsage> = {
     session: totals(tokens(3000, 400, 2000, 400, 200), 2, { models: [{ model: 'claude-opus-4-5-20251101', tokens: tokens(8000, 5400, 2000, 400, 200) }], cost: { amount: 0.42, currency: 'USD', observed_at: '2026-12-26T20:58:00Z', partial: true }, reports_calls: true, subagents: { ...calls(1, 5000), turns: 1, within: calls(1, 5000) } }),
     family: { totals: totals(tokens(3000, 400, 2000, 400, 200), 2, { reports_calls: true, subagents: { ...calls(1, 5000), turns: 1, within: calls(1, 5000) } }), sessions: 1, reporting_sessions: 1, cost_reporting_sessions: 1, truncated: false },
     retention: { supported: true, requested: 'inherit', attached_request: 'inherit' },
+  },
+  'codex-approx': {
+    session_id: 'codex-approx', source: 'codex', context: { used: 51200, size: 258400, observed_at: '2026-12-26T20:59:00Z' },
+    last_turn: { turn_id: 't14', outcome: 'cancelled', observed_at: '2026-12-26T20:59:00Z', usage: { source: 'codex', tokens: tokens(51200, 2400, 48000, 0, 800), models: [{ model: 'gpt-5.2-codex', tokens: tokens(51200, 2400, 48000, 0, 800) }], precision: 'approximate' } },
+    session: totals(tokens(640000, 30000, 600000, 0, 10000), 14, { reported_turns: 12, partial: true, models: [{ model: 'gpt-5.2-codex', tokens: tokens(640000, 30000, 600000, 0, 10000) }], approximate: { turns: 2, tokens: tokens(300000, 14000, 281000, 0, 5000) } }),
+    family: { totals: totals(tokens(640000, 30000, 600000, 0, 10000), 14, { reported_turns: 12, partial: true, approximate: { turns: 2, tokens: tokens(300000, 14000, 281000, 0, 5000) } }), sessions: 1, reporting_sessions: 1, cost_reporting_sessions: 0, truncated: false },
+    retention: { supported: false, requested: 'inherit', attached_request: null },
   },
   'grok-plain': {
     session_id: 'grok-plain', source: 'grok', context: null,
@@ -124,5 +134,44 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
     await expect(panel.getByRole('region', { name: 'This session' }).locator('.usage-number').first()).toHaveText(id === 'codex-sub' ? '129.28K' : id === 'claude-sub' ? '3K' : '700')
     if (id !== 'grok-plain') await panel.getByRole('region', { name: 'This session' }).scrollIntoViewIfNeeded()
     await capture(page, `usage-${id}-${width}-${theme}`)
+  } finally { for (const stream of streams) await stream.abort().catch(() => {}); await ctx.close() }
+})
+
+// The approximate turn: `~` before its number, the note under its
+// breakdown, and in both totals the turns note and the approximate line.
+// The other three sessions show none of it.
+const APPROXIMATE = "Approximate: summed from the turn's model calls; it ended without a count."
+for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']] as const) test(`codex-approx: the approximate marks at ${width}px ${theme}`, async ({ browser }) => {
+  const ctx = await context(browser, width, theme)
+  const streams: Route[] = []
+  try {
+    const page = await ctx.newPage()
+    await open(page, 'codex-approx', theme, streams)
+    const panel = page.locator('.usage-panel')
+    const turn = panel.getByRole('region', { name: 'Last turn' })
+    await expect(turn.locator('.usage-number')).toHaveText('~51.2K')
+    await expect(turn.locator('.usage-precision')).toHaveText(APPROXIMATE)
+    await expect(turn).toContainText('cancelled')
+    for (const name of ['This session', 'Family'] as const) {
+      const region = panel.getByRole('region', { name })
+      await expect(region.locator('.usage-number').first()).toHaveText('≥ 640K')
+      await expect(region.getByText('Main loop · 12 of 14 completed turns · 2 approximate', { exact: true })).toBeVisible()
+      await expect(region.locator('.usage-precision')).toHaveText('~300K of the total is summed from model calls of 2 turns that ended without a count')
+    }
+    await expect(panel.locator('.usage-subagents')).toHaveCount(0)
+    await capture(page, `usage-codex-approx-${width}-${theme}`)
+  } finally { for (const stream of streams) await stream.abort().catch(() => {}); await ctx.close() }
+})
+
+test('the other sessions carry no approximate mark', async ({ browser }) => {
+  const ctx = await context(browser, 1280, 'light')
+  const streams: Route[] = []
+  try {
+    const page = await ctx.newPage()
+    await open(page, 'codex-sub', 'light', streams)
+    const panel = page.locator('.usage-panel')
+    await expect(panel.locator('.usage-subagents')).toHaveCount(3)
+    await expect(panel.locator('.usage-precision')).toHaveCount(0)
+    await expect(panel.getByRole('region', { name: 'Last turn' }).locator('.usage-number')).toHaveCount(0)
   } finally { for (const stream of streams) await stream.abort().catch(() => {}); await ctx.close() }
 })

@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import UsagePanel, { UsageMeter, subagentLine, subagentTotalsLine } from './SessionUsage'
+import UsagePanel, { UsageMeter, approximateTotalsLine, precisionNote, subagentLine, subagentTotalsLine } from './SessionUsage'
 import type { SessionUsage, SubagentCalls, SubagentTotals } from '../generated/protocol'
 import type { SessionUsageState } from '../hooks/useSessionUsage'
 
@@ -93,6 +93,41 @@ describe('observed session usage', () => {
     render(<UsagePanel state={state(u)} away={false} />)
     expect(document.querySelector('.usage-subagents')).toBeNull()
     expect(screen.queryByText(/^Subagent calls are not reported/)).not.toBeInTheDocument()
+  })
+  // A turn that ended without a count (turns without a summary, 2026-12-27):
+  // its count is summed from its model calls and marked approximate, in
+  // the turn and in the totals it entered.
+  it('marks an approximate turn and says how much of a total is approximate', () => {
+    const tokens = { input_tokens: 2000, output_tokens: 1000, cache_read_tokens: 40000, cache_write_tokens: 0, total_tokens: 43000 }
+    expect(precisionNote({ source: 'codex', tokens, models: [], precision: 'approximate' })).toBe("Approximate: summed from the turn's model calls; it ended without a count.")
+    expect(precisionNote({ source: 'codex', tokens, models: [] })).toBeNull()
+    expect(precisionNote({ source: 'codex', tokens, models: [], precision: 'exact' })).toBeNull()
+    expect(precisionNote(null)).toBeNull()
+    const base = fixture().session
+    expect(approximateTotalsLine({ ...base, approximate: { turns: 2, tokens: { ...tokens, total_tokens: 300000 } } })).toBe('~300K of the total is summed from model calls of 2 turns that ended without a count')
+    expect(approximateTotalsLine({ ...base, approximate: { turns: 1, tokens } })).toBe('~43K of the total is summed from model calls of 1 turn that ended without a count')
+    expect(approximateTotalsLine({ ...base, approximate: { turns: 0, tokens: { ...tokens, total_tokens: 0 } } })).toBeNull()
+    expect(approximateTotalsLine(base)).toBeNull()
+    const u = fixture()
+    u.source = 'codex'
+    u.last_turn!.usage = { source: 'codex', tokens, models: [], precision: 'approximate' }
+    u.session = { ...u.session, turns: 14, reported_turns: 12, partial: true, approximate: { turns: 2, tokens: { ...tokens, total_tokens: 300000 } } }
+    render(<UsagePanel state={state(u)} away={false} />)
+    const turn = screen.getByRole('region', { name: 'Last turn' })
+    expect(within(turn).getByText('~43K')).toHaveClass('usage-number')
+    expect(within(turn).getByText("Approximate: summed from the turn's model calls; it ended without a count.")).toHaveClass('usage-note')
+    const session = screen.getByRole('region', { name: 'This session' })
+    expect(within(session).getByText('Main loop · 12 of 14 completed turns · 2 approximate')).toBeInTheDocument()
+    expect(within(session).getByText('~300K of the total is summed from model calls of 2 turns that ended without a count')).toHaveClass('usage-note')
+    // The family has none: no line, and the turns note is unchanged.
+    const family = screen.getByRole('region', { name: 'Family' })
+    expect(within(family).getByText('Main loop · 1 of 2 completed turns')).toBeInTheDocument()
+    expect(within(family).queryByText(/ended without a count$/)).not.toBeInTheDocument()
+  })
+  it('shows no approximate mark for an exact turn', () => {
+    render(<UsagePanel state={state(fixture())} away={false} />)
+    expect(document.querySelector('.usage-precision')).toBeNull()
+    expect(screen.queryByText(/^~/)).not.toBeInTheDocument()
   })
   it('meter opens usage and does not infer cache expiry from context age', async () => {
     const open = vi.fn()
