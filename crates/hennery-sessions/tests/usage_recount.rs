@@ -419,15 +419,17 @@ fn a_session_whose_totals_exceed_its_turns_is_skipped() {
     assert_eq!(total, 1_000_000);
 }
 
-/// `--session` limits the scan; a deleted session and an ACP v1 session
-/// are not scanned at all.
+/// `--session` limits the scan; a deleted session, an ACP v1 session and
+/// a session of a purged hat (never read by `session_usage` either) are
+/// not scanned at all.
 #[test]
 fn the_scope_is_one_session_or_every_live_v2_session() {
     let dir = tempfile::tempdir().unwrap();
     let (store, mut raw) = open(dir.path());
     let owner = store.owner_id().to_string();
-    for id in ["s1", "s2", "v1", "gone"] {
-        store.create_session(id, "host", "codex", "/tmp", "hat", None).unwrap();
+    for id in ["s1", "s2", "v1", "gone", "purged"] {
+        let hat = if id == "purged" { "old-hat" } else { "hat" };
+        store.create_session(id, "host", "codex", "/tmp", hat, None).unwrap();
         let mut body = SessionBody::session_started("start", "root");
         if let SessionBody::SessionStarted { indexed, .. } = &mut body {
             indexed.acp_protocol = Some(if id == "v1" { 1 } else { 2 });
@@ -451,6 +453,11 @@ fn the_scope_is_one_session_or_every_live_v2_session() {
         store.delete_session("gone", None).unwrap(),
         hennery_sessions::store::Deletion::Done { .. }
     ));
+    raw.execute(
+        "INSERT INTO purged_hats(owner_id,hat_id,purged_at) VALUES(?1,'old-hat',0)",
+        [&owner],
+    )
+    .unwrap();
     drop(store);
     let one = run(&mut raw, false, Some("s1"));
     assert_eq!(one.sessions_scanned, 1);

@@ -154,6 +154,7 @@ pub fn recount(conn: &mut Connection, options: &RecountOptions, progress: &mut d
         let sessions: Vec<(String, String)> = conn
             .prepare(
                 "SELECT id, agent FROM sessions WHERE owner_id = ?1 AND lifecycle <> 'deleted'
+                 AND NOT EXISTS(SELECT 1 FROM purged_hats h WHERE h.owner_id = ?1 AND h.hat_id = sessions.hat_id)
                  AND COALESCE(acp_protocol, 1) = 2 AND (?2 IS NULL OR id = ?2) ORDER BY id",
             )?
             .query_map(params![owner, options.session], |r| Ok((r.get(0)?, r.get(1)?)))?
