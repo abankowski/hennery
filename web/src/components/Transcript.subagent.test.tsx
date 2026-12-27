@@ -34,6 +34,15 @@ describe('subagentLabels', () => {
   it('ignores a blank title', () => {
     expect(subagentLabels([subagent('a', '  ')]).get('a')).toBe('Subagent')
   })
+
+  it('never gives two children the same label, even when a title already ends in a number', () => {
+    const labels = subagentLabels([subagent('a', 'Scout'), subagent('b', 'Scout'), subagent('c', 'Scout 1')])
+    const all = ['a', 'b', 'c'].map(id => labels.get(id))
+    expect(new Set(all).size).toBe(3)
+    expect(labels.get('c')).toBe('Scout 1')
+    expect(labels.get('a')).toMatch(/^Scout \d+$/)
+    expect(labels.get('b')).toMatch(/^Scout \d+$/)
+  })
 })
 
 describe('groupToolCallRuns with subagents', () => {
@@ -57,6 +66,15 @@ describe('Transcript labels a subagent\'s entries', () => {
     expect(childEntry.getAttribute('data-subagent')).toBe('a')
     expect(childEntry.classList.contains('entry-subagent')).toBe(true)
     expect(screen.getByText('Child words')).toBeInTheDocument()
+  })
+
+  it('keeps the number of a numbered label in its own part of the chip, so a long title cannot hide it', () => {
+    const long = 'A very long subagent title that overflows the chip on a phone'
+    const items = [subagent('a', long), subagent('b', long), message('m', 'x', 'a')]
+    const { container } = render(<Transcript items={items} env={env} />)
+    const chip = container.querySelector('.subagent-tag')!
+    expect(chip.querySelector('.subagent-tag-title')?.textContent).toBe(long)
+    expect(chip.querySelector('.subagent-tag-n')?.textContent).toBe('1')
   })
 
   it('reads Subagent when the child has no entry of its own', () => {

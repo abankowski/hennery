@@ -627,7 +627,8 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
    entry is set in from the start edge so the root's reply reads apart. */
 .entry-subagent { border-left:2px solid var(--st-background-bg); padding-left:10px; margin-left:-12px; }
 .subagent-tag { display:inline-flex; align-items:center; gap:5px; margin:0 0 6px; padding:2px 8px; border-radius:var(--radius-full); font:500 12px var(--font-display); color:var(--st-background-fg); background:var(--st-background-bg); max-width:100%; }
-.subagent-tag > span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.subagent-tag-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.subagent-tag-n { flex-shrink:0; }
 @media(max-width:767px) { .entry-subagent { margin-left:-8px; padding-left:6px; } }
 .native-event { min-width:0; margin:0 0 16px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--surface-2); }
 .native-event > summary { cursor:pointer; padding:10px 12px; font-size:13px; overflow-wrap:anywhere; }
