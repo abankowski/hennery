@@ -142,9 +142,13 @@ turn stamp.
 ## The command
 
 `hennery collector recount-usage [--data-dir <dir>] [--write] [--session <id>]`,
-beside `collector healthcheck`. The logic is
-`hennery_sessions::usage::recount(conn, owner, options, progress) -> Report`;
-the binary opens the database and prints.
+beside `collector healthcheck`. The data directory is resolved as `admin`
+resolves it (`--data-dir`, else the installed collector's or `up`'s, else the
+platform default; `up`'s directory stands for its `collector/`). The logic is
+`hennery_sessions::usage_recount::recount(conn, options, progress) -> Report`
+over every owner; `usage_recount::open_database(path, write)` opens the
+database and checks its version; the binary refuses a running collector and
+prints.
 
 - **Refusals.** A collector serving the directory: the command connects to
   `admin.sock` as `admin::bind` does and refuses when it answers; it binds

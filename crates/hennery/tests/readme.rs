@@ -36,7 +36,7 @@ const EXAMPLE_CODE: &str = "ABCD-EFGH";
 const EXAMPLE_PORT: u16 = 7117;
 
 /// Every block name in the README, in order, with what runs it.
-const BLOCKS: [(&str, Runner); 13] = [
+const BLOCKS: [(&str, Runner); 14] = [
     ("release-bootstrap", Runner::Workflow("ci.yml", "checks")),
     ("collector-public", Runner::Here),
     ("clone", Runner::Workflow("ci.yml", "readme")),
@@ -50,6 +50,7 @@ const BLOCKS: [(&str, Runner); 13] = [
     ("host-run", Runner::Here),
     ("reset-password", Runner::Here),
     ("reset-public-url", Runner::Here),
+    ("recount-usage", Runner::Here),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -930,7 +931,8 @@ fn an_expired_setup_link_is_reissued_as_the_readme_says() {
 /// Quickstart step 2 and the recovery commands: `hennery up` writes a setup
 /// link that sets the collector up; `reset-password` sets a password that
 /// signs in where the old one no longer does; `reset-public-url` moves the
-/// origin sign-ins are accepted from.
+/// origin sign-ins are accepted from; `recount-usage` is refused while the
+/// collector runs and finds `up`'s database once it has stopped.
 #[test]
 fn up_and_the_recovery_commands_work_as_the_readme_says() {
     let machine = Machine::new("up");
@@ -984,7 +986,29 @@ fn up_and_the_recovery_commands_work_as_the_readme_says() {
         "the old origin is still accepted"
     );
 
+    // While the collector runs, both lines of the block are refused.
+    let recount = block("recount-usage");
+    let running = output_within(&mut machine.sh(&recount), Duration::from_secs(60));
+    assert!(!running.status.success(), "recount-usage ran beside the collector");
+    let err = String::from_utf8(running.stderr).unwrap();
+    assert!(err.contains("stop it first"), "{err}");
+
     up.stop();
+    let stopped = output_within(&mut machine.sh(&recount), Duration::from_secs(60));
+    let out = String::from_utf8(stopped.stdout).unwrap();
+    let err = String::from_utf8(stopped.stderr).unwrap();
+    assert!(stopped.status.success(), "{}: {out}\n{err}", stopped.status);
+    // The preview, then the write: nothing to count in a fresh collector.
+    assert_eq!(
+        out.matches("0 sessions with turns without a count, 0 events read")
+            .count(),
+        2,
+        "{out}"
+    );
+    assert!(
+        out.contains("Preview: nothing written") && out.ends_with("Written.\n"),
+        "{out}"
+    );
 }
 
 /// Quickstart step 3: `up --public-url` sets up at that address, and the

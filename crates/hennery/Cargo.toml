@@ -35,6 +35,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 hennery-host = { workspace = true, features = ["test-hooks"] }
+# `recount-usage`'s fixtures are frames in the stored shape.
+hennery-proto.workspace = true
 futures.workspace = true
 hennery-testkit = { path = "../hennery-testkit" }
 # Writes a subscription `subscribe` would refuse (plan 10b-ii's wiring test).
