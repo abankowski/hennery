@@ -45,8 +45,9 @@ What works:
   To schedule a single follow-up yourself, choose **Continue after reset**
   when the agent reports a reset time, or **Continue later** to set a local time.
   The collector queues one follow-up, so you can close the browser. Edit or
-  remove it in the queue. Later messages wait behind it. The host must be
-  available to run the turn.
+  remove it in the queue. A new message from you or an external client replaces
+  it and runs at once; if you edited it, your version runs first. The host must
+  be available to run the turn.
 - **Parent/child sessions.** Let a session delegate work to children, receive
   their reports and answer their questions, with operator oversight.
 - **Phone answers.** Enable Web Push in **Settings** to open a waiting question

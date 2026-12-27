@@ -450,6 +450,7 @@ impl Store {
                 steering_turn=(SELECT open_turn_id FROM sessions WHERE owner_id = ?1 AND id=?3 AND lifecycle='active' AND steering_supported=1 AND ?4='auto')
                 WHERE owner_id = ?1 AND id=?2",params![self.owner_id(),id,session,args["delivery"].as_str().unwrap_or("auto")])?;
             crate::external_attachments::bind_in(&tx, self.owner_id(), client, &session, &id, args)?;
+            self.supersede_continuation_in(&tx, &session)?;
         }
         let receipt = self.external_receipt_in(&tx, identity, &id)?;
         tx.commit()?;
