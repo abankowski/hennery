@@ -2030,6 +2030,9 @@ impl Actor {
                         // The adapter explicitly reports cancellation and refusal.
                         Ok(response) => {
                             let (outcome, error) = answered(&response, cancelling, conn.limit_stop());
+                            if error.is_some() {
+                                conn.confirm_limit();
+                            }
                             let grok = conn.billing_advertised();
                             if grok {
                                 let raw = serde_json::to_value(&response).ok();

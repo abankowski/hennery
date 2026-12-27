@@ -10,10 +10,12 @@ use std::collections::BTreeMap;
 /// so an earlier rejection did not end the turn. A `tool_call_update` is work
 /// while its call is `pending` or `in_progress` (v2 has no `tool_call` for a new
 /// one), not when it closes a call. Every other kind is not work: the adapter
-/// sends a `cursor_update` between the notice and the idle.
+/// sends a `cursor_update` between the notice and the idle. Nor is a chunk of no
+/// text, which the view does not show either.
 fn is_work(update: &Value) -> bool {
     match update["sessionUpdate"].as_str() {
-        Some("agent_message" | "agent_message_chunk" | "agent_thought" | "agent_thought_chunk" | "tool_call") => true,
+        Some("agent_message_chunk" | "agent_thought_chunk") => update["content"]["text"] != "",
+        Some("agent_message" | "agent_thought" | "tool_call") => true,
         Some("tool_call_update") => matches!(update["status"].as_str(), Some("pending" | "in_progress")),
         _ => false,
     }
@@ -24,23 +26,41 @@ fn is_work(update: &Value) -> bool {
 pub(crate) struct LimitStop {
     /// The plan windows the adapter last reported as rejected, by type.
     rejected: BTreeMap<String, Value>,
+    /// The windows of the last confirmed stop, with their resets.
+    confirmed: BTreeMap<String, i64>,
     /// An error notice came in this turn.
     notice: bool,
 }
 
+/// A limit that ended a turn: the turn's error, and the windows it names.
+#[derive(Clone)]
+pub(crate) struct Stop {
+    pub error: String,
+    windows: BTreeMap<String, i64>,
+}
+
 impl LimitStop {
     /// A turn begins at `now` (Unix seconds). The adapter reports a window only
-    /// when it changes, so a rejection stays until work or its reset; one with
-    /// no reset reported ends with its turn.
+    /// when it changes, so one that ended an earlier turn stays rejected until
+    /// work or its reset. Any other rejection ends with its turn, as does one
+    /// with no reset reported.
     pub fn begin(&mut self, now: i64) {
         self.notice = false;
+        let confirmed = &self.confirmed;
         self.rejected
-            .retain(|_, window| resets_at(window).is_some_and(|at| at > now));
+            .retain(|kind, window| resets_at(window).is_some_and(|at| at > now && confirmed.get(kind) == Some(&at)));
+    }
+
+    /// `stop` is why the last turn is recorded as failed. It is not when the
+    /// turn was cancelled or reported an error of its own.
+    pub fn confirm(&mut self, stop: Stop) {
+        self.confirmed = stop.windows;
     }
 
     pub fn observe(&mut self, update: &Value) {
         if is_work(update) {
             self.rejected.clear();
+            self.confirmed.clear();
             self.notice = false;
             return;
         }
@@ -56,6 +76,7 @@ impl LimitStop {
                     }
                     Some(_) => {
                         self.rejected.remove(kind);
+                        self.confirmed.remove(kind);
                     }
                     None => {}
                 }
@@ -64,10 +85,10 @@ impl LimitStop {
         }
     }
 
-    /// The error of a turn that ends now, if a limit ended it. Its data is what
+    /// Why a turn ends now, if a limit ended it. The error's data is what
     /// an adapter's own limit error carries, which the collector reads the reset
     /// from: the latest one, as every rejected window must have reset.
-    pub fn error(&self) -> Option<String> {
+    pub fn stop(&self) -> Option<Stop> {
         let window = self.rejected.values().max_by_key(|window| resets_at(window))?;
         if !self.notice {
             return None;
@@ -76,7 +97,11 @@ impl LimitStop {
         if let Some(at) = resets_at(window) {
             data["resetsAt"] = json!(at);
         }
-        Some(format!("Usage limit reached: {data}"))
+        let reset = |(kind, window): (&String, &Value)| Some((kind.clone(), resets_at(window)?));
+        Some(Stop {
+            error: format!("Usage limit reached: {data}"),
+            windows: self.rejected.iter().filter_map(reset).collect(),
+        })
     }
 }
 
@@ -97,6 +122,16 @@ mod tests {
     use super::*;
 
     const RESET: i64 = 1_798_387_200;
+
+    impl LimitStop {
+        fn error(&self) -> Option<String> {
+            self.stop().map(|stop| stop.error)
+        }
+        fn confirm_now(&mut self) {
+            let stop = self.stop().unwrap();
+            self.confirm(stop);
+        }
+    }
 
     fn window(status: &str, kind: &str, resets_at: Option<i64>) -> Value {
         json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
@@ -249,6 +284,7 @@ mod tests {
         stop.begin(0);
         stop.observe(&rejected());
         stop.observe(&notice("error"));
+        stop.confirm_now();
         stop.begin(RESET - 1);
         assert_eq!(stop.error(), None, "the notice was the last turn's");
         stop.observe(&notice("error"));
@@ -261,6 +297,64 @@ mod tests {
         assert_eq!(stop.error(), None, "the window has reset");
     }
 
+    /// A cancelled turn, or one that failed by itself, has the signals and is
+    /// not confirmed; one without the notice was not stopped.
+    #[test]
+    fn only_the_windows_of_a_confirmed_stop_last_into_the_next_turn() {
+        let next = |stop: &mut LimitStop| {
+            stop.begin(1);
+            stop.observe(&notice("error"));
+            stop.error()
+        };
+        for updates in [vec![rejected()], vec![rejected(), notice("error")]] {
+            let mut stop = LimitStop::default();
+            stop.begin(0);
+            updates.iter().for_each(|update| stop.observe(update));
+            assert_eq!(next(&mut stop), None, "{updates:?}");
+        }
+        let stopped = || {
+            let mut stop = LimitStop::default();
+            stop.begin(0);
+            stop.observe(&rejected());
+            stop.observe(&notice("error"));
+            stop.confirm_now();
+            stop
+        };
+        let mut stop = stopped();
+        assert!(next(&mut stop).is_some());
+        assert!(next(&mut stop).is_some(), "an unconfirmed turn does not withdraw it");
+        // Another window rejected later was no part of that stop.
+        let mut stop = stopped();
+        stop.begin(1);
+        stop.observe(&window("rejected", "five_hour", Some(RESET + 60)));
+        assert_eq!(
+            data(&next(&mut stop).unwrap())["rateLimit"]["rateLimitType"],
+            "seven_day"
+        );
+        // Withdrawn, or with another reset, a rejection is a new one.
+        for (update, reset) in [
+            (window("allowed", "seven_day", Some(RESET)), RESET),
+            (json!({"sessionUpdate":"tool_call","toolCallId":"t"}), RESET),
+            (json!({"sessionUpdate":"a_later_kind"}), RESET + 60),
+        ] {
+            let mut stop = stopped();
+            stop.begin(1);
+            stop.observe(&update);
+            stop.observe(&window("rejected", "seven_day", Some(reset)));
+            assert_eq!(next(&mut stop), None, "{update}");
+        }
+    }
+
+    #[test]
+    fn an_empty_chunk_is_not_work() {
+        for kind in ["agent_message_chunk", "agent_thought_chunk"] {
+            let empty = json!({"sessionUpdate":kind,"messageId":"m","content":{"type":"text","text":""}});
+            assert!(after(&[rejected(), notice("error"), empty]).is_some(), "{kind}");
+            let image = json!({"sessionUpdate":kind,"messageId":"m","content":{"type":"image","data":"x"}});
+            assert_eq!(after(&[rejected(), notice("error"), image]), None, "{kind}");
+        }
+    }
+
     /// An API error's notice in the turn after a limit is not that limit again.
     #[test]
     fn an_unrelated_error_in_the_next_turn_is_not_an_earlier_limit() {
@@ -270,6 +364,7 @@ mod tests {
             stop.observe(&window("rejected", "seven_day", resets_at));
             stop.observe(&notice("error"));
             assert!(stop.error().is_some());
+            stop.confirm_now();
             stop.begin(now);
             stop.observe(&notice("error"));
             assert_eq!(stop.error(), None, "{resets_at:?} {now}");
@@ -277,6 +372,8 @@ mod tests {
         let mut stop = LimitStop::default();
         stop.begin(0);
         stop.observe(&rejected());
+        stop.observe(&notice("error"));
+        stop.confirm_now();
         stop.begin(1);
         stop.observe(&json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"on"}}));
         stop.observe(&notice("error"));

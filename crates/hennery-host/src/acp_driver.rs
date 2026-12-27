@@ -1,6 +1,6 @@
 //! Version boundary for the session actor. Actor-facing catalogue types stay
 //! stable while v2 wire notifications remain verbatim for persisted projections.
-use crate::limit_stop::LimitStop;
+use crate::limit_stop::{LimitStop, Stop};
 use agent_client_protocol::{
     Agent, ConnectionTo, Error, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, PreparedRequest, UntypedMessage,
 };
@@ -10,7 +10,7 @@ use std::{
     future::Future,
     marker::PhantomData,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicU16, Ordering},
     },
 };
@@ -105,11 +105,13 @@ fn token_wire(tokens: &hennery_proto::usage::TokenUsage, quota: bool) -> Value {
 struct Lifecycle {
     pending: BTreeMap<String, Completion>,
     deliveries: BTreeMap<String, usize>,
-    idle: BTreeMap<String, Value>,
+    /// An idle kept while a steered message is unanswered, with what `limit`
+    /// said at that idle.
+    idle: BTreeMap<String, (Value, Option<Stop>)>,
     /// The root session's usage limit, and what it said when the turn ended:
     /// updates after that end belong to no turn.
     limit: LimitStop,
-    ended_by_limit: Option<String>,
+    ended_by_limit: Option<Stop>,
 }
 
 /// A locally verified reason to restart the adapter with v1, before creating
@@ -234,7 +236,16 @@ impl Driver {
 
     /// The usage limit that ended the turn just completed, as its error.
     pub fn limit_stop(&self) -> Option<String> {
-        self.lifecycle.lock().expect("lifecycle lock").ended_by_limit.clone()
+        let lifecycle = self.lifecycle.lock().expect("lifecycle lock");
+        lifecycle.ended_by_limit.as_ref().map(|stop| stop.error.clone())
+    }
+
+    /// The turn just completed was recorded as ended by its limit.
+    pub fn confirm_limit(&self) {
+        let mut lifecycle = self.lifecycle.lock().expect("lifecycle lock");
+        if let Some(stop) = lifecycle.ended_by_limit.clone() {
+            lifecycle.limit.confirm(stop);
+        }
     }
 
     pub fn version(&self) -> u16 {
@@ -265,7 +276,7 @@ impl Driver {
         if matches!(update["state"].as_str(), Some("running" | "requires_action")) {
             let previous = lifecycle.idle.remove(session);
             if let Some(completion) = lifecycle.pending.get_mut(session) {
-                if let Some(previous) = previous {
+                if let Some((previous, _)) = previous {
                     completion.carried.add(&previous["update"]);
                 }
                 completion.started = true;
@@ -275,19 +286,26 @@ impl Driver {
         if update["state"] != "idle" {
             return;
         }
+        let limit = lifecycle.limit.stop().filter(|_| root);
         if lifecycle.deliveries.get(session).copied().unwrap_or(0) > 0 {
             if !lifecycle.idle.contains_key(session) || update.get("stopReason").is_some() {
-                lifecycle.idle.insert(session.into(), payload.clone());
+                lifecycle.idle.insert(session.into(), (payload.clone(), limit));
             }
             return;
         }
+        self.complete(lifecycle, session, update, limit);
+    }
+
+    /// The idle that ends the session's submitted turn, and the limit that did.
+    /// Under the caller's lock, so no delivery begins in between.
+    fn complete(&self, mut lifecycle: MutexGuard<'_, Lifecycle>, session: &str, update: &Value, limit: Option<Stop>) {
         let reason = update.get("stopReason").and_then(Value::as_str);
         if !lifecycle.pending.get(session).is_some_and(|p| p.started) {
             return;
         }
         let completion = lifecycle.pending.remove(session);
-        if root {
-            lifecycle.ended_by_limit = lifecycle.limit.error();
+        if self.root_session().as_deref() == Some(session) {
+            lifecycle.ended_by_limit = limit;
         }
         drop(lifecycle);
         if let Some(completion) = completion {
@@ -343,7 +361,7 @@ impl NativeDelivery {
         } else {
             None
         };
-        if accepted && let Some(idle) = idle.as_ref() {
+        if accepted && let Some((idle, _)) = idle.as_ref() {
             // Its SDK echo precedes the next running snapshot. Do not finish
             // on the boundary of the old turn that preceded that echo.
             if let Some(completion) = lifecycle.pending.get_mut(&self.session) {
@@ -355,9 +373,8 @@ impl NativeDelivery {
             return;
         }
         lifecycle.deliveries.remove(&self.session);
-        drop(lifecycle);
-        if !accepted && let Some(idle) = idle {
-            self.driver.observe(&idle);
+        if !accepted && let Some((idle, limit)) = idle {
+            self.driver.complete(lifecycle, &self.session, &idle["update"], limit);
         }
     }
 }
@@ -1373,6 +1390,48 @@ mod tests {
         assert_eq!(value["configOptions"][0]["id"], "model");
         assert_eq!(value["configOptions"][0]["options"][0]["group"], "g");
         assert_eq!(value["_meta"]["configId"], "keep");
+    }
+
+    /// The turn ended at the idle: what comes while the answer to a steered
+    /// message is awaited is after it, also when that message is refused.
+    #[tokio::test]
+    async fn an_idle_kept_for_a_refused_delivery_keeps_the_limit_it_ended_with() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        *driver.root_session.lock().unwrap() = Some("s".into());
+        let window = |status: &str| {
+            json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+                "status":status,"rateLimitType":"seven_day","resetsAt":253_402_300_799_i64}}})
+        };
+        let signals = [
+            window("rejected"),
+            json!({"sessionUpdate":"notice","severity":"error","title":"words"}),
+        ];
+        let withdrawn = [window("allowed")];
+        for (before, after, limited) in [(&signals[..], &withdrawn[..], true), (&[], &signals[..], false)] {
+            let response = driver
+                .send_request(agent_client_protocol::v1::schema::PromptRequest::new("s", vec![]))
+                .block_task();
+            let request = read(&mut reader).await;
+            write(
+                &mut writer,
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"messageId":"m"}}),
+            )
+            .await;
+            let native = driver.begin_native_delivery("s").unwrap();
+            let observe = |update: &Value| driver.observe(&json!({"sessionId":"s","update":update}));
+            observe(&json!({"sessionUpdate":"state_update","state":"running"}));
+            before.iter().for_each(observe);
+            observe(&json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}));
+            after.iter().for_each(observe);
+            native.finish(false);
+            tokio::time::timeout(std::time::Duration::from_secs(2), response)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(driver.limit_stop().is_some(), limited);
+        }
+        task.abort();
     }
 
     /// The adapter of 27 December 2026 ended a turn at a limit with a plain

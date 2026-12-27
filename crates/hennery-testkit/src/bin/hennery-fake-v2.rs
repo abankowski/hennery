@@ -61,6 +61,8 @@ fn main() {
         .unwrap_or(2);
     let native = std::env::var("FAKE_ACP_NATIVE").as_deref() == Ok("1");
     let limit: Option<i64> = std::env::var("FAKE_ACP_LIMIT_RESET").ok().and_then(|v| v.parse().ok());
+    // The prompt's text is the turn: a list of updates after `running`.
+    let scripted = std::env::var("FAKE_ACP_SCRIPTED").as_deref() == Ok("1");
     let mut native_prompts = 0;
     let mut wire_version = selected;
     for line in io::stdin().lock().lines() {
@@ -113,7 +115,23 @@ fn main() {
             }
             "session/new" | "session/resume" | "session/load" => json!({"sessionId":"fixture","configOptions":[]}),
             "session/prompt" => {
-                if native {
+                if scripted {
+                    send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"m"}}));
+                    update(
+                        &out,
+                        json!({"sessionUpdate":"state_update","state":"running","background":[]}),
+                    );
+                    let text = message["params"]["prompt"][0]["text"].as_str().unwrap();
+                    for value in serde_json::from_str::<Vec<Value>>(text).unwrap() {
+                        if value["sessionId"].is_string() {
+                            // A subagent's, on its own session.
+                            send(&out, json!({"jsonrpc":"2.0","method":"session/update","params":value}));
+                        } else {
+                            update(&out, value);
+                        }
+                    }
+                    continue;
+                } else if native {
                     native_prompts += 1;
                     if native_prompts == 1 {
                         send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"first"}}));
