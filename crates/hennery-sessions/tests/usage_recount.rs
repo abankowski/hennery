@@ -488,6 +488,46 @@ fn steered_segments_add_up_or_leave_the_turn_unknown_as_the_host_does() {
     assert_eq!(unknown[usage_recount::UNKNOWN_INVALID_SUMMARY], 1);
 }
 
+/// A field in the stored totals this binary does not know survives the
+/// recount's write of the row.
+#[test]
+fn an_unknown_field_of_the_stored_totals_survives_the_write() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "t1", 2);
+    // A child's call counted live writes the totals row in its full shape.
+    store
+        .ingest(
+            "s",
+            3,
+            &SessionBody::AcpUpdate {
+                indexed: Indexed {
+                    turn_id: Some("t1".into()),
+                    ..Default::default()
+                },
+                payload: json!({"sessionId":"sub","update":call_json(2000)}),
+            },
+        )
+        .unwrap();
+    stored_update(&raw, &owner, "s", 4, "root", Some("t1"), false, codex_idle(43093));
+    end(&store, &raw, "s", "t1", 5, None);
+    raw.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.from_the_future',json('{\"a\":1}')) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    drop(store);
+    assert_eq!(run(&mut raw, true, None).exact(), 1);
+    let stored: String = raw
+        .query_row("SELECT usage_totals FROM sessions WHERE id='s'", [], |r| r.get(0))
+        .unwrap();
+    let json: Value = serde_json::from_str(&stored).unwrap();
+    assert_eq!(json["from_the_future"], json!({"a":1}), "{stored}");
+    assert_eq!(json["tokens"]["total_tokens"], 43093);
+}
+
 /// A stored total above its rows is a loss the rebuild would make: the
 /// session is skipped whole, with the reason, and its turns stay as they are.
 #[test]

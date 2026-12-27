@@ -29,6 +29,10 @@ pub(crate) struct StoredTotals {
     /// so a rebuild of the totals from the rows adds this back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     wake_sum: Option<WakeSum>,
+    /// Fields this collector does not know (a newer collector's, kept after
+    /// a downgrade): read and written back as they are, never trimmed.
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct WakeSum {
@@ -96,6 +100,7 @@ fn empty_stored() -> StoredTotals {
         cost_sum: None,
         cost_missing: false,
         wake_sum: None,
+        extra: BTreeMap::new(),
     }
 }
 pub(crate) fn write_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<()> {
