@@ -528,8 +528,9 @@ fn an_unknown_field_of_the_stored_totals_survives_the_write() {
     assert_eq!(json["tokens"]["total_tokens"], 43093);
 }
 
-/// A stored total above its rows is a loss the rebuild would make: the
-/// session is skipped whole, with the reason, and its turns stay as they are.
+/// A stored total above its rows is a loss a rebuild would make: the
+/// session is skipped whole before anything is added, with the reason, and
+/// its turns stay as they are.
 #[test]
 fn a_session_whose_totals_exceed_its_turns_is_skipped() {
     let dir = tempfile::tempdir().unwrap();
@@ -551,7 +552,7 @@ fn a_session_whose_totals_exceed_its_turns_is_skipped() {
     assert_eq!(preview.skipped(), 1);
     let report = run(&mut raw, true, None);
     assert_eq!((report.skipped(), report.exact()), (1, 0));
-    assert!(report.sessions[0].skipped.as_deref().unwrap().contains("exceed"));
+    assert!(report.sessions[0].skipped.as_deref().unwrap().contains("do not match"));
     assert_eq!(turn_usage(&raw, "a"), None);
     let total: i64 = raw
         .query_row(
@@ -561,6 +562,46 @@ fn a_session_whose_totals_exceed_its_turns_is_skipped() {
         )
         .unwrap();
     assert_eq!(total, 1_000_000);
+}
+
+/// The stored aggregate claims a turn its rows no longer hold: the count
+/// to recover is exactly the size of the gap, so a check after adding it
+/// would see nothing wrong. The rows are compared with the aggregate
+/// before anything is added, and the session is skipped with that reason,
+/// in the preview and in the write; nothing changes.
+#[test]
+fn a_session_whose_rows_do_not_add_up_to_its_totals_is_skipped() {
+    let dir = tempfile::tempdir().unwrap();
+    let (store, mut raw) = open(dir.path());
+    let owner = store.owner_id().to_string();
+    seed(&store, "s", "codex", "root");
+    start(&store, "s", "a", 2);
+    stored_update(&raw, &owner, "s", 3, "root", Some("a"), false, codex_idle(43093));
+    end(&store, &raw, "s", "a", 4, None);
+    start(&store, "s", "c", 5);
+    end(&store, &raw, "s", "c", 6, Some(codex_turn()));
+    start(&store, "s", "d", 7);
+    end(&store, &raw, "s", "d", 8, Some(codex_turn()));
+    drop(store);
+    // Row d lost its count; the aggregate still holds it.
+    raw.execute("UPDATE turns SET usage=NULL WHERE turn_id='d'", [])
+        .unwrap();
+    for write in [false, true] {
+        let report = run(&mut raw, write, None);
+        assert_eq!((report.skipped(), report.exact()), (1, 0), "write {write}");
+        let reason = report.sessions[0].skipped.as_deref().unwrap();
+        assert!(reason.contains("do not match"), "{reason}");
+        assert_eq!(report.sessions[0].candidates, 2);
+    }
+    assert_eq!(turn_usage(&raw, "a"), None);
+    let (total, turns): (i64, i64) = raw
+        .query_row(
+            "SELECT json_extract(usage_totals,'$.tokens.total_tokens'), json_extract(usage_totals,'$.reported_turns') FROM sessions WHERE id='s'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .unwrap();
+    assert_eq!((total, turns), (2 * 43093, 2));
 }
 
 /// `--session` limits the scan; a deleted session, an ACP v1 session and

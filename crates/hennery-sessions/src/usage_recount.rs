@@ -44,6 +44,9 @@ pub const UNKNOWN_REPLAYED_ONLY: &str = "replayed history only";
 pub const UNKNOWN_NO_ROOT: &str = "no root id";
 /// Events, but no model call and no idle of the root.
 pub const UNKNOWN_NO_CALLS: &str = "no model calls stored";
+/// The session's stored totals are not what its turn rows add up to: a
+/// turn was lost before, and a recount could stand in for it.
+pub const SKIPPED_ROWS_MISMATCH: &str = "the stored totals do not match the turn rows";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SessionReport {
@@ -353,24 +356,27 @@ fn recount_session(
     if recovered.is_empty() {
         return Ok(Some(session));
     }
-    // The guard before any write: the rows plus the counts recovered must
-    // reach the stored totals, else the rebuild would lower them.
-    let (rows_total, rows_count): (Option<i64>, i64) = conn.query_row(
-        "SELECT SUM(json_extract(usage,'$.tokens.total_tokens')), COUNT(*) FROM turns
-         WHERE owner_id = ?1 AND session_id = ?2 AND state = 'ended' AND usage IS NOT NULL",
-        params![owner, id],
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    let rebuilt_total = (rows_total.unwrap_or(0).max(0) as u64).saturating_add(added_tokens);
-    let rebuilt_count = (rows_count.max(0) as u64).saturating_add(recovered.len() as u64);
-    let stored_total = stored.totals.tokens.as_ref().map_or(0, |t| t.total_tokens);
-    if rebuilt_total < stored_total || rebuilt_count < stored.totals.reported_turns {
-        session.skipped = Some(usage::REBUILD_EXCEEDS.into());
+    // The guard before anything is added: the rows as they are must add up
+    // to the stored aggregate, else a count recovered now could stand in
+    // for a turn the rows lost, and the rebuild would hide the loss.
+    if !usage::rows_match_stored(conn, owner, id, &stored)? {
+        session.skipped = Some(SKIPPED_ROWS_MISMATCH.into());
         return Ok(Some(session));
     }
     if !options.write {
         return Ok(Some(session));
     }
+    // After the rows are filled, the rebuild must come to exactly the
+    // stored aggregate plus what was recovered.
+    let floor = usage::Floor {
+        tokens: stored
+            .totals
+            .tokens
+            .as_ref()
+            .map_or(0, |t| t.total_tokens)
+            .saturating_add(added_tokens),
+        reported_turns: stored.totals.reported_turns.saturating_add(recovered.len() as u64),
+    };
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let mut stored: StoredTotals = usage::stored_in(&tx, owner, id)?;
     for (turn, usage, buckets) in &recovered {
@@ -388,7 +394,7 @@ fn recount_session(
     if any_calls {
         stored.totals.reports_calls = true;
     }
-    let rebuilt = usage::rebuild_totals(&tx, owner, id, &mut stored, None)?;
+    let rebuilt = usage::rebuild_totals(&tx, owner, id, &mut stored, floor, None)?;
     if !rebuilt.applied {
         tx.rollback()?;
         session.skipped = Some(rebuilt.reason.unwrap_or(usage::REBUILD_EXCEEDS).into());

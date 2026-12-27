@@ -123,11 +123,16 @@ the incoming count is valid, then `recompute_totals_in`.
 
 Rebuilds `tokens`, `models`, `reported_turns`, `since`, `approximate` and
 `incomplete` from the session's `turns.usage` rows with the same
-`add_tokens`/`add_models` as the live path. It may never lose anything: when
-the rebuilt `tokens.total_tokens` or `reported_turns` would be lower than
-the stored one for any reason other than the allowance (the approximate count
-being replaced), the stored totals stay (live path) or the session is skipped
-with that reason in the report (command). Fields it does not compute are
+`add_tokens`/`add_models` as the live path. It may never lose anything: the
+rebuilt `tokens.total_tokens` and `reported_turns` must reach a floor the
+caller states, else the stored totals stay. The live path's floor is the
+stored total less the approximate count being replaced plus the exact one,
+computed with the replacement substituted for its row before the row is
+written: row and aggregate change together or not at all. The command
+first checks that the rows as stored add up to the stored aggregate (total,
+turns, models) and skips the session otherwise, so a recovered count never
+stands in for a turn lost before; after writing, its floor is the stored
+total plus what it recovered. Fields the rebuild does not compute are
 carried over untouched: `subagents`, `reports_calls`, `wakes`, `partial`
 (kept true when stored true), the staging; the cost is its own column.
 
