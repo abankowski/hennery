@@ -58,12 +58,61 @@ never enters `tokens`, `models` or `reported_turns`, of the session or the
 family; the family sums its members' `subagents` with the token totals'
 boundaries, and a Hennery child session is a member, not a subagent.
 
+### Grok
+
+Grok Build (1.0.116, ACP v1) reports a turn's count in the prompt response's
+`result._meta.usage`, read only when the adapter advertised itself (`_meta.
+grokShell` in `initialize`); the flat `_meta.inputTokens` is the last model
+call alone and is never read. The count is the whole turn: `inputTokens`
+holds the cache, so the input is it less `cachedReadTokens` and
+`cacheCreationTokens`; `totalTokens` must equal input plus output or the
+turn is unknown; reasoning stays inside the output; `modelUsage` gives the
+model rows, `costUsdTicks` (1 USD = 10^10) the turn's cost in USD with
+`costIsPartial`, and `usageIsIncomplete` marks the count `incomplete`
+(`TurnUsage.precision`; `UsageTotals.incomplete` sums such turns). The
+source is `grok`.
+
+Grok's background subagents and the turn they wake are `_x.ai/session_
+notification` frames. The host projects them, never the notification itself
+(no `output`, `runningText`, paths or `tokens_used`), into
+`grok_background_tasks` rows with a `kind` (`subagent`, `wake`; rows without
+one are terminals as before) and, when a subagent's or the root's
+`turn_completed` arrives, its `usage` as a `RunUsage`. A `subagent_spawned`
+is a running `subagent` row and a `subagent_update` (ACP v2 shape, so the
+conversation shows the entry under `subagent:<id>` as it does a native
+subagent); `subagent_finished` ends the row with `succeeded`, `failed`,
+`cancelled` or `unknown`, and with `will_wake` opens a `wake` row that the
+root's next `turn_completed` closes with the wake's count. While any row is
+open the session reads Background and is not parked; after 15 minutes
+without a signal the row ends `unknown` and the entry is reopened by the next
+progress. Parking with an open row keeps the entry at its last known state.
+
+The collector counts a Grok subagent's turn by the turn it started in, not
+the one it ended in, because Grok's main count holds the subagents that
+ended inside the turn and no later correction comes: spawned and ended in
+the same open turn that is not `incomplete` → `within` ("included in the
+counts above", nothing added); ended between turns → `apart`, added at once
+with its cost; ended in a later turn or in an `incomplete` one → `unknown`.
+A wake's count is the main session's work: it enters the session's tokens,
+models and cost and `UsageTotals.wakes` counts it (never `reported_turns`,
+never Subagents); one reported inside an open prompt turn only marks the
+total partial, so a turn's own `turn_completed` is never counted twice.
+Costs are summed per turn into the session total (`partial` when any turn
+lacked one or a subagent's relation is unknown), and the panel says "Priced
+by Grok, not your bill." The rows carry no agent name: the collector takes
+them only from a `grok` session, drops replays, and an older collector reads
+them as commands as before. No other agent enters these paths.
+
 The panel shows one line under the number: the turn's `Subagents 5K in 2
 calls, not in the counts above` / `…, within the model rows` / `Subagents 5K
 in 2 calls`; the session's and family's `Subagents 12.3K in 7 calls over 3
-turns` with `, not included above`, `, within the model rows` or `, 8.1K not
-included above`, and `, 1.2K pending` for calls no ended turn has taken. No
-line for none, and none when the runtime reports no calls. Model names are redacted
+turns` with `, not included above`, `, within the model rows` (Grok:
+`, included in the counts above`) or `, 8.1K not included above`, and `, 1.2K
+pending` for calls no ended turn has taken. No line for none, and none when
+the runtime reports no calls. A turn Grok reported as incomplete says so
+under its count; the totals say `1.2M of it from 2 turns Grok reported as
+incomplete` and count its continuations (`· 1 continuation after a
+subagent`) beside the main-loop turns. Model names are redacted
 like other host-owned text. Accumulation saturates at the wire limit and marks
 the result partial.
 

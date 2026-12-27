@@ -179,3 +179,27 @@ extension's atomic `idleBehavior: promptRequired` across a racing remote idle;
 the exact-version strategy deliberately supports delivery across that boundary.
 Advertised `_session/steering` retains precedence. Unknown identities and strict
 v2 feature gaps still fail closed.
+
+## Grok Build usage and background subagents supplement
+
+The Grok usage change (design `docs/superpowers/specs/2026-12-27-grok-usage-
+design.md`) is qualified offline against the wire shapes of Grok Build
+1.0.116 recorded by the operator's probe on 2026-12-27: the host reads
+`result._meta.usage` only when the adapter advertised `_meta.grokShell`
+(`hennery-host --lib usage::tests`), projects `_x.ai/session_notification`
+into rows without passing the notification (`session::grok::tests`), the
+collector counts the rows by start turn and the wakes into the session
+(`hennery-sessions --test grok_usage`, `--lib usage:: background::`), and the
+view pins that a subagent's streamed text joins the root's reply
+(`hennery-view --test rules a_child_chunk`). No test starts Grok.
+
+Before a release that changes any of these paths, the operator runs one real
+Grok session with a background subagent on a scratch host and confirms:
+the entry appears at spawn and ends with the subagent's status, the session
+reads Background and is not parked until the wake's `turn_completed`, the
+Usage panel shows the turn's cost and model row, and a subagent that ended
+inside its turn says "included in the counts above". Not qualified by the
+probe, to watch for: a prompt sent during the wake, a `subagent_finished`
+with `will_wake: false`, a subagent's error or cancellation, several
+subagents in one turn, the shape of `subagent_progress`, and Grok `status`
+words other than `completed`.

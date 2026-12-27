@@ -1635,3 +1635,25 @@ fn native_streamed_text_does_not_spend_one_block_per_fragment() {
     );
     assert_eq!(value["truncated"], true);
 }
+
+/// Grok Build 1.0.116 streams a background subagent's text as
+/// `agent_message_chunk` under the subagent's session id, without a
+/// `messageId` and over ACP v1. The fold reads a chunk by its update alone,
+/// so the child's text joins the root's reply in one message. This test
+/// pins that behaviour for the record (Grok usage design 2026-12-27); a
+/// fix is a separate change, with the ruling on what the view should show.
+#[test]
+fn a_child_chunk_without_message_id_joins_the_root_text() {
+    let mut child = chunk(2, "agent_message_chunk", "[child] ");
+    child.body["payload"]["sessionId"] = json!("sub");
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            child,
+            chunk(3, "agent_message_chunk", "goes on"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message"]);
+    assert_eq!(text(&items[0]), "root [child] goes on");
+}
