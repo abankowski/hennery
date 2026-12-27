@@ -1098,11 +1098,16 @@ impl<H: Hydrate> Fold<H> {
             return format!("acp:{prefix}:{kind}:{wire_id}");
         }
         if v2 || kind == "terminal" {
+            // A child's event without the collector's prefix (an older
+            // store, a reader that did not enrich) is keyed under its
+            // lineage, the same prefix enrichment derives from its session
+            // id; the root's keeps the id events without one always had.
+            let derived = lineage_prefix(event);
             let prefix = event
                 .body
                 .get("_view_entity_prefix")
                 .and_then(Value::as_str)
-                .unwrap_or("v2");
+                .unwrap_or(if lineage(event).is_some() { &derived } else { "v2" });
             format!("acp:{prefix}:{kind}:{wire_id}")
         } else if lineage(event).is_some() {
             // A subagent's entity over ACP v1, whose wire id has no session
@@ -1135,6 +1140,11 @@ impl<H: Hydrate> Fold<H> {
             if stored.first_event_id == 0 {
                 stored.first_event_id = event.event_id;
             }
+            // Whose the item is comes from the event reading it back, as
+            // the collector marks it now, never from the snapshot: one
+            // stored before items named their subagent, or under another
+            // set of roots, is not the root's for that.
+            stored.subagent = lineage(event).map(str::to_owned);
         }
         if let Some(raw) = event.body.get("_view_terminal_bytes").and_then(Value::as_str)
             && raw.len() <= TEXT_MAX_BYTES * 2
