@@ -36,6 +36,9 @@ struct Entry {
 }
 
 const SUBAGENT: &str = "subagent:";
+/// The wake Grok owes its root after a background subagent (Grok usage
+/// design 2026-12-27), keyed by the subagent's child session.
+const WAKE: &str = "wake:";
 
 /// A subagent's outcome is the stop reason of its idle (`subagent_update`),
 /// as its adapter reads it: Claude's ends a run that was not completed or
@@ -170,16 +173,31 @@ pub(crate) fn requested_protocol(conn: &Connection, owner: &str, id: &str) -> Re
 }
 
 /// Grok v1 reports work independently of foreground turns. Snapshots can
-/// repeat tasks already seen in the incremental notifications.
+/// repeat tasks already seen in the incremental notifications. A row's
+/// `kind` (Grok usage design 2026-12-27) tells a background subagent
+/// (`subagent:<child session>`, the shared shape) and the wake Grok owes
+/// after one (`wake:<child session>`) from a command: a `full` snapshot
+/// lists commands only, so it resolves commands only; a subagent or wake
+/// listed `running` after its outcome is a fresh run; `unknown` is the
+/// host giving the work up after its ceiling.
 fn grok_tasks(state: &mut State, update: &Value, open_turn: bool) -> Option<()> {
     let replay = update["replay"].as_bool()?;
     let full = update["full"].as_bool()? && !replay;
     let mut seen = BTreeSet::new();
     for row in update["tasks"].as_array()? {
         let id = row["id"].as_str().filter(|id| !id.is_empty() && id.len() <= 512)?;
-        let key = format!("grok:{id}");
+        let kind = match row["kind"].as_str() {
+            None | Some("terminal") => "terminal",
+            Some(kind @ ("subagent" | "wake")) => kind,
+            Some(_) => continue,
+        };
+        let key = match kind {
+            "subagent" => format!("{SUBAGENT}{id}"),
+            "wake" => format!("{WAKE}{id}"),
+            _ => format!("grok:{id}"),
+        };
         let status = match row["status"].as_str()? {
-            s @ ("running" | "succeeded" | "failed" | "cancelled") => s,
+            s @ ("running" | "succeeded" | "failed" | "cancelled" | "unknown") => s,
             _ => return None,
         };
         seen.insert(key.clone());
@@ -191,8 +209,19 @@ fn grok_tasks(state: &mut State, update: &Value, open_turn: bool) -> Option<()> 
         if (replay || status != "running") && !state.members.contains_key(&key) {
             continue;
         }
-        let entry = state.members.entry(key).or_default();
-        if entry.outcome.is_some() && status == "running" {
+        let entry = match state.members.remove(&key) {
+            Some(entry) => entry,
+            // A subagent's session, or the wake after it, keeps its title
+            // across its closed runs (`entities`, as the v2 path).
+            None if kind != "terminal" => state.entities.get(&key).cloned().unwrap_or_default(),
+            None => Entry::default(),
+        };
+        let entry = state.members.entry(key).or_insert(entry);
+        if status == "running" && kind != "terminal" {
+            // A new run of it: whatever the last one came to.
+            entry.outcome = None;
+            entry.closed = false;
+        } else if entry.outcome.is_some() && status == "running" {
             continue;
         }
         if let Some(title) = row["title"].as_str().filter(|s| !s.is_empty())
@@ -200,7 +229,7 @@ fn grok_tasks(state: &mut State, update: &Value, open_turn: bool) -> Option<()> 
         {
             entry.title = title.chars().take(512).collect();
         }
-        entry.kind = "terminal".into();
+        entry.kind = kind.into();
         entry.status = status.into();
         entry.active = status == "running";
         if !entry.active {
@@ -209,7 +238,7 @@ fn grok_tasks(state: &mut State, update: &Value, open_turn: bool) -> Option<()> 
     }
     if full {
         for (key, entry) in &mut state.members {
-            if entry.active && !seen.contains(key) {
+            if entry.active && entry.kind == "terminal" && !seen.contains(key) {
                 entry.active = false;
                 entry.outcome = Some("unknown".into());
             }
@@ -478,8 +507,9 @@ fn persist(tx: &Transaction<'_>, owner: &str, id: &str, mut state: State, ts: &s
         let mut totals = BTreeMap::<String, u32>::new();
         for (key, mut e) in std::mem::take(&mut state.members) {
             *totals.entry(e.outcome.clone().unwrap()).or_default() += 1;
-            if key.starts_with(SUBAGENT) {
-                // A subagent's session outlives its run: listed again, it works again.
+            if key.starts_with(SUBAGENT) || key.starts_with(WAKE) {
+                // A subagent's session outlives its run: listed again, it
+                // works again. So does the wake Grok owes after one.
                 e.closed = true;
                 state.entities.insert(key, e);
             } else {
@@ -576,6 +606,178 @@ mod tests {
             .map(|(id, status)| json!({"id":id,"title":"build","status":status}))
             .collect();
         json!({"sessionUpdate":"grok_background_tasks","full":full,"replay":replay,"tasks":tasks})
+    }
+
+    fn grok_rows(rows: Vec<Value>) -> Value {
+        json!({"sessionUpdate":"grok_background_tasks","full":false,"replay":false,"tasks":rows})
+    }
+    fn item(store: &Store, key: &str) -> Option<hennery_proto::rest::BackgroundItem> {
+        store
+            .find_session_item("s")
+            .unwrap()
+            .unwrap()
+            .background
+            .and_then(|info| info.items.into_iter().find(|item| item.id == key))
+    }
+
+    /// A Grok subagent row is a member under the shared subagent key, a
+    /// full command snapshot says nothing about it, its group closes after
+    /// the turn without retiring it, and a later running row is a fresh run.
+    #[test]
+    fn grok_subagent_rows_are_subagent_members_a_full_snapshot_leaves_and_a_rerun_reopens() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        store.conn().execute("UPDATE sessions SET lifecycle='active',acp_protocol=1,open_turn_id='t',activity='running' WHERE id='s'",[]).unwrap();
+        update(
+            &store,
+            1,
+            grok_rows(vec![
+                json!({"id":"child","kind":"subagent","title":"Find the callers","status":"running"}),
+            ]),
+        );
+        let entry = item(&store, "subagent:child").expect("a member");
+        assert_eq!(
+            (entry.kind.as_str(), entry.status.as_str(), entry.title.as_str()),
+            ("subagent", "running", "Find the callers")
+        );
+        // A full command snapshot (Grok's `background_tasks`) lists commands only.
+        update(&store, 2, grok_update(true, false, &[("cmd", "running")]));
+        assert_eq!(item(&store, "subagent:child").unwrap().status, "running");
+        assert_eq!(item(&store, "grok:cmd").unwrap().kind, "terminal");
+        update(&store, 3, grok_update(true, false, &[]));
+        assert_eq!(
+            item(&store, "subagent:child").unwrap().status,
+            "running",
+            "not a command"
+        );
+        assert_eq!(
+            item(&store, "grok:cmd").unwrap().status,
+            "unknown",
+            "a command the snapshot dropped"
+        );
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        assert_eq!((info.active, info.done, info.all), (1, 1, 2));
+        update(
+            &store,
+            4,
+            grok_rows(vec![
+                json!({"id":"child","kind":"subagent","title":"Find the callers","status":"succeeded"}),
+            ]),
+        );
+        assert_eq!(item(&store, "subagent:child").unwrap().status, "succeeded");
+        {
+            let mut conn = store.conn();
+            let tx = conn.transaction().unwrap();
+            tx.execute("UPDATE sessions SET open_turn_id=NULL WHERE id='s'", [])
+                .unwrap();
+            let events = turn_ended(&tx, store.owner_id(), "s", "now").unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(
+                (events[0].body["succeeded"].as_u64(), events[0].body["unknown"].as_u64()),
+                (Some(1), Some(1))
+            );
+            tx.commit().unwrap();
+        }
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+        // The same child session runs again: a fresh run, not a retired key.
+        update(
+            &store,
+            5,
+            grok_rows(vec![json!({"id":"child","kind":"subagent","status":"running"})]),
+        );
+        let entry = item(&store, "subagent:child").expect("runs again");
+        assert_eq!(
+            (entry.status.as_str(), entry.title.as_str()),
+            ("running", "Find the callers")
+        );
+        // The command's key stays retired.
+        update(&store, 6, grok_update(false, false, &[("cmd", "running")]));
+        assert!(item(&store, "grok:cmd").is_none());
+        // Given up by the host's ceiling: unknown, done.
+        let events = update(
+            &store,
+            7,
+            grok_rows(vec![json!({"id":"child","kind":"subagent","status":"unknown"})]),
+        );
+        // Idle and done: the group closes with it, as unknown.
+        let finished = events
+            .iter()
+            .find(|e| e.kind == "background_tasks_finished")
+            .expect("closed");
+        assert_eq!(finished.body["unknown"], 1);
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+        // A row of a kind this collector does not know changes nothing.
+        update(
+            &store,
+            8,
+            grok_rows(vec![json!({"id":"x","kind":"future","status":"running"})]),
+        );
+        assert!(item(&store, "grok:x").is_none());
+    }
+
+    /// The wake Grok owes after a subagent is a member of its own kind,
+    /// active until the root's turn completes or the host gives it up.
+    #[test]
+    fn grok_wake_rows_are_members_until_completed_or_unknown() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        store
+            .conn()
+            .execute(
+                "UPDATE sessions SET lifecycle='active',acp_protocol=1,activity='idle' WHERE id='s'",
+                [],
+            )
+            .unwrap();
+        update(
+            &store,
+            1,
+            grok_rows(vec![
+                json!({"id":"child","kind":"subagent","title":"Find the callers","status":"succeeded"}),
+                json!({"id":"child","kind":"wake","title":"Continuing after: Find the callers","status":"running"}),
+            ]),
+        );
+        let wake = item(&store, "wake:child").expect("the wake is owed");
+        assert_eq!(
+            (wake.kind.as_str(), wake.status.as_str(), wake.title.as_str()),
+            ("wake", "running", "Continuing after: Find the callers")
+        );
+        assert!(
+            item(&store, "subagent:child").is_none(),
+            "an outcome for an unknown subagent announces nothing"
+        );
+        let info = store.find_session_item("s").unwrap().unwrap().background.unwrap();
+        assert_eq!((info.active, info.done, info.all), (1, 0, 1));
+        let events = update(
+            &store,
+            2,
+            grok_rows(vec![
+                json!({"id":"child","kind":"wake","status":"succeeded","usage":{"tokens":{"input_tokens":1,"output_tokens":1,"total_tokens":2,"cache_read_tokens":null,"cache_write_tokens":null},"calls":1}}),
+            ]),
+        );
+        assert!(
+            events.iter().any(|e| e.kind == "background_tasks_finished"),
+            "idle and all done"
+        );
+        // Idle and all done: the group closes in the same update, and the
+        // closed wake is not retired.
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
+        update(
+            &store,
+            4,
+            grok_rows(vec![json!({"id":"child","kind":"wake","status":"running"})]),
+        );
+        assert_eq!(item(&store, "wake:child").unwrap().status, "running", "owed again");
+        let events = update(
+            &store,
+            5,
+            grok_rows(vec![json!({"id":"child","kind":"wake","status":"unknown"})]),
+        );
+        let finished = events
+            .iter()
+            .find(|e| e.kind == "background_tasks_finished")
+            .expect("closed");
+        assert_eq!(finished.body["unknown"], 1);
+        assert!(store.find_session_item("s").unwrap().unwrap().background.is_none());
     }
 
     #[test]
