@@ -5886,6 +5886,7 @@ impl Store {
             ts,
             turn_id: group.map(|(start, turn)| group_key(start, turn.as_deref())),
             entry: None,
+            subagent: None,
             body: Body::Question(Question::from_pending(&record)),
         };
         Ok(Some(item))

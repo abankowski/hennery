@@ -170,6 +170,10 @@ pub struct FoldState {
     pub elided: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
+    /// The chunk run of each subagent being merged into, by the child's
+    /// native session id.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub child_runs: HashMap<String, String>,
 }
 
 /// What bounds a fold's group.
@@ -243,6 +247,7 @@ pub fn weight(item: &Item) -> usize {
     64 + item.id.len()
         + item.ts.len()
         + opt(&item.turn_id)
+        + opt(&item.subagent)
         + match &item.body {
             Body::Artifact { artifact } => artifact.title.len() + artifact.name.len() + 512,
             Body::UserTurn { content, .. } => content
@@ -310,8 +315,12 @@ pub struct Fold<H: Hydrate = NoHydrate> {
     /// The group went past its budget: it makes and changes nothing more,
     /// but its questions.
     elided: bool,
-    /// The chunk run being merged into: its item's id.
+    /// The root's chunk run being merged into: its item's id.
     run: Option<String>,
+    /// Each subagent's chunk run being merged into, by the child's native
+    /// session id: a child's text never joins the root's, nor another
+    /// child's.
+    child_runs: HashMap<String, String>,
     /// Each terminal's output as received, up to `TEXT_MAX_BYTES`: its
     /// item shows them as text.
     terminal_bytes: HashMap<String, Vec<u8>>,
@@ -370,6 +379,29 @@ fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
 }
 
+/// The subagent an `acp_update` is of: the child's native session id the
+/// collector put on the event (`_view_child`, from the session's roots:
+/// `acp_view::Roots`), never read from the payload itself. An event
+/// without it is the root's: no roots known means nothing is a child's.
+pub fn lineage(event: &EventDto) -> Option<&str> {
+    event.body.get("_view_child").and_then(Value::as_str)
+}
+
+/// The hash of the event's `payload.sessionId`, as the collector derives a
+/// v2 entity's prefix from it: the key of a lineage's entities.
+fn lineage_prefix(event: &EventDto) -> String {
+    use sha2::{Digest, Sha256};
+    let lineage = event
+        .body
+        .pointer("/payload/sessionId")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    Sha256::digest(lineage.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
 impl Default for Fold {
     fn default() -> Self {
         Self::new()
@@ -396,6 +428,7 @@ impl<H: Hydrate> Fold<H> {
             questions: 0,
             elided: false,
             run: None,
+            child_runs: HashMap::new(),
             terminal_bytes: HashMap::new(),
             dirty: Vec::new(),
             dirty_set: HashSet::new(),
@@ -432,6 +465,7 @@ impl<H: Hydrate> Fold<H> {
             // before that rule says.
             elided: false,
             run: state.run,
+            child_runs: state.child_runs,
             ..Self::windowed(window, hydrate)
         }
     }
@@ -446,6 +480,7 @@ impl<H: Hydrate> Fold<H> {
             questions: self.questions,
             elided: self.elided,
             run: self.run.clone(),
+            child_runs: self.child_runs.clone(),
         }
     }
 
@@ -477,14 +512,32 @@ impl<H: Hydrate> Fold<H> {
         // not), breaks a run of text; one about the run's own item
         // continues it. Whether the event changed the item plays no part,
         // so a fold behind its index, which skips what the index applied
-        // already (`skips`), breaks the same runs.
-        if self
-            .touched
-            .iter()
-            .chain(&self.addressed)
-            .any(|id| Some(id) != self.run.as_ref())
-        {
+        // already (`skips`), breaks the same runs. An ACP update breaks
+        // the run of its own lineage alone (a subagent's text between two
+        // of the root's chunks leaves the root's message whole); any other
+        // event is the session's and breaks them all.
+        let about = |run: Option<&String>| {
+            self.touched
+                .iter()
+                .chain(&self.addressed)
+                .any(|id| Some(id) != run)
+        };
+        if event.kind == "acp_update" {
+            match lineage(event) {
+                Some(child) => {
+                    if about(self.child_runs.get(child)) {
+                        self.child_runs.remove(child);
+                    }
+                }
+                None => {
+                    if about(self.run.as_ref()) {
+                        self.run = None;
+                    }
+                }
+            }
+        } else if about(None) {
             self.run = None;
+            self.child_runs.clear();
         }
         if let Limits::Window(window) = self.limits {
             self.evict(window);
@@ -547,7 +600,10 @@ impl<H: Hydrate> Fold<H> {
             if items <= window.items && bytes <= window.bytes {
                 break;
             }
-            if self.run.as_deref() == Some(&item.id) || self.touched.contains(&item.id) {
+            if self.run.as_deref() == Some(&item.id)
+                || self.child_runs.values().any(|run| *run == item.id)
+                || self.touched.contains(&item.id)
+            {
                 continue;
             }
             gone.insert(item.id.clone());
@@ -692,6 +748,7 @@ impl<H: Hydrate> Fold<H> {
         self.questions = 0;
         self.elided = false;
         self.run = None;
+        self.child_runs.clear();
         self.terminal_bytes.clear();
         self.user_content(event);
     }
@@ -953,9 +1010,15 @@ impl<H: Hydrate> Fold<H> {
                         }
                     })
                     .collect();
+                // A subagent's plan is its own, under the child's lineage:
+                // it never replaces the root's.
+                let owner = match lineage(event) {
+                    Some(_) => format!("{}:{}", self.group, lineage_prefix(event)),
+                    None => self.group.clone(),
+                };
                 let id = match str_at(plan, "planId").filter(|id| !id.is_empty() && id.len() <= ID_MAX_BYTES) {
-                    Some(plan_id) => format!("{}:plan:{plan_id}", self.group),
-                    None => format!("{}:plan", self.group),
+                    Some(plan_id) => format!("{owner}:plan:{plan_id}"),
+                    None => format!("{owner}:plan"),
                 };
                 if !self.present(&id)
                     && !self.create(
@@ -985,7 +1048,12 @@ impl<H: Hydrate> Fold<H> {
     /// Merge a chunk into the run of its kind, or start one. A chunk past
     /// the cap changes nothing: no new version, no upsert.
     fn chunk(&mut self, event: &EventDto, thinking: bool, text: &str) {
-        let same_run = match self.run.clone() {
+        let child = lineage(event).map(str::to_owned);
+        let run = match &child {
+            Some(child) => self.child_runs.get(child).cloned(),
+            None => self.run.clone(),
+        };
+        let same_run = match run.clone() {
             Some(id) if self.present(&id) => self.items.get(&id).is_some_and(|item| {
                 matches!(
                     (&item.body, thinking),
@@ -995,7 +1063,7 @@ impl<H: Hydrate> Fold<H> {
             _ => false,
         };
         if same_run {
-            let id = self.run.clone().expect("a run");
+            let id = run.expect("a run");
             self.change(event, &id, |body| match body {
                 Body::Message(merged) | Body::Thinking(merged) if !merged.truncated => {
                     let (appended, cut_off) = append(&mut merged.text, text, TEXT_MAX_BYTES);
@@ -1014,23 +1082,19 @@ impl<H: Hydrate> Fold<H> {
             Body::Message(text)
         };
         if let Some(id) = self.create_ordinal(event, body) {
-            self.run = Some(id);
+            match child {
+                Some(child) => {
+                    self.child_runs.insert(child, id);
+                }
+                None => self.run = Some(id),
+            }
         }
     }
 
     fn entity_id(&self, event: &EventDto, kind: &str, wire_id: &str) -> String {
         let v2 = event.body.pointer("/indexed/acp_protocol").and_then(Value::as_u64) == Some(2);
         if matches!(kind, "subagent" | "session_message") {
-            use sha2::{Digest, Sha256};
-            let lineage = event
-                .body
-                .pointer("/payload/sessionId")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let derived: String = Sha256::digest(lineage.as_bytes())
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect();
+            let derived = lineage_prefix(event);
             let prefix = event
                 .body
                 .get("_view_entity_prefix")
@@ -1045,6 +1109,11 @@ impl<H: Hydrate> Fold<H> {
                 .and_then(Value::as_str)
                 .unwrap_or("v2");
             format!("acp:{prefix}:{kind}:{wire_id}")
+        } else if lineage(event).is_some() {
+            // A subagent's entity over ACP v1, whose wire id has no session
+            // in it: keyed under the child's lineage, apart from the root's
+            // entity with the same id.
+            format!("{}:{}:{kind}:{wire_id}", self.group, lineage_prefix(event))
         } else {
             format!("{}:{kind}:{wire_id}", self.group)
         }
@@ -1364,6 +1433,7 @@ impl<H: Hydrate> Fold<H> {
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
             entry: None,
+            subagent: lineage(event).map(str::to_owned),
             body,
         };
         let weight = weight(&item);
@@ -1453,6 +1523,7 @@ impl<H: Hydrate> Fold<H> {
             turn_id: self.turn.clone(),
             ts: event.ts.clone(),
             entry: None,
+            subagent: None,
             body: Body::Marker(marker),
         });
         self.touch(id);
