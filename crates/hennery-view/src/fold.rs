@@ -516,12 +516,7 @@ impl<H: Hydrate> Fold<H> {
         // the run of its own lineage alone (a subagent's text between two
         // of the root's chunks leaves the root's message whole); any other
         // event is the session's and breaks them all.
-        let about = |run: Option<&String>| {
-            self.touched
-                .iter()
-                .chain(&self.addressed)
-                .any(|id| Some(id) != run)
-        };
+        let about = |run: Option<&String>| self.touched.iter().chain(&self.addressed).any(|id| Some(id) != run);
         if event.kind == "acp_update" {
             match lineage(event) {
                 Some(child) => {

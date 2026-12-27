@@ -1735,7 +1735,11 @@ fn an_update_breaks_its_own_lineages_run_alone() {
             call(6, "r-call"),
             chunk(7, "agent_message_chunk", "root again"),
             child(chunk(8, "agent_message_chunk", " c3"), "sub"),
-            ev(9, "turn_ended", json!({"kind": "turn_ended", "turn_id": "t", "outcome": "cancelled"})),
+            ev(
+                9,
+                "turn_ended",
+                json!({"kind": "turn_ended", "turn_id": "t", "outcome": "cancelled"}),
+            ),
             chunk(10, "agent_message_chunk", "after"),
             child(chunk(11, "agent_message_chunk", "c4"), "sub"),
         ],
@@ -1743,7 +1747,17 @@ fn an_update_breaks_its_own_lineages_run_alone() {
     );
     assert_eq!(
         kinds(&items),
-        ["message", "message", "tool_call", "message", "tool_call", "message", "marker", "message", "message"]
+        [
+            "message",
+            "message",
+            "tool_call",
+            "message",
+            "tool_call",
+            "message",
+            "marker",
+            "message",
+            "message"
+        ]
     );
     assert_eq!(text(&items[0]), "root goes on");
     assert_eq!(text(&items[1]), "c1 ");
@@ -1772,7 +1786,11 @@ fn a_childs_tool_call_does_not_overwrite_the_roots_in_v1() {
         )
     };
     let items = fold(
-        &[call(1, "root call"), child(call(2, "child call"), "sub"), child(done(3), "sub")],
+        &[
+            call(1, "root call"),
+            child(call(2, "child call"), "sub"),
+            child(done(3), "sub"),
+        ],
         &none,
     );
     assert_eq!(kinds(&items), ["tool_call", "tool_call"]);
@@ -1800,7 +1818,15 @@ fn a_childs_plan_does_not_replace_the_roots() {
             json!({"sessionUpdate": "plan", "entries": [{"content": step, "priority": "high", "status": "pending"}]}),
         )
     };
-    let items = fold(&[turn(1, "t1"), plan(2, "root step"), child(plan(3, "child step"), "sub"), plan(4, "root step 2")], &none);
+    let items = fold(
+        &[
+            turn(1, "t1"),
+            plan(2, "root step"),
+            child(plan(3, "child step"), "sub"),
+            plan(4, "root step 2"),
+        ],
+        &none,
+    );
     assert_eq!(kinds(&items), ["user_turn", "plan", "plan"]);
     let steps = |item: &Item| match &item.body {
         Body::Plan { entries, .. } => entries.iter().map(|e| e.content.clone()).collect::<Vec<_>>(),
