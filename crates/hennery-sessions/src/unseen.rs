@@ -16,7 +16,7 @@ pub(crate) fn record(conn: &Connection, owner: &str, session: &str, event: i64, 
                     .pointer("/update/sessionUpdate")
                     .and_then(serde_json::Value::as_str),
                 Some("agent_message_chunk" | "agent_thought_chunk" | "tool_call" | "tool_call_update" | "plan")
-            ) && crate::background::root_payload(conn, owner, session, payload)?
+            ) && crate::acp_view::Roots::load(conn, owner, session)?.owns(payload)
         }
         SessionBody::PendingOpened { .. } | SessionBody::TurnEnded { .. } | SessionBody::StartFailed { .. } => true,
         _ => false,
@@ -168,6 +168,37 @@ mod tests {
             "root",
             json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"root"}}),
         );
+        assert_eq!(unseen_of(&store), events[0].event_id);
+    }
+
+    /// After a resume the session has a new root; a late chunk under the
+    /// former root's id is still the root's, as the transcript reads it.
+    #[test]
+    fn a_former_roots_chunk_still_marks_the_session_unseen() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        store
+            .ingest("s", 1, &SessionBody::session_started("r1", "old"))
+            .unwrap();
+        store
+            .ingest("s", 2, &SessionBody::session_started("r2", "new"))
+            .unwrap();
+        store
+            .conn()
+            .execute("UPDATE sessions SET agent_session_id='new' WHERE id='s'", [])
+            .unwrap();
+        let before = unseen_of(&store);
+        let events = store
+            .ingest(
+                "s",
+                3,
+                &SessionBody::AcpUpdate {
+                    indexed: Indexed::default(),
+                    payload: json!({"sessionId":"old","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}),
+                },
+            )
+            .unwrap();
+        assert_ne!(unseen_of(&store), before);
         assert_eq!(unseen_of(&store), events[0].event_id);
     }
 }
