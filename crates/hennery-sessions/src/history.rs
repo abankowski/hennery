@@ -644,6 +644,37 @@ impl Store {
         Ok(())
     }
 
+    /// The generation of the session's index, for an item page's and the
+    /// item stream's epoch: a session with no index yet gets its state
+    /// row here, at generation 1 with nothing folded, so the first build
+    /// is no change of generation and a root learnt late before it
+    /// (`reset_index_in`) is one.
+    pub fn index_generation(&self, session_id: &str) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let generation = match state_in(&tx, self.owner_id(), session_id)? {
+            Some(state) => state.generation,
+            None => {
+                write_state(
+                    &tx,
+                    self.owner_id(),
+                    session_id,
+                    &IndexState {
+                        fold_version: i64::from(FOLD_VERSION),
+                        generation: 1,
+                        indexed_to: 0,
+                        admitted_to: 0,
+                        next_entry: 1,
+                        fold_state: FoldState::default(),
+                    },
+                )?;
+                1
+            }
+        };
+        tx.commit()?;
+        Ok(generation)
+    }
+
     /// Where the session's index stands; `None` before its first batch.
     pub fn index_state(&self, session_id: &str) -> Result<Option<IndexState>> {
         self.index_state_in(&self.conn(), session_id)
