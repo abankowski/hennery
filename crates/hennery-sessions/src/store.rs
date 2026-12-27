@@ -4684,6 +4684,15 @@ impl Store {
                 // also clears a stale `failure_reason`: a start reconciled
                 // as `start_not_delivered` that in fact ran must not stay
                 // `active` with that guess still attached.
+                // The root known before this start (`root_changes_reading`).
+                let previous_root: Option<String> = tx
+                    .query_row(
+                        "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2",
+                        params![self.owner, session_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
                 let changed = tx.execute(
                     "UPDATE sessions SET lifecycle = 'active', activity = 'idle', agent_session_id = ?2,
                          failure_reason = NULL
@@ -4694,6 +4703,22 @@ impl Store {
                     created.clear();
                     mark_unapplied(&tx, &self.owner, fact_id)?;
                 } else {
+                    // A root learnt late, with updates under other ids (or
+                    // under this one) stored already: they read as a
+                    // subagent's (or the root's) now, so the index is
+                    // built again under a new generation, and a stream
+                    // resyncs. A resume whose id's updates all come after
+                    // it changes nothing.
+                    if crate::acp_view::root_changes_reading(
+                        &tx,
+                        &self.owner,
+                        session_id,
+                        fact_id,
+                        previous_root.as_deref(),
+                        agent_session_id,
+                    )? {
+                        crate::history::reset_index_in(&tx, &self.owner, session_id)?;
+                    }
                     tx.execute(
                         "UPDATE sessions SET mcp_source_applied = mcp_source_requested, steering_supported=?3,
                              hook_sets_applied=?4

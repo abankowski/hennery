@@ -119,7 +119,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use crate::store::Store;
-    use hennery_proto::frames::{Indexed, SessionBody};
+    use hennery_proto::frames::{Indexed, ParkReason, SessionBody};
     use serde_json::json;
 
     fn unseen_of(store: &Store) -> i64 {
@@ -181,17 +181,24 @@ mod tests {
             .ingest("s", 1, &SessionBody::session_started("r1", "old"))
             .unwrap();
         store
-            .ingest("s", 2, &SessionBody::session_started("r2", "new"))
+            .ingest("s", 2, &SessionBody::SessionParked { reason: ParkReason::Idle })
             .unwrap();
+        assert!(matches!(
+            store.request_resume("s", "hat").unwrap(),
+            crate::store::ResumeRequest::Starting { .. }
+        ));
         store
-            .conn()
-            .execute("UPDATE sessions SET agent_session_id='new' WHERE id='s'", [])
+            .ingest("s", 3, &SessionBody::session_started("r2", "new"))
             .unwrap();
+        assert_eq!(
+            store.find_session("s").unwrap().unwrap().agent_session_id.as_deref(),
+            Some("new")
+        );
         let before = unseen_of(&store);
         let events = store
             .ingest(
                 "s",
-                3,
+                4,
                 &SessionBody::AcpUpdate {
                     indexed: Indexed::default(),
                     payload: json!({"sessionId":"old","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}}),
