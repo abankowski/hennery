@@ -535,7 +535,8 @@ fn two_hundred_thousand_events_in_bounded_time() {
     )
     .unwrap();
     let elapsed = started.elapsed();
-    assert_eq!(report.events_read, sessions * turns * 20);
+    // Twenty events a turn, and each session's `session_started`.
+    assert_eq!(report.events_read, sessions * turns * 20 + sessions);
     assert_eq!(report.sessions_scanned, sessions);
     assert_eq!(report.exact(), sessions * (turns / 2 + 1));
     assert_eq!(report.approximate(), sessions * (turns / 2));
