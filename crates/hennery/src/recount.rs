@@ -118,7 +118,10 @@ fn print(report: &Report, out: &mut dyn Write) -> Result<()> {
             let found = session.subagent_calls;
             let plural = if found == 1 { "" } else { "s" };
             if session.subagents_counted_live {
-                write!(out, "; {found} subagent call{plural} found, counted live already")?;
+                write!(
+                    out,
+                    "; {found} subagent call{plural} found, already in the session's totals"
+                )?;
             } else {
                 let fillable = session.subagent_calls_fillable;
                 let left = found.saturating_sub(fillable);
