@@ -214,7 +214,7 @@ about_turn?: string,
  */
 reset_at_ms?: number, };
 
-export type MarkerKind = "parked" | "resumed" | "closed" | "host_restarted" | "host_offline" | "host_back" | "turn_interrupted" | "turn_failed" | "turn_cancelled" | "turn_not_delivered" | "start_not_delivered" | "start_failed" | "adapter_exited" | "transcript_gap" | "host_note" | "conflict" | "hat_reassigned" | "elided";
+export type MarkerKind = "parked" | "resumed" | "closed" | "host_restarted" | "host_offline" | "host_back" | "turn_interrupted" | "turn_failed" | "turn_cancelled" | "turn_not_delivered" | "start_not_delivered" | "start_failed" | "adapter_exited" | "transcript_gap" | "host_note" | "notice" | "conflict" | "hat_reassigned" | "elided";
 
 export type Unrecognised = {
 /**

@@ -82,9 +82,8 @@
       "sample": {"tasks": []}
     },
     "notice": {
-      "status": "unhandled",
-      "reason": "Only to clients announcing `session.notices`, which Hennery does not; the adapters send the same text as a message chunk instead.",
-      "sample": {"severity": "warning", "title": "Configuration warning"}
+      "status": "handled",
+      "sample": {"severity": "error", "title": "You've hit your Fable limit · resets 4pm (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."}
     },
     "plan": {
       "status": "handled",
