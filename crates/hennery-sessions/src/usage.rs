@@ -5,6 +5,7 @@ use hennery_proto::{frames::Indexed, usage::*};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// What `sessions.usage_totals` holds: the totals as the API shows them,
 /// and the subagent calls staged for the turn that has not ended yet
@@ -16,6 +17,24 @@ struct StoredTotals {
     totals: UsageTotals,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     staging: Option<Staging>,
+    /// The runtime's own prices summed over the turns and runs that gave
+    /// one (Grok's `costUsdTicks`); shown when no cumulative reading
+    /// (`usage_update`) exists. `partial` once any of them said so.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    cost_sum: Option<ReportedCost>,
+    /// A turn or run that was counted gave no price: the sum is partial.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    cost_missing: bool,
+    /// What the wakes added to `tokens` and `models`: not in any turn row,
+    /// so a rebuild of the totals from the rows adds this back.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    wake_sum: Option<WakeSum>,
+}
+#[derive(Debug, Default, Serialize, Deserialize)]
+struct WakeSum {
+    tokens: TokenUsage,
+    #[serde(default)]
+    models: Vec<ModelUsage>,
 }
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Staging {
@@ -25,17 +44,27 @@ struct Staging {
     /// Calls reported with no open turn: the next turn to end takes them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending: Option<SubagentCalls>,
+    /// Grok: the turn each background subagent was spawned in (none
+    /// between turns), by its child session id, while it runs.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    started: BTreeMap<String, Option<String>>,
 }
 #[derive(Debug, Serialize, Deserialize)]
 struct StagedTurn {
     turn_id: String,
     sum: SubagentCalls,
+    /// Grok: a run of a subagent spawned in another turn, or unknown, is in
+    /// the sum; the turn's count may or may not hold it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    mixed: bool,
 }
 impl Staging {
     fn is_empty(&self) -> bool {
-        self.turn.is_none() && self.pending.is_none()
+        self.turn.is_none() && self.pending.is_none() && self.started.is_empty()
     }
 }
+/// The most subagents a Grok session is remembered to have running.
+const STARTED_MAX: usize = 64;
 
 fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
     let raw: Option<String> = conn.query_row(
@@ -46,10 +75,16 @@ fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
     Ok(raw
         .map(|s| serde_json::from_str(&s))
         .transpose()?
-        .unwrap_or_else(|| StoredTotals {
-            totals: empty_totals(),
-            staging: None,
-        }))
+        .unwrap_or_else(empty_stored))
+}
+fn empty_stored() -> StoredTotals {
+    StoredTotals {
+        totals: empty_totals(),
+        staging: None,
+        cost_sum: None,
+        cost_missing: false,
+        wake_sum: None,
+    }
 }
 fn write_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<()> {
     conn.execute(
@@ -99,10 +134,40 @@ fn add_calls(total: &mut Option<SubagentCalls>, calls: &SubagentCalls) {
 fn add_subagents(total: &mut Option<SubagentTotals>, part: &SubagentTotals) {
     total.get_or_insert_with(Default::default).add_all(part);
 }
+/// A turn's or a run's own price into the session's sum (one currency; a
+/// second one makes the sum partial and is left out). None is a counted
+/// turn without a price: the sum is partial.
+fn add_cost(stored: &mut StoredTotals, cost: Option<&TurnCost>, ts: &str) {
+    let Some(cost) = cost else {
+        stored.cost_missing = true;
+        return;
+    };
+    match &mut stored.cost_sum {
+        Some(sum) if sum.currency == cost.currency => {
+            sum.amount += cost.amount;
+            sum.observed_at = ts.into();
+            sum.partial |= cost.partial;
+        }
+        Some(sum) => sum.partial = true,
+        None => {
+            stored.cost_sum = Some(ReportedCost {
+                amount: cost.amount,
+                currency: cost.currency.clone(),
+                observed_at: ts.into(),
+                partial: cost.partial,
+            });
+        }
+    }
+}
 /// The totals as the API shows them: the staged calls, not yet a turn's,
-/// are pending, so a sum in progress is visible and never lost.
+/// are pending, so a sum in progress is visible and never lost; the summed
+/// prices stand in for a cumulative reading when there is none.
 fn shown(stored: StoredTotals) -> UsageTotals {
     let mut totals = stored.totals;
+    if let Some(mut sum) = stored.cost_sum {
+        sum.partial |= stored.cost_missing;
+        totals.cost = Some(sum);
+    }
     if let Some(staging) = stored.staging.filter(|s| !s.is_empty()) {
         let mut staged = SubagentCalls::default();
         if let Some(turn) = &staging.turn {
@@ -111,7 +176,9 @@ fn shown(stored: StoredTotals) -> UsageTotals {
         if let Some(pending) = &staging.pending {
             staged.add_all(pending);
         }
-        add_subagents(&mut totals.subagents, &SubagentTotals::of(&staged, None));
+        if staged.calls > 0 {
+            add_subagents(&mut totals.subagents, &SubagentTotals::of(&staged, None));
+        }
     }
     totals
 }
@@ -120,7 +187,18 @@ fn shown(stored: StoredTotals) -> UsageTotals {
 /// the turn) relate to its count, by the idle's shape (design §"When the
 /// subagents' tokens are outside the shown numbers"). `E` is what the
 /// model rows exceed the count by.
-fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool) -> SubagentCounted {
+fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool, mixed: bool) -> SubagentCounted {
+    if usage.source == "grok" {
+        // Grok's `_meta.usage` is the turn with the subagents that ended in
+        // it (verified live, 2026-12-27): within, unless a run came from a
+        // subagent of another turn, from between turns, or Grok itself
+        // says the count is incomplete.
+        return if carried || mixed || usage.precision == Precision::Incomplete {
+            SubagentCounted::Unknown
+        } else {
+            SubagentCounted::Within
+        };
+    }
     if usage.models.is_empty() {
         return SubagentCounted::Unknown;
     }
@@ -149,9 +227,16 @@ pub(crate) fn observe_call_in(
     id: &str,
     indexed: &Indexed,
     payload: &Value,
+    ts: &str,
 ) -> Result<()> {
     if indexed.early {
         return Ok(());
+    }
+    if let Some(update) = payload
+        .get("update")
+        .filter(|u| u["sessionUpdate"] == "grok_background_tasks")
+    {
+        return observe_grok_rows_in(conn, owner, id, indexed, update, ts);
     }
     let Some(update) = payload.get("update").filter(|u| u["sessionUpdate"] == "token_usage") else {
         return Ok(());
@@ -188,6 +273,7 @@ pub(crate) fn observe_call_in(
                     .get_or_insert_with(|| StagedTurn {
                         turn_id: turn.into(),
                         sum: SubagentCalls::default(),
+                        mixed: false,
                     })
                     .sum
                     .add(&tokens);
@@ -195,6 +281,135 @@ pub(crate) fn observe_call_in(
             None => add_calls(&mut staging.pending, &SubagentCalls { calls: 1, tokens }),
         }
         changed = true;
+    }
+    if changed {
+        write_stored(conn, owner, id, &stored)?;
+    }
+    Ok(())
+}
+
+/// Grok's background rows (`grok_background_tasks`, Grok usage design
+/// 2026-12-27), of a `grok` session only and never replayed ones: a
+/// subagent's `running` row notes the turn it was spawned in; a subagent
+/// row with `usage` is a run of it, within the turn it was spawned in and
+/// ended in, apart when it ended between turns, of unknown relation when
+/// spawned in another turn; a wake row with `usage` is the root's own work
+/// after a subagent, in the totals and in no turn, unless a prompt's turn
+/// was open, when whether that turn's count holds it is unknown and the
+/// totals are partial. Nothing here reports calls one by one.
+fn observe_grok_rows_in(
+    conn: &Connection,
+    owner: &str,
+    id: &str,
+    indexed: &Indexed,
+    update: &Value,
+    ts: &str,
+) -> Result<()> {
+    if update["replay"] == true {
+        return Ok(());
+    }
+    let Some(rows) = update["tasks"].as_array() else {
+        return Ok(());
+    };
+    let agent: String = conn.query_row(
+        "SELECT agent FROM sessions WHERE owner_id = ?1 AND id=?2",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    if agent != "grok" {
+        return Ok(());
+    }
+    let mut stored = stored_in(conn, owner, id)?;
+    let mut changed = false;
+    for row in rows {
+        let Some(child) = row["id"].as_str().filter(|s| !s.is_empty() && s.len() <= 512) else {
+            continue;
+        };
+        let run = row
+            .get("usage")
+            .and_then(|u| serde_json::from_value::<RunUsage>(u.clone()).ok())
+            .filter(RunUsage::valid);
+        match (row["kind"].as_str(), run) {
+            (Some("subagent"), None) => {
+                let staging = stored.staging.get_or_insert_with(Default::default);
+                if row["status"] == "running" {
+                    if !staging.started.contains_key(child) {
+                        if staging.started.len() >= STARTED_MAX {
+                            staging.started.pop_first();
+                        }
+                        staging.started.insert(child.into(), indexed.turn_id.clone());
+                        changed = true;
+                    }
+                } else if staging.started.remove(child).is_some() {
+                    changed = true;
+                }
+            }
+            (Some("subagent"), Some(run)) => {
+                let calls = SubagentCalls {
+                    calls: run.calls,
+                    tokens: run.tokens.clone(),
+                };
+                match indexed.turn_id.as_deref() {
+                    None => {
+                        // Ended between turns: in no turn's count.
+                        let mut apart = SubagentTotals::of(&calls, Some(SubagentCounted::Apart));
+                        apart.turns = 0;
+                        add_subagents(&mut stored.totals.subagents, &apart);
+                        add_cost(&mut stored, run.cost.as_ref(), ts);
+                    }
+                    Some(turn) => {
+                        let staging = stored.staging.get_or_insert_with(Default::default);
+                        let same_turn = staging.started.get(child).is_some_and(|t| t.as_deref() == Some(turn));
+                        if staging.turn.as_ref().is_some_and(|staged| staged.turn_id != turn)
+                            && let Some(stale) = staging.turn.take()
+                        {
+                            add_calls(&mut staging.pending, &stale.sum);
+                        }
+                        let staged = staging.turn.get_or_insert_with(|| StagedTurn {
+                            turn_id: turn.into(),
+                            sum: SubagentCalls::default(),
+                            mixed: false,
+                        });
+                        staged.sum.add_all(&calls);
+                        staged.mixed |= !same_turn;
+                        if !same_turn {
+                            // Its price may or may not be in the turn's.
+                            stored.cost_missing = true;
+                        }
+                    }
+                }
+                changed = true;
+            }
+            (Some("wake"), Some(run)) => {
+                if indexed.turn_id.is_some() {
+                    stored.totals.partial = true;
+                } else {
+                    let total = &mut stored.totals;
+                    total.partial |= !add_tokens(&mut total.tokens, &run.tokens);
+                    add_models(&mut total.models, &run.models);
+                    total.wakes = total.wakes.saturating_add(1);
+                    let wake_sum = stored.wake_sum.get_or_insert_with(Default::default);
+                    if total.wakes == 1 {
+                        wake_sum.tokens = run.tokens.clone();
+                    } else {
+                        wake_sum.tokens.add(&run.tokens);
+                    }
+                    add_models(&mut wake_sum.models, &run.models);
+                    total.since.get_or_insert_with(|| ts.into());
+                    if run.precision == Precision::Incomplete {
+                        total.partial = true;
+                    }
+                    add_cost(&mut stored, run.cost.as_ref(), ts);
+                }
+                changed = true;
+            }
+            _ => {}
+        }
+    }
+    if let Some(staging) = &stored.staging
+        && staging.is_empty()
+    {
+        stored.staging = None;
     }
     if changed {
         write_stored(conn, owner, id, &stored)?;
@@ -241,12 +456,14 @@ pub(crate) fn record_turn_in(
     let mut changed = false;
     let mut sum = SubagentCalls::default();
     let mut carried = false;
+    let mut mixed = false;
     if let Some(staging) = &mut stored.staging {
         if ended
             && staging.turn.as_ref().is_some_and(|staged| staged.turn_id == turn)
             && let Some(staged) = staging.turn.take()
         {
             sum.add_all(&staged.sum);
+            mixed = staged.mixed;
             changed = true;
         }
         if ended_now && let Some(pending) = staging.pending.take() {
@@ -263,7 +480,7 @@ pub(crate) fn record_turn_in(
     if let Some(usage) = usage {
         let mut record = usage.clone();
         if let Some(sum) = &subagents {
-            let how = counted(usage, sum, carried);
+            let how = counted(usage, sum, carried, mixed);
             counted_as = Some(how);
             record.subagents = Some(SubagentUsage {
                 calls: sum.calls,
@@ -279,6 +496,15 @@ pub(crate) fn record_turn_in(
             add_models(&mut total.models, &usage.models);
             total.reported_turns += 1;
             total.since.get_or_insert_with(|| ts.into());
+            match usage.precision {
+                Precision::Exact => {}
+                Precision::Approximate => total
+                    .approximate
+                    .get_or_insert_with(Default::default)
+                    .add(&usage.tokens),
+                Precision::Incomplete => total.incomplete.get_or_insert_with(Default::default).add(&usage.tokens),
+            }
+            add_cost(&mut stored, usage.cost.as_ref(), ts);
             changed = true;
         }
     }
@@ -357,12 +583,12 @@ pub(crate) fn totals_in(conn: &Connection, owner: &str, id: &str) -> Result<Usag
     let mut total = shown(
         raw.map(|s| serde_json::from_str(&s))
             .transpose()?
-            .unwrap_or_else(|| StoredTotals {
-                totals: empty_totals(),
-                staging: None,
-            }),
+            .unwrap_or_else(empty_stored),
     );
-    total.cost = cost.map(|s| serde_json::from_str(&s)).transpose()?;
+    // A cumulative reading stands over the summed prices.
+    if let Some(cost) = cost {
+        total.cost = Some(serde_json::from_str(&cost)?);
+    }
     total.turns = conn.query_row(
         "SELECT COUNT(*) FROM turns WHERE owner_id = ?1 AND session_id=?2 AND state='ended'",
         params![owner, id],
@@ -462,6 +688,15 @@ impl Store {
             if let Some(subagents) = &t.subagents {
                 add_subagents(&mut family.totals.subagents, subagents);
             }
+            for (into, from) in [
+                (&mut family.totals.approximate, &t.approximate),
+                (&mut family.totals.incomplete, &t.incomplete),
+            ] {
+                if let Some(from) = from {
+                    into.get_or_insert_with(Default::default).add_all(from);
+                }
+            }
+            family.totals.wakes = family.totals.wakes.saturating_add(t.wakes);
             if let Some(cost) = t.cost
                 && family.totals.cost.as_ref().is_none_or(|c| c.currency == cost.currency)
             {
