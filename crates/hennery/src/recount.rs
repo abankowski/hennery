@@ -56,7 +56,7 @@ fn collector_dir(dir: &Path) -> PathBuf {
 pub fn recount_in(dir: &Path, options: &RecountOptions, err: &mut dyn Write) -> Result<Report> {
     refuse_running_collector(dir)?;
     let path = dir.join("hennery.db");
-    if !path.is_file() {
+    if !path.exists() {
         bail!(
             "{} is not there: is this the collector's data directory?",
             path.display()
@@ -379,6 +379,28 @@ mod tests {
         );
     }
 
+    /// A symlink to a database is refused, in the preview too: SQLite
+    /// resolves it and keeps the WAL beside the real file, so the preview
+    /// would miss the WAL and read a stale database.
+    #[test]
+    fn a_symlinked_database_is_refused_in_the_preview_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        std::fs::create_dir(&real).unwrap();
+        let (_store, _raw) = fixture(&real);
+        let linked = dir.path().join("linked");
+        std::fs::create_dir(&linked).unwrap();
+        std::os::unix::fs::symlink(real.join("hennery.db"), linked.join("hennery.db")).unwrap();
+        for options in [preview(), write()] {
+            let err = recount_in(&linked, &options, &mut Vec::new()).unwrap_err();
+            assert!(format!("{err:#}").contains("symlink"), "{err:#}");
+        }
+        assert!(
+            !linked.join("hennery.db-wal").exists(),
+            "nothing was created beside the link"
+        );
+    }
+
     #[test]
     fn write_fills_the_turn() {
         let dir = tempfile::tempdir().unwrap();
@@ -464,8 +486,10 @@ mod tests {
 
     /// The subagent calls are told apart: found on the candidate turns,
     /// filled (or to fill, in a preview) on the turns that got a count,
-    /// left on the turns without one; a session counted live has none
-    /// filled. A turn without a count never reads "filled".
+    /// left on the turns without one; a session whose calls are in its
+    /// totals already (counted live, or by an earlier run) has none
+    /// filled, and the report does not say by whom. A turn without a count
+    /// never reads "filled".
     #[test]
     fn the_report_tells_found_filled_and_left_subagent_calls_apart() {
         use hennery_sessions::usage_recount::{SessionReport, UNKNOWN_NO_CALLS};
@@ -493,7 +517,7 @@ mod tests {
         print(&report, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("x (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 3 subagent calls found: 2 to fill, 1 on a turn left without a count\n"), "{out}");
-        assert!(out.contains("y (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found, counted live already\n"), "{out}");
+        assert!(out.contains("y (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found, already in the session's totals\n"), "{out}");
         assert!(out.contains("z (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found: 0 to fill, 1 on a turn left without a count\n"), "{out}");
         report.written = true;
         report.sessions[2].skipped = Some("the stored totals exceed the sum of the turns".into());

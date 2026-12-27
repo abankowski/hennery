@@ -49,6 +49,10 @@ pub const UNKNOWN_REPLAYED_ONLY: &str = "replayed history only";
 pub const UNKNOWN_NO_ROOT: &str = "no root id";
 /// Events, but no model call and no idle of the root.
 pub const UNKNOWN_NO_CALLS: &str = "no model calls stored";
+/// Two root idles with nothing between them and different counts: the
+/// same turn end twice, or two segments with the boundary missing? Not
+/// told, so not counted.
+pub const UNKNOWN_AMBIGUOUS_BOUNDARY: &str = "two idles of one segment with different counts";
 /// The session's stored totals are not what its turn rows add up to: a
 /// turn was lost before, and a recount could stand in for it.
 pub const SKIPPED_ROWS_MISMATCH: &str = "the stored totals do not match the turn rows";
@@ -144,6 +148,11 @@ enum Verdict {
 /// not migrate, and a write must not run on a layout this code does not
 /// know.
 pub fn open_database(path: &Path, write: bool) -> Result<Connection> {
+    // One regular file under one name, as the collector requires: SQLite
+    // resolves a symlink and keeps the WAL beside the real file, so a
+    // preview through one would miss the WAL and read a stale database.
+    let metadata = std::fs::symlink_metadata(path).with_context(|| format!("open {}", path.display()))?;
+    hennery_kernel::coordination::sole_regular_file(&metadata, path)?;
     let mut wal = path.as_os_str().to_os_string();
     wal.push("-wal");
     let conn = if write {
