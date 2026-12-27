@@ -13,7 +13,7 @@ use serde_json::Value;
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct StoredTotals {
     #[serde(flatten)]
-    totals: UsageTotals,
+    pub(crate) totals: UsageTotals,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     staging: Option<Staging>,
 }
@@ -49,7 +49,7 @@ impl Staging {
     }
 }
 
-fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
+pub(crate) fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
     let raw: Option<String> = conn.query_row(
         "SELECT usage_totals FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
@@ -63,7 +63,7 @@ fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
             staging: None,
         }))
 }
-fn write_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<()> {
+pub(crate) fn write_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET usage_totals=?3 WHERE owner_id = ?1 AND id=?2",
         params![owner, id, serde_json::to_string(stored)?],
@@ -107,7 +107,7 @@ fn add_calls(total: &mut Option<SubagentCalls>, calls: &SubagentCalls) {
     total.get_or_insert_with(Default::default).add_all(calls);
 }
 /// A member's (or a turn's) subagent calls into a total, bucket by bucket.
-fn add_subagents(total: &mut Option<SubagentTotals>, part: &SubagentTotals) {
+pub(crate) fn add_subagents(total: &mut Option<SubagentTotals>, part: &SubagentTotals) {
     total.get_or_insert_with(Default::default).add_all(part);
 }
 /// The totals as the API shows them: the staged calls, not yet a turn's,
@@ -131,7 +131,7 @@ fn shown(stored: StoredTotals) -> UsageTotals {
 /// the turn) relate to its count, by the idle's shape (design §"When the
 /// subagents' tokens are outside the shown numbers"). `E` is what the
 /// model rows exceed the count by.
-fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool) -> SubagentCounted {
+pub(crate) fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool) -> SubagentCounted {
     if usage.models.is_empty() {
         return SubagentCounted::Unknown;
     }
