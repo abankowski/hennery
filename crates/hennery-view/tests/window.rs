@@ -284,6 +284,73 @@ fn an_item_the_window_let_go_is_read_back_with_its_bytes() {
     same("terminal", &kept.entries(), &whole);
 }
 
+/// A subagent's chunk, under the child's session id and marked as the
+/// collector marks it.
+fn child_chunk(id: i64, child: &str, text: &str) -> EventDto {
+    let mut event = acp(
+        id,
+        json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}),
+    );
+    event.body["payload"]["sessionId"] = json!(child);
+    event.body["_view_child"] = json!(child);
+    event
+}
+
+/// Six hundred subagents, a chunk each and nothing after it: the window
+/// still holds no more than its items, and the fold's state names no
+/// more runs than `CHILD_RUNS_MAX` (the review's P1: every child's run
+/// was kept in the window, and in the state, without bound).
+#[test]
+fn many_subagents_do_not_hold_the_window_open() {
+    let mut events = vec![turn(1, "t1")];
+    for n in 0..600 {
+        events.push(child_chunk(2 + n, &format!("sub-{n}"), "a word"));
+    }
+    let (kept, held) = index(&events, Window::DEFAULT);
+    assert!(held <= WINDOW_MAX_ITEMS + 1, "held {held}");
+    let mut windowed = Fold::windowed(Window::DEFAULT, hennery_view::NoHydrate);
+    for event in &events {
+        windowed.apply(event, &none);
+        windowed.drain();
+    }
+    assert!(windowed.current().len() <= WINDOW_MAX_ITEMS, "{}", windowed.current().len());
+    assert!(
+        windowed.state().child_runs.len() <= hennery_view::cap::CHILD_RUNS_MAX,
+        "{} runs in the state",
+        windowed.state().child_runs.len()
+    );
+    let whole = latest(fold(&events, &none));
+    assert_eq!(kept.lock().unwrap().entries().len(), whole.len());
+}
+
+/// A child's message the window let go is read back when the child's
+/// next chunk comes, and goes on as the whole fold has it.
+#[test]
+fn a_childs_run_goes_on_after_its_item_left_the_window() {
+    let mut events = vec![turn(1, "t1"), child_chunk(2, "sub", "child one")];
+    let mut id = 3;
+    for _ in 0..20 {
+        events.push(ev(id, "brand_new_kind", json!({})));
+        id += 1;
+    }
+    events.push(child_chunk(id, "sub", " two"));
+    let window = Window {
+        items: 4,
+        bytes: 1 << 20,
+    };
+    let (kept, held) = index(&events, window);
+    let kept = kept.lock().unwrap();
+    assert!(held <= window.items + 1, "held {held}");
+    let whole = latest(fold(&events, &none));
+    same("child run", &kept.entries(), &whole);
+    let message = whole
+        .iter()
+        .find(|i| matches!(&i.body, Body::Message(t) if t.text == "child one two"))
+        .expect("one message of the child");
+    assert_eq!(message.subagent.as_deref(), Some("sub"));
+    assert!(kept.hydrated.contains(&message.id));
+}
+
 #[test]
 fn a_windowed_fold_hands_out_what_it_let_go_before_the_next_take() {
     // Items made and let go between two `take`s still come out, once each.

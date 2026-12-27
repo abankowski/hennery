@@ -59,6 +59,10 @@ pub const GROUP_MAX_BYTES: usize = 16 * 1024 * 1024;
 /// back from where the fold's owner keeps them when an event changes one.
 pub const WINDOW_MAX_ITEMS: usize = 300;
 pub const WINDOW_MAX_BYTES: usize = 4 * 1024 * 1024;
+/// How many subagents' chunk runs a fold keeps open at once: past it, the
+/// run a subagent began longest ago is forgotten, and that subagent's
+/// next chunk starts a new message.
+pub const CHILD_RUNS_MAX: usize = 32;
 
 /// `s`'s longest start of at most `max` bytes, never cut inside a
 /// character, and whether anything was cut.
