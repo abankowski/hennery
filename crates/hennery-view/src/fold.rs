@@ -26,7 +26,8 @@
 
 use crate::cap::{
     CODE_MAX_BYTES, GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES,
-    NOTE_MAX_BYTES, PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES, WINDOW_MAX_BYTES, WINDOW_MAX_ITEMS, append, clip,
+    CHILD_RUNS_MAX, NOTE_MAX_BYTES, PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES, WINDOW_MAX_BYTES, WINDOW_MAX_ITEMS,
+    append, clip,
     cut, json_text,
 };
 use crate::item::{Body, Item, Marker, MarkerKind, PlanEntry, Question, Text, ToolCall, Unrecognised};
@@ -171,9 +172,10 @@ pub struct FoldState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub run: Option<String>,
     /// The chunk run of each subagent being merged into, by the child's
-    /// native session id.
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub child_runs: HashMap<String, String>,
+    /// native session id, the one begun longest ago first: at most
+    /// `CHILD_RUNS_MAX`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub child_runs: Vec<(String, String)>,
 }
 
 /// What bounds a fold's group.
@@ -318,9 +320,12 @@ pub struct Fold<H: Hydrate = NoHydrate> {
     /// The root's chunk run being merged into: its item's id.
     run: Option<String>,
     /// Each subagent's chunk run being merged into, by the child's native
-    /// session id: a child's text never joins the root's, nor another
-    /// child's.
-    child_runs: HashMap<String, String>,
+    /// session id, the one begun longest ago first: a child's text never
+    /// joins the root's, nor another child's. At most `CHILD_RUNS_MAX`:
+    /// past it the oldest is forgotten, and that child's next chunk
+    /// starts a new message. A run's item may leave the window; it is
+    /// read back when the child's next chunk comes (`present`).
+    child_runs: Vec<(String, String)>,
     /// Each terminal's output as received, up to `TEXT_MAX_BYTES`: its
     /// item shows them as text.
     terminal_bytes: HashMap<String, Vec<u8>>,
@@ -428,7 +433,7 @@ impl<H: Hydrate> Fold<H> {
             questions: 0,
             elided: false,
             run: None,
-            child_runs: HashMap::new(),
+            child_runs: Vec::new(),
             terminal_bytes: HashMap::new(),
             dirty: Vec::new(),
             dirty_set: HashSet::new(),
@@ -520,8 +525,8 @@ impl<H: Hydrate> Fold<H> {
         if event.kind == "acp_update" {
             match lineage(event) {
                 Some(child) => {
-                    if about(self.child_runs.get(child)) {
-                        self.child_runs.remove(child);
+                    if about(self.child_run(child)) {
+                        self.child_runs.retain(|(of, _)| of != child);
                     }
                 }
                 None => {
@@ -595,10 +600,10 @@ impl<H: Hydrate> Fold<H> {
             if items <= window.items && bytes <= window.bytes {
                 break;
             }
-            if self.run.as_deref() == Some(&item.id)
-                || self.child_runs.values().any(|run| *run == item.id)
-                || self.touched.contains(&item.id)
-            {
+            // A child's run is not kept: its item is read back when the
+            // child's next chunk comes, so any number of subagents leave
+            // the window its size.
+            if self.run.as_deref() == Some(&item.id) || self.touched.contains(&item.id) {
                 continue;
             }
             gone.insert(item.id.clone());
@@ -1040,12 +1045,17 @@ impl<H: Hydrate> Fold<H> {
         }
     }
 
+    /// The item a subagent's chunks are merging into, if any.
+    fn child_run(&self, child: &str) -> Option<&String> {
+        self.child_runs.iter().find(|(of, _)| of == child).map(|(_, run)| run)
+    }
+
     /// Merge a chunk into the run of its kind, or start one. A chunk past
     /// the cap changes nothing: no new version, no upsert.
     fn chunk(&mut self, event: &EventDto, thinking: bool, text: &str) {
         let child = lineage(event).map(str::to_owned);
         let run = match &child {
-            Some(child) => self.child_runs.get(child).cloned(),
+            Some(child) => self.child_run(child).cloned(),
             None => self.run.clone(),
         };
         let same_run = match run.clone() {
@@ -1079,7 +1089,11 @@ impl<H: Hydrate> Fold<H> {
         if let Some(id) = self.create_ordinal(event, body) {
             match child {
                 Some(child) => {
-                    self.child_runs.insert(child, id);
+                    self.child_runs.retain(|(of, _)| *of != child);
+                    self.child_runs.push((child, id));
+                    if self.child_runs.len() > CHILD_RUNS_MAX {
+                        self.child_runs.remove(0);
+                    }
                 }
                 None => self.run = Some(id),
             }
