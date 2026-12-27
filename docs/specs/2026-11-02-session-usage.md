@@ -82,10 +82,18 @@ is a running `subagent` row and a `subagent_update` (ACP v2 shape, so the
 conversation shows the entry under `subagent:<id>` as it does a native
 subagent); `subagent_finished` ends the row with `succeeded`, `failed`,
 `cancelled` or `unknown`, and with `will_wake` opens a `wake` row that the
-root's next `turn_completed` closes with the wake's count. While any row is
-open the session reads Background and is not parked; after 15 minutes
-without a signal the row ends `unknown` and the entry is reopened by the next
-progress. Parking with an open row keeps the entry at its last known state.
+root's next wake turn closes with the turn's count. A root `turn_completed`
+is the prompt's own (its response carries the count; known by its
+`prompt_id` when the host has learnt it from the response, from
+`queue/changed` during the prompt or from a `turn_completed` inside the open
+prompt, else as the one still expected after the answer with the answer's
+count) or a wake turn, paid once per `prompt_id`: every wake owed is
+settled, one row carries the count (`turn`), and a turn nothing owed, or
+one `queue/changed` alone announced (`runningPromptId`, the only field
+read), is a row of its own. While any row is open the session reads
+Background and is not parked; after 15 minutes without a signal the row
+ends `unknown` and the entry is reopened by the next progress. Parking with
+an open row keeps the entry at its last known state.
 
 The collector counts a Grok subagent's turn by the turn it started in, not
 the one it ended in, because Grok's main count holds the subagents that
@@ -97,11 +105,15 @@ A wake's count is the main session's work: it enters the session's tokens,
 models and cost and `UsageTotals.wakes` counts it (never `reported_turns`,
 never Subagents); one reported inside an open prompt turn only marks the
 total partial, so a turn's own `turn_completed` is never counted twice.
-Costs are summed per turn into the session total (`partial` when any turn
-lacked one or a subagent's relation is unknown), and the panel says "Priced
-by Grok, not your bill." The rows carry no agent name: the collector takes
-them only from a `grok` session, drops replays, and an older collector reads
-them as commands as before. No other agent enters these paths.
+A wake turn whose count did not fit marks the total partial. Costs are
+summed per turn and per run into the session total (`partial` when any turn
+lacked one or a subagent's relation is unknown): the sum holds the `apart`
+subagents, which the token count above leaves out, so the panel says
+"Priced by Grok, not your bill." and, with an `apart` share, "Priced by
+Grok, subagents included, not your bill." The rows carry no agent name: the
+collector takes them only from a `grok` session, drops replays, and an older
+collector reads them as commands as before. No other agent enters these
+paths.
 
 The panel shows one line under the number: the turn's `Subagents 5K in 2
 calls, not in the counts above` / `…, within the model rows` / `Subagents 5K
