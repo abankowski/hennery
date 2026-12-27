@@ -6,6 +6,71 @@ use hennery_view::fold::{Fold, PREAMBLE, group_key};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
+
+/// The session's roots: every `agent_session_id` a `session_started` of
+/// the session reported (its start, a resume, a change of id) and the one
+/// the session holds now. An `acp_update` whose `payload.sessionId` is
+/// none of them is a subagent's (Grok 1.0.116 over ACP v1, codex-acp and
+/// claude-agent-acp over v2 stream a child's updates on the root's
+/// connection under the child's id): `mark` puts the child's id on the
+/// event as `_view_child` for the fold, never into storage. With no root
+/// known, nothing is a child's: the root's text is never hidden by a
+/// missing fact (design 2026-12-27, ruling 5).
+pub(crate) struct Roots(HashSet<String>);
+
+/// SQL: the `acp_update` row `e` is the root's, by the same rule
+/// (`?1` the owner, `?2` the session).
+pub(crate) const ROOT_UPDATE: &str = "(json_extract(e.body,'$.payload.sessionId') IS NULL
+   OR json_extract(e.body,'$.payload.sessionId') IN (
+        SELECT json_extract(body,'$.agent_session_id') FROM events
+         WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started'
+        UNION SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2)
+   OR (NOT EXISTS (SELECT 1 FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started'
+                     AND json_extract(body,'$.agent_session_id') IS NOT NULL)
+       AND NOT EXISTS (SELECT 1 FROM sessions WHERE owner_id = ?1 AND id = ?2 AND agent_session_id IS NOT NULL)))";
+
+impl Roots {
+    pub(crate) fn load(conn: &Connection, owner: &str, session: &str) -> Result<Self> {
+        let mut stmt = conn.prepare_cached(
+            "SELECT json_extract(body,'$.agent_session_id') FROM events
+             WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started'
+             UNION SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2",
+        )?;
+        let roots = stmt
+            .query_map(params![owner, session], |r| r.get::<_, Option<String>>(0))?
+            .filter_map(|row| row.transpose())
+            .collect::<Result<HashSet<String>, _>>()?;
+        Ok(Self(roots))
+    }
+
+    /// Mark `event` as a subagent's when it is one.
+    pub(crate) fn mark(&self, event: &mut EventDto) {
+        if self.0.is_empty() || event.kind != "acp_update" {
+            return;
+        }
+        let Some(id) = event.body.pointer("/payload/sessionId").and_then(Value::as_str) else {
+            return;
+        };
+        if !self.0.contains(id) {
+            let id = id.to_owned();
+            event.body["_view_child"] = json!(id);
+        }
+    }
+}
+
+/// Every event a reader folds goes through here: a subagent's update is
+/// marked (`Roots`), and a v2 entity's event carries its prefix and seed
+/// (`enrich`). The index, a page's events, the stream's and the resume's,
+/// and the Work snapshot all read the same.
+pub(crate) fn enrich_all(conn: &Connection, owner: &str, session: &str, events: &mut [EventDto]) -> Result<()> {
+    let roots = Roots::load(conn, owner, session)?;
+    for event in events {
+        roots.mark(event);
+        enrich(conn, owner, event)?;
+    }
+    Ok(())
+}
 
 fn identity(event: &EventDto) -> Option<(String, String)> {
     if event.kind != "acp_update" {
@@ -108,6 +173,7 @@ pub(crate) fn project(tx: &Transaction<'_>, owner: &str, event: &mut EventDto) -
         fold.take();
     }
     let mut hydrated = event.clone();
+    Roots::load(tx, owner, &event.session_id)?.mark(&mut hydrated);
     decorate(
         &mut hydrated,
         &prefix,
@@ -319,5 +385,122 @@ mod tests {
         assert_eq!(item["command"], "sleep 300");
         assert_eq!(item["output"], "hello");
         assert_eq!(item["exit_code"], 0);
+    }
+
+    fn started(store: &Store, seq: u64, root: &str) {
+        store
+            .ingest("s", seq, &SessionBody::session_started("r", root))
+            .unwrap();
+    }
+
+    fn update_under(store: &Store, seq: u64, session: &str, text: &str) {
+        store
+            .ingest(
+                "s",
+                seq,
+                &SessionBody::AcpUpdate {
+                    indexed: Indexed::default(),
+                    payload: json!({"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}}),
+                },
+            )
+            .unwrap();
+    }
+
+    /// What a reader folds: every event of the session, marked.
+    fn children(store: &Store) -> Vec<(String, Option<String>)> {
+        store
+            .events("s", 0, 100)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.kind == "acp_update")
+            .map(|e| {
+                (
+                    e.body["payload"]["update"]["content"]["text"].as_str().unwrap().into(),
+                    e.body.get("_view_child").and_then(Value::as_str).map(str::to_owned),
+                )
+            })
+            .collect()
+    }
+
+    /// Grok streams a subagent's updates under the child's session id on
+    /// the root's connection: a reader sees them marked as the child's,
+    /// the root's and an update without a session id not. The mark is
+    /// never stored.
+    #[test]
+    fn a_childs_update_is_marked_and_the_roots_is_not() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        started(&store, 1, "root");
+        update_under(&store, 2, "root", "root text");
+        update_under(&store, 3, "sub", "child text");
+        store
+            .ingest(
+                "s",
+                4,
+                &SessionBody::AcpUpdate {
+                    indexed: Indexed::default(),
+                    payload: json!({"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"no session"}}}),
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            children(&store),
+            [
+                ("root text".to_string(), None),
+                ("child text".to_string(), Some("sub".to_string())),
+                ("no session".to_string(), None)
+            ]
+        );
+        let raw: String = store
+            .conn()
+            .query_row("SELECT body FROM events WHERE host_seq=3", [], |r| r.get(0))
+            .unwrap();
+        assert!(!raw.contains("_view_child"));
+    }
+
+    /// A resume gave the session a new agent session id: the updates the
+    /// old root sent are still the root's, and so are the new root's.
+    #[test]
+    fn a_former_root_is_still_the_root() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        started(&store, 1, "first");
+        update_under(&store, 2, "first", "before");
+        update_under(&store, 3, "sub", "child");
+        // The host re-announces the session under another id (a resume
+        // that made a new session): not applied, and a root all the same.
+        started(&store, 4, "second");
+        store
+            .conn()
+            .execute(
+                "UPDATE sessions SET agent_session_id='second' WHERE id='s'",
+                [],
+            )
+            .unwrap();
+        update_under(&store, 5, "second", "after");
+        update_under(&store, 6, "first", "late from the first");
+        assert_eq!(
+            children(&store),
+            [
+                ("before".to_string(), None),
+                ("child".to_string(), Some("sub".to_string())),
+                ("after".to_string(), None),
+                ("late from the first".to_string(), None)
+            ]
+        );
+    }
+
+    /// No root known (an older fixture, a session whose start was never
+    /// stored): nothing is a child's. The root's text is never hidden.
+    #[test]
+    fn without_roots_every_update_is_the_roots() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        update_under(&store, 1, "whoever", "text");
+        update_under(&store, 2, "sub", "more");
+        assert_eq!(
+            children(&store),
+            [("text".to_string(), None), ("more".to_string(), None)]
+        );
     }
 }

@@ -2674,4 +2674,78 @@ mod tests {
         );
         assert!(rung.elapsed() < quick, "sent after {:?}", rung.elapsed());
     }
+
+    /// A subagent's updates (Grok, ACP v1: the child's session id, no
+    /// `messageId`) fold the same whether the live stream reads them or the
+    /// index builds the page from storage: the same ids, the same text,
+    /// the same `subagent`. The root's reply stays whole around the
+    /// child's text.
+    #[test]
+    fn the_stream_and_the_index_label_a_childs_items_the_same() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "session_started",
+            serde_json::json!({"kind": "session_started", "request_id": "r", "agent_session_id": "a"}),
+        );
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": [{"type": "text", "text": "go"}]}),
+        );
+        let chunk = |session: &str, text: &str| {
+            serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        };
+        let mut child_tool = tool("c1");
+        child_tool["payload"]["sessionId"] = serde_json::json!("sub");
+        for body in [
+            chunk("a", "root "),
+            chunk("sub", "child "),
+            chunk("a", "goes on"),
+            child_tool,
+            tool("c1"),
+            chunk("sub", "child again"),
+        ] {
+            write(&conn, &store, "acp_update", body);
+        }
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        for event in store.events_between("s", 0, i64::MAX, u32::MAX).unwrap() {
+            stream.apply(&event).unwrap();
+        }
+        let live: Vec<Item> = stream.fold.take();
+        assert!(store.catch_up("s").unwrap().done);
+        let mut indexed = store.entries_before("s", None, u32::MAX).unwrap();
+        indexed.reverse();
+        let shape = |item: &Item| {
+            (
+                item.id.clone(),
+                item.subagent.clone(),
+                match &item.body {
+                    hennery_view::Body::Message(t) => t.text.clone(),
+                    hennery_view::Body::ToolCall(c) => format!("tool {}", c.tool_call_id),
+                    hennery_view::Body::UserTurn { .. } => "prompt".into(),
+                    other => format!("{other:?}"),
+                },
+            )
+        };
+        let live: Vec<_> = live.iter().map(shape).collect();
+        let indexed: Vec<_> = indexed.iter().map(|e| shape(&e.item)).collect();
+        assert_eq!(live, indexed);
+        let texts: Vec<_> = live.iter().map(|(_, sub, text)| (sub.as_deref(), text.as_str())).collect();
+        assert_eq!(
+            texts,
+            [
+                (None, "prompt"),
+                (None, "root goes on"),
+                (Some("sub"), "child "),
+                (Some("sub"), "tool c1"),
+                (None, "tool c1"),
+                (Some("sub"), "child again"),
+            ]
+        );
+        assert_ne!(live[3].0, live[4].0, "the child's call is not the root's");
+    }
 }

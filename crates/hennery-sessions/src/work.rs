@@ -68,13 +68,18 @@ pub(crate) fn snapshot_in(
             |r| r.get(0),
         )
         .optional()?;
+    // The root's last words: a subagent's text is not the session's reply.
     let last_message_at: Option<String> = conn
         .query_row(
-            "SELECT e.ts FROM events e WHERE e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
+            &format!(
+                "SELECT e.ts FROM events e WHERE e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
          AND e.kind='acp_update' AND json_extract(e.body,'$.payload.update.sessionUpdate')='agent_message_chunk'
          AND json_extract(e.body,'$.payload.update.content.type')='text'
          AND length(json_extract(e.body,'$.payload.update.content.text'))>0
+         AND {}
          ORDER BY e.event_id DESC LIMIT 1",
+                crate::acp_view::ROOT_UPDATE
+            ),
             params![owner, session],
             |r| r.get(0),
         )
@@ -195,6 +200,7 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
         });
     }
     events.reverse();
+    crate::acp_view::enrich_all(conn, owner, session, &mut events)?;
     let mut times = HashMap::new();
     let mut fold = hennery_view::Fold::new();
     for event in &events {
@@ -204,6 +210,10 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
     let mut last_message = None;
     let mut plan = None;
     for item in fold.take() {
+        // A subagent's message or plan is its own, never the session's.
+        if item.subagent.is_some() {
+            continue;
+        }
         let updated_at = times.get(&item.version).cloned().unwrap_or(item.ts);
         // A window that begins mid-turn lacks the original boundary and may
         // begin mid-message. Never present that prefix as a complete response.
@@ -568,5 +578,51 @@ mod tests {
             )
             .unwrap();
         assert!(store.session_work("session").unwrap().is_none());
+    }
+
+    /// A subagent's text and plan (Grok streams them under the child's
+    /// session id) are not the session's last message, its time, or its
+    /// plan: Work and `session_get` read the root alone.
+    #[test]
+    fn the_last_message_and_plan_are_the_roots() {
+        let store = store();
+        let child = |update: Value, ts: &str| {
+            event(
+                &store,
+                "acp_update",
+                json!({"payload":{"sessionId":"sub","update":update}}),
+                ts,
+                true,
+            )
+        };
+        turn(&store, "first");
+        update(
+            &store,
+            json!({"sessionUpdate":"plan","entries":[{"content":"root step","priority":"high","status":"pending"}]}),
+            "root-plan",
+        );
+        message(&store, "Root ", "message-1");
+        child(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child words"}}),
+            "child-message",
+        );
+        message(&store, "reply", "message-2");
+        child(
+            json!({"sessionUpdate":"plan","entries":[{"content":"child step","priority":"high","status":"pending"}]}),
+            "child-plan",
+        );
+        child(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child ends"}}),
+            "child-last",
+        );
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("message-2"));
+        let content = work.content.unwrap();
+        let last = content.last_message.unwrap();
+        assert_eq!(last.text, "Root reply");
+        assert_eq!(last.updated_at, "message-2");
+        let plan = content.plan.unwrap();
+        assert_eq!(plan.entries[0].content, "root step");
+        assert_eq!(plan.updated_at, "root-plan");
     }
 }

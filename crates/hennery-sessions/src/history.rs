@@ -1487,17 +1487,16 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (event_id, host_seq, kind, body, ts) = row?;
-            let mut event = EventDto {
+            out.push(EventDto {
                 event_id,
                 session_id: session.to_string(),
                 host_seq: host_seq.map(|s| s as u64),
                 kind,
                 body: serde_json::from_str(&body)?,
                 ts,
-            };
-            crate::acp_view::enrich(tx, self.owner_id(), &mut event)?;
-            out.push(event);
+            });
         }
+        crate::acp_view::enrich_all(tx, self.owner_id(), session, &mut out)?;
         Ok(out)
     }
 }

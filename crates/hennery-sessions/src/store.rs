@@ -5531,10 +5531,9 @@ impl Store {
         let rows = stmt.query_map(params![session_id, after, limit, self.owner], EventRow::read)?;
         let mut out = Vec::new();
         for row in rows {
-            let mut event = row?.event(session_id)?;
-            crate::acp_view::enrich(conn, &self.owner, &mut event)?;
-            out.push(event);
+            out.push(row?.event(session_id)?);
         }
+        crate::acp_view::enrich_all(conn, &self.owner, session_id, &mut out)?;
         Ok(out)
     }
 }
@@ -5774,10 +5773,9 @@ impl Store {
         )?;
         let mut out = Vec::new();
         for row in rows {
-            let mut event = row?.event(session_id)?;
-            crate::acp_view::enrich(conn, &self.owner, &mut event)?;
-            out.push(event);
+            out.push(row?.event(session_id)?);
         }
+        crate::acp_view::enrich_all(conn, &self.owner, session_id, &mut out)?;
         Ok(out)
     }
 
