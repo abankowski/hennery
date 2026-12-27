@@ -2807,6 +2807,24 @@ fn a_schedule_edited_back_to_the_generated_words_is_still_the_operators() {
 }
 
 #[test]
+fn a_schedule_edited_before_and_after_an_update_is_still_the_operators() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let edited = scheduled(&w);
+    let words = "Continue the interrupted task from where you left off.";
+    w.store
+        .edit_operator_prompt("session", &edited, "something else")
+        .unwrap();
+    // The older collector left no mark.
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.store.edit_operator_prompt("session", &edited, words).unwrap();
+    let message = w.queue("next");
+    assert_eq!(queued_ids(&w), [edited, message]);
+    assert_eq!(runs(&w, &hub, &mut rx), words);
+    assert_eq!(runs(&w, &hub, &mut rx), "next");
+}
+
+#[test]
 fn a_continuation_from_an_older_collector_is_still_known_after_a_refusal() {
     let w = World::new();
     let (hub, mut rx) = host(vec![]);
