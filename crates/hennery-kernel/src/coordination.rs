@@ -19,6 +19,20 @@ fn identity(metadata: &std::fs::Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }
 
+/// The database must be one regular file under one name: a symlink would
+/// lock and secure another path than SQLite writes, a hard link would let
+/// a second writer in under another name. `metadata` is the path's own
+/// (`symlink_metadata`), not its target's.
+pub fn sole_regular_file(metadata: &std::fs::Metadata, path: &Path) -> Result<()> {
+    anyhow::ensure!(metadata.is_file(), "a symlink is refused: {}", path.display());
+    anyhow::ensure!(
+        metadata.nlink() == 1,
+        "hard-linked databases are refused: {}",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Reentrant on one thread so a store can call a second module while it
 /// owns the gate. Guards cannot cross an await or move to another thread.
 #[derive(Debug, Default)]
@@ -81,8 +95,7 @@ impl Coordination {
             let mut owners = registry().lock().expect("writer registry");
             match std::fs::symlink_metadata(path) {
                 Ok(metadata) => {
-                    anyhow::ensure!(metadata.is_file(), "a symlink is refused: {}", path.display());
-                    anyhow::ensure!(metadata.nlink() == 1, "hard-linked databases are refused");
+                    sole_regular_file(&metadata, path)?;
                     if let Some(entry) = owners.get(&identity(&metadata)) {
                         if let Some(owner) = entry.upgrade() {
                             drop(owners);
@@ -248,9 +261,10 @@ fn lock_writer(path: &Path) -> Result<std::fs::File> {
 /// The writer lock of an existing database, for a process that writes to
 /// it without being a writer through `db::open`: an operator command that
 /// opens the database itself. The same lock the collector holds
-/// (`lock_writer`), so neither writes beside the other; the database must
-/// be there already (nothing is created but the lock sidecar) and nothing
-/// is migrated. Held while the value lives.
+/// (`lock_writer`) and the same file identity checks (`sole_regular_file`:
+/// no symlink, no hard link), so neither writes beside the other; the
+/// database must be there already (nothing is created but the lock
+/// sidecar) and nothing is migrated. Held while the value lives.
 #[derive(Debug)]
 pub struct WriterLock {
     _lock: std::fs::File,
@@ -258,7 +272,7 @@ pub struct WriterLock {
 impl WriterLock {
     pub fn acquire(path: &Path) -> Result<Self> {
         let metadata = std::fs::symlink_metadata(path).with_context(|| format!("lock {}", path.display()))?;
-        anyhow::ensure!(metadata.is_file(), "a symlink is refused: {}", path.display());
+        sole_regular_file(&metadata, path)?;
         Ok(Self {
             _lock: lock_writer(path)?,
         })
@@ -335,6 +349,29 @@ mod tests {
         );
         drop(lock);
         crate::db::open(&path).unwrap();
+    }
+
+    /// The lock is of one file: a hard link or a symlink to the database
+    /// would lock another path and write beside the writer. Both are
+    /// refused, as `Coordination::acquire` refuses them.
+    #[test]
+    fn the_writer_lock_refuses_a_hard_link_and_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hennery.db");
+        crate::db::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x)")
+            .unwrap();
+        let link = dir.path().join("elsewhere.db");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let err = WriterLock::acquire(&link).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err:#}");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::hard_link(&path, &link).unwrap();
+        let err = WriterLock::acquire(&link).unwrap_err();
+        assert!(err.to_string().contains("hard-linked"), "{err:#}");
+        std::fs::remove_file(&link).unwrap();
+        WriterLock::acquire(&path).unwrap();
     }
 
     #[test]
