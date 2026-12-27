@@ -156,11 +156,8 @@ pub fn open_database(path: &Path, write: bool) -> Result<Connection> {
     } else {
         // No WAL to read: nothing a writer left is missed, and an
         // immutable open creates neither the WAL nor its index.
-        let mut uri = String::from("file:");
-        uri.push_str(path.to_str().context("the database path is not UTF-8")?);
-        uri.push_str("?immutable=1");
         Connection::open_with_flags(
-            uri,
+            format!("file:{}?immutable=1", uri_path(path)),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_URI,
         )
     }
@@ -177,6 +174,22 @@ pub fn open_database(path: &Path, write: bool) -> Result<Connection> {
         conn.pragma_update(None, "foreign_keys", "ON")?;
     }
     Ok(conn)
+}
+
+/// A file path as the path of a SQLite URI: every byte but the unreserved
+/// ones and `/` percent-encoded, so `?`, `#`, `%` and spaces in a
+/// directory's name stay part of the path (SQLite decodes `%HH`), and a
+/// path that is not UTF-8 is still addressable.
+pub(crate) fn uri_path(path: &Path) -> String {
+    use std::os::unix::ffi::OsStrExt;
+    let mut out = String::new();
+    for &byte in path.as_os_str().as_bytes() {
+        match byte {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => out.push(byte as char),
+            _ => out.push_str(&format!("%{byte:02X}")),
+        }
+    }
+    out
 }
 
 pub fn recount(conn: &mut Connection, options: &RecountOptions, progress: &mut dyn FnMut(Progress)) -> Result<Report> {
@@ -454,4 +467,19 @@ fn verdict(acc: Acc, agent: &str) -> Verdict {
         return Verdict::Unknown(UNKNOWN_REPLAYED_ONLY);
     }
     Verdict::Unknown(UNKNOWN_NO_CALLS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_uri_path_keeps_the_separators_and_encodes_the_rest() {
+        assert_eq!(uri_path(Path::new("/a-b.c_d~/e")), "/a-b.c_d~/e");
+        assert_eq!(
+            uri_path(Path::new("/x/a?b#c%25d e/h.db")),
+            "/x/a%3Fb%23c%2525d%20e/h.db"
+        );
+        assert_eq!(uri_path(Path::new("rel/ż.db")), "rel/%C5%BC.db");
+    }
 }

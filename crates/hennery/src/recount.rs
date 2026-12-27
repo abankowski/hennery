@@ -359,6 +359,23 @@ mod tests {
         assert_eq!(listing(dir.path()), before, "no file appeared beside the database");
     }
 
+    /// The immutable open goes through a SQLite URI, in which `?`, `#` and
+    /// `%` have meanings of their own: a data directory with them in its
+    /// name is still opened, and still without a trace.
+    #[test]
+    fn preview_opens_a_directory_whose_name_has_uri_characters() {
+        let dir = tempfile::tempdir().unwrap();
+        let odd = dir.path().join("a?b#c%25d e");
+        std::fs::create_dir(&odd).unwrap();
+        let (store, raw) = fixture(&odd);
+        drop(raw);
+        drop(store);
+        assert!(!odd.join("hennery.db-wal").exists(), "a clean close");
+        let report = recount_in(&odd, &preview(), &mut Vec::new()).unwrap();
+        assert_eq!(report.exact(), 1);
+        assert!(!odd.join("hennery.db-wal").exists(), "no file appeared beside the database");
+    }
+
     #[test]
     fn write_fills_the_turn() {
         let dir = tempfile::tempdir().unwrap();
