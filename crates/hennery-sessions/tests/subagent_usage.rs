@@ -372,8 +372,9 @@ fn a_0_119_2_turn_reports_no_calls_and_grok_is_unchanged() {
 }
 
 /// A call whose counts do not fit is dropped, not stored as zero; a call
-/// on the root session sets `reports_calls` once and adds nothing, with no
-/// write when it is already set.
+/// on the root session sets `reports_calls` once and adds nothing to the
+/// subagents: it is staged as the turn's own call (turns without a
+/// summary, 2026-12-27), and gone once the idle counts the turn.
 #[test]
 fn malformed_and_root_calls_add_nothing() {
     let dir = tempfile::tempdir().unwrap();
@@ -388,9 +389,14 @@ fn malformed_and_root_calls_add_nothing() {
     };
     assert_eq!(totals(), None);
     call(&store, "s", 3, ROOT, Some("t1"), codex_call(43093));
-    let after_root = totals().expect("reports_calls written");
+    let first_root = totals().expect("reports_calls written");
     call(&store, "s", 4, ROOT, Some("t1"), codex_call(43093));
-    assert_eq!(totals().as_deref(), Some(after_root.as_str()), "no second write");
+    let after_root = totals().expect("the root's calls staged");
+    assert_ne!(after_root, first_root, "the second root call is staged too");
+    let staged: Value = serde_json::from_str(&after_root).unwrap();
+    assert_eq!(staged["staging"]["turn"]["root"]["calls"], 2);
+    assert_eq!(staged["staging"]["turn"]["sum"]["calls"], 0);
+    assert!(staged.get("subagents").is_none());
     for bad in [
         json!({"totalTokens":5001,"inputTokens":4900,"outputTokens":100}),
         json!({"totalTokens":5000,"inputTokens":4900,"cachedReadTokens":4901,"outputTokens":100}),
@@ -410,6 +416,11 @@ fn malformed_and_root_calls_add_nothing() {
     assert!(u.session.reports_calls);
     assert_eq!(u.session.subagents, None);
     assert_eq!(u.last_turn.as_ref().unwrap().usage.as_ref().unwrap().subagents, None);
+    // The idle counted the turn: the root's staged calls are gone, not added.
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 43093);
+    assert_eq!(u.session.approximate, None);
+    let settled: Value = serde_json::from_str(&totals().unwrap()).unwrap();
+    assert!(settled.get("staging").is_none(), "{settled}");
 }
 
 /// A late duplicate `turn_ended` for an ended turn moves nothing: the open
