@@ -263,7 +263,8 @@ fn recount_session(
     // The root is what the applied `session_started` before the turn
     // announced (a resume announces a new one); a stored fact the store did
     // not apply (a retried start, a replay) names none, as it changed
-    // nothing when it arrived.
+    // nothing when it arrived. The same rule, read as a set for a whole
+    // session, is `acp_view::Roots::load` (the subagent text's view).
     let mut current_root: Option<String> = None;
     let mut any_calls = false;
     {
@@ -335,7 +336,7 @@ fn recount_session(
                     // host's driver; one sent twice (no other state between)
                     // is the same boundary and replaces the earlier one.
                     if acc.idle_open {
-                        if acc.idles.last() != Some(update) {
+                        if acc.idles.last().map(idle_counts) != Some(idle_counts(update)) {
                             acc.ambiguous_boundary = true;
                         }
                         continue;
@@ -454,6 +455,18 @@ fn verdict(acc: Acc, source: &str, verified: bool) -> Verdict {
     }
     // The segments' idles, summed as the host's driver sums them: one
     // without a count makes the sum incomplete, so a later count is never
+/// The counts an idle carries: its standard `usage`, the quota's
+/// `token_count` and its `model_usage`. Two idles of one boundary are the
+/// same when these are; the rest (`background`, `stopReason`) may differ
+/// between the one sent and the one sent again.
+fn idle_counts(update: &serde_json::Value) -> [Option<&serde_json::Value>; 3] {
+    [
+        update.get("usage"),
+        update.pointer("/_meta/quota/token_count"),
+        update.pointer("/_meta/quota/model_usage"),
+    ]
+}
+
     // the turn's.
     let mut summary = false;
     let mut uncounted_segment = false;

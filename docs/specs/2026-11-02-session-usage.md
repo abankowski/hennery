@@ -196,8 +196,9 @@ were stored without a count by a collector of 0.18.1 to 0.19.0, from the
 sum only without it, with the same mark; child sessions are not created.
 The root's idles are the turn's segments, summed as the host sums them; an
 idle that follows an idle with no other state between is the same turn end
-sent again and replaces it, and two such idles with different counts leave
-the turn unknown with that reason.
+sent again and replaces it (the same `usage`, quota `token_count` and
+`model_usage`; the rest of the idle may differ), and two such idles with
+different counts leave the turn unknown with that reason.
 The host trusts a Claude idle's `_meta.quota` only for the profile that
 runs claude-agent-acp's own CLI, not for a Claude session run through the
 user's own CLI, whose counts it stores with source `acp`; the stored data

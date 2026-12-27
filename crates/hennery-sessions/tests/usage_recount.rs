@@ -738,12 +738,22 @@ fn a_repeated_idle_of_one_boundary_replaces_the_earlier_one() {
     stored_update(&raw, &owner, "s", 12, "root", Some("c"), false, codex_idle(1000));
     stored_update(&raw, &owner, "s", 13, "root", Some("c"), false, codex_idle(700));
     end(&store, &raw, "s", "c", 14, None);
+    // d: the same counts twice, the rest of the idle differs (a background
+    // task listed the second time, another stop reason): one boundary.
+    start(&store, "s", "d", 15);
+    let mut again = codex_idle(1000);
+    again["background"] = json!([{"id":"bg-1","state":"running"}]);
+    again["stopReason"] = json!("cancelled");
+    stored_update(&raw, &owner, "s", 16, "root", Some("d"), false, codex_idle(1000));
+    stored_update(&raw, &owner, "s", 17, "root", Some("d"), false, again);
+    end(&store, &raw, "s", "d", 18, None);
     drop(store);
     let report = run(&mut raw, true, None);
-    assert_eq!((report.exact(), report.unknown()), (2, 1));
+    assert_eq!((report.exact(), report.unknown()), (3, 1));
     assert_eq!(turn_usage(&raw, "a").unwrap().tokens.total_tokens, 1000);
     assert_eq!(turn_usage(&raw, "b").unwrap().tokens.total_tokens, 1500);
     assert_eq!(turn_usage(&raw, "c"), None);
+    assert_eq!(turn_usage(&raw, "d").unwrap().tokens.total_tokens, 1000);
     assert_eq!(
         report.sessions[0].unknown,
         [(usage_recount::UNKNOWN_AMBIGUOUS_BOUNDARY, 1)].into_iter().collect()
