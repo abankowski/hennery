@@ -182,8 +182,12 @@ the `~` and the note. `precision` is omitted on the wire when exact;
 Rebuilding a session's totals from its turn rows (a late replacement, the
 command below) never writes a decrease: a rebuilt sum below the stored one,
 for any reason other than the approximate count it replaces, is refused and
-the stored totals stand; `subagents`, `reports_calls`, `partial` and the
-staged calls are carried over, not recomputed.
+the stored totals stand, as they do when the rebuild would miss a model
+row the stored totals have (the totals keep the first 32 model rows the
+live path saw; a rebuild sums the rows in `usage_at` order, and a late
+replacement keeps its row's `usage_at` so that order does not move);
+`subagents`, `reports_calls`, `partial` and the staged calls are carried
+over, not recomputed.
 
 `hennery collector recount-usage [--data-dir <dir>] [--write] [--session
 <id>]` fills the ended turns of Codex and Claude sessions over ACP v2 that

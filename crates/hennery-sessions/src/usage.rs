@@ -697,8 +697,10 @@ pub(crate) fn record_turn_in(
                     .saturating_add(record.tokens.total_tokens);
                 let rebuilt = rebuild_totals(conn, owner, id, &mut stored, floor, Some((turn, &record)))?;
                 if rebuilt.applied {
+                    // The row keeps its `usage_at`: the order a rebuild
+                    // sums the rows in stays the order the live path saw.
                     conn.execute(
-                        "UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
+                        "UPDATE turns SET usage=?4,usage_at=COALESCE(usage_at,?5) WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
                         params![owner, id, turn, serde_json::to_string(&record)?, ts],
                     )?;
                     if let Some((calls, from, to)) = moved {
@@ -777,6 +779,8 @@ pub struct Rebuilt {
     pub reason: Option<&'static str>,
 }
 
+/// The rebuilt model rows would miss a model the stored totals have.
+pub const REBUILD_LOSES_MODEL: &str = "the rebuild would lose a stored model row";
 /// The stored totals exceed what the turn rows add up to.
 pub const REBUILD_EXCEEDS: &str = "the stored totals exceed the sum of the turns";
 
@@ -890,8 +894,9 @@ impl Floor {
 /// `incomplete` from the session's counted turns, with the same additions
 /// the live path makes. Never a loss: when the rebuilt `tokens.total_tokens`
 /// or `reported_turns` would be below `floor` (the stored ones, or the
-/// stored ones less a count the caller replaces plus its replacement), the
-/// stored totals stay. `substitute` is a row's count not written yet: the
+/// stored ones less a count the caller replaces plus its replacement), or
+/// when a model the stored totals have would be missing (the 32-row cap
+/// in another order), the stored totals stay. `substitute` is a row's count not written yet: the
 /// caller writes it only when the rebuild applies, so the row and the
 /// aggregate change together or not at all. The wakes (Grok's runs in no
 /// turn row) are added back from `wake_sum`. What is not computed here is
@@ -910,6 +915,20 @@ pub(crate) fn rebuild_totals(
         return Ok(Rebuilt {
             applied: false,
             reason: Some(REBUILD_EXCEEDS),
+        });
+    }
+    // The totals keep the first 32 model rows the live path saw; the rows
+    // are summed in `usage_at` order, which a row counted late may not
+    // follow, and a stored model pushed out that way would be lost.
+    if stored
+        .totals
+        .models
+        .iter()
+        .any(|stored| !rows.models.iter().any(|m| m.model == stored.model))
+    {
+        return Ok(Rebuilt {
+            applied: false,
+            reason: Some(REBUILD_LOSES_MODEL),
         });
     }
     let total = &mut stored.totals;
