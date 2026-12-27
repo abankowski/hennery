@@ -155,9 +155,11 @@ interface Props {
 }
 
 /** The newest plan among the loaded items. */
+/** The root's newest plan: a subagent's plan is its own, never the session's. */
 function latestPlan(items: Item[]): Extract<Item, { kind: 'plan' }> | undefined {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]
+    if (item.subagent) continue
     if (item.kind === 'plan') return item
   }
   return undefined
