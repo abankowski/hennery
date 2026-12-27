@@ -24,43 +24,14 @@ struct Completion {
 #[derive(Default)]
 struct CarriedUsage {
     seen: bool,
-    incomplete: bool,
-    usage: Option<Box<hennery_proto::usage::TurnUsage>>,
+    sum: hennery_proto::usage::TurnSum,
 }
 impl CarriedUsage {
     fn add(&mut self, update: &Value) {
         self.seen = true;
         let response = json!({"stopReason":"end_turn","usage":update.get("usage"),"_meta":update.get("_meta")});
-        let usage = serde_json::from_value(response)
-            .ok()
-            .and_then(|r| crate::usage::from_response(&r, crate::profile::Profile::Claude, false));
-        let Some(next) = usage else {
-            self.incomplete = true;
-            return;
-        };
-        if let Some(total) = &mut self.usage {
-            if !total.tokens.add(&next.tokens) {
-                self.incomplete = true;
-            }
-            if total.models.is_empty() || next.models.is_empty() {
-                total.models.clear();
-            } else {
-                for model in next.models {
-                    if let Some(old) = total.models.iter_mut().find(|old| old.model == model.model) {
-                        if !old.tokens.add(&model.tokens) {
-                            self.incomplete = true;
-                        }
-                    } else {
-                        total.models.push(model);
-                    }
-                }
-                if total.models.len() > 32 {
-                    total.models.clear();
-                }
-            }
-        } else {
-            self.usage = Some(next);
-        }
+        let (source, verified) = crate::usage::source_of(crate::profile::Profile::Claude);
+        self.sum.add(&response, source, verified);
     }
     fn finish(mut self, update: &Value) -> Value {
         let mut result = json!({"stopReason":update["stopReason"].as_str().unwrap_or("end_turn"),"usage":update.get("usage"),"_meta":update.get("_meta")});
@@ -77,12 +48,12 @@ impl CarriedUsage {
             return result;
         }
         self.add(update);
-        if self.incomplete {
+        if self.sum.incomplete {
             result["usage"] = Value::Null;
             without_counts(&mut result);
             return result;
         }
-        if let Some(usage) = self.usage {
+        if let Some(usage) = self.sum.usage {
             result["usage"] = token_wire(&usage.tokens, false);
             let mut meta = update
                 .get("_meta")
