@@ -197,8 +197,10 @@ session's subagent calls are filled only when the collector never counted
 them live (`reports_calls`), so nothing counts twice. The report names each
 session's recovered exact and approximate turns, the turns left without a
 count and why (an invalid count, replayed history only, no root id, no model
-calls, no events), and the sessions skipped because the rebuilt total would
-fall below the stored one. Events are read once in order with constant
+calls, no events), and the sessions skipped because their stored totals do
+not match what their turn rows add up to (a turn lost before; checked before
+anything is added, so a recovered count never stands in for it). Events are
+read once in order with constant
 memory; progress goes to stderr every 10 000 events (200 400 synthetic
 events in about 3 s).
 

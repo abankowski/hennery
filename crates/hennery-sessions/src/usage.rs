@@ -623,20 +623,30 @@ pub(crate) fn record_turn_in(
                 if record.subagents.is_none() {
                     record.subagents = previous.subagents.clone();
                 }
-                conn.execute(
-                    "UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
-                    params![owner, id, turn, serde_json::to_string(&record)?, ts],
-                )?;
-                let rebuilt = rebuild_totals(conn, owner, id, &mut stored, Some(&previous.tokens))?;
-                if !rebuilt.applied {
+                // The least the rebuild may come to: the stored total less
+                // the approximate count, plus the exact one. The row is
+                // written only when the rebuild applies: the two change
+                // together or not at all.
+                let mut floor = Floor::stored(&stored.totals);
+                floor.tokens = floor
+                    .tokens
+                    .saturating_sub(previous.tokens.total_tokens)
+                    .saturating_add(record.tokens.total_tokens);
+                let rebuilt = rebuild_totals(conn, owner, id, &mut stored, floor, Some((turn, &record)))?;
+                if rebuilt.applied {
+                    conn.execute(
+                        "UPDATE turns SET usage=?4,usage_at=?5 WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='ended'",
+                        params![owner, id, turn, serde_json::to_string(&record)?, ts],
+                    )?;
+                    changed = true;
+                } else {
                     tracing::warn!(
                         session = id,
                         turn,
                         reason = rebuilt.reason,
-                        "usage totals kept: the rebuild would lower them"
+                        "an exact count kept out: the rebuild would lower the totals"
                     );
                 }
-                changed = true;
             }
         }
     }
@@ -681,77 +691,146 @@ pub struct Rebuilt {
 /// The stored totals exceed what the turn rows add up to.
 pub const REBUILD_EXCEEDS: &str = "the stored totals exceed the sum of the turns";
 
+/// What the counted turn rows add up to, with the wakes added back from
+/// `wake_sum`: the aggregate as it should be.
+pub(crate) struct RowsSum {
+    tokens: Option<TokenUsage>,
+    models: Vec<ModelUsage>,
+    reported_turns: u64,
+    since: Option<String>,
+    approximate: Option<TurnsSubtotal>,
+    incomplete: Option<TurnsSubtotal>,
+    exact: bool,
+}
+impl RowsSum {
+    fn total(&self) -> u64 {
+        self.tokens.as_ref().map_or(0, |t| t.total_tokens)
+    }
+}
+/// The rows summed in the order the live path added them; `substitute`
+/// stands in for one row's count (a replacement not written yet).
+pub(crate) fn sum_rows(
+    conn: &Connection,
+    owner: &str,
+    id: &str,
+    stored: &StoredTotals,
+    substitute: Option<(&str, &TurnUsage)>,
+) -> Result<RowsSum> {
+    let mut rows = conn.prepare(
+        "SELECT turn_id, usage, usage_at FROM turns WHERE owner_id = ?1 AND session_id=?2 AND state='ended' AND usage IS NOT NULL
+         ORDER BY COALESCE(usage_at, created_at), rowid",
+    )?;
+    let mut sum = RowsSum {
+        tokens: None,
+        models: Vec::new(),
+        reported_turns: 0,
+        since: None,
+        approximate: None,
+        incomplete: None,
+        exact: true,
+    };
+    for row in rows.query_map(params![owner, id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, Option<String>>(2)?,
+        ))
+    })? {
+        let (turn, raw, at) = row?;
+        let usage: TurnUsage = match substitute {
+            Some((replaced, next)) if replaced == turn => next.clone(),
+            _ => serde_json::from_str(&raw)?,
+        };
+        sum.exact &= add_tokens(&mut sum.tokens, &usage.tokens);
+        add_models(&mut sum.models, &usage.models);
+        sum.reported_turns += 1;
+        if sum.since.is_none() {
+            sum.since = at;
+        }
+        match usage.precision {
+            Precision::Exact => {}
+            Precision::Approximate => {
+                sum.approximate.get_or_insert_with(Default::default).add(&usage.tokens);
+            }
+            Precision::Incomplete => {
+                sum.incomplete.get_or_insert_with(Default::default).add(&usage.tokens);
+            }
+        }
+    }
+    if let Some(wake_sum) = &stored.wake_sum {
+        sum.exact &= add_tokens(&mut sum.tokens, &wake_sum.tokens);
+        add_models(&mut sum.models, &wake_sum.models);
+    }
+    Ok(sum)
+}
+fn by_model(models: &[ModelUsage]) -> BTreeMap<&str, u64> {
+    models
+        .iter()
+        .map(|m| (m.model.as_str(), m.tokens.total_tokens))
+        .collect()
+}
+/// The stored aggregate is what the rows (and the wakes) add up to: the
+/// token total, the counted turns and the model rows. Checked before a
+/// recount adds anything, so a count it recovers cannot stand in for a
+/// turn the rows lost.
+pub(crate) fn rows_match_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<bool> {
+    let rows = sum_rows(conn, owner, id, stored, None)?;
+    let total = &stored.totals;
+    Ok(rows.total() == total.tokens.as_ref().map_or(0, |t| t.total_tokens)
+        && rows.reported_turns == total.reported_turns
+        && by_model(&rows.models) == by_model(&total.models))
+}
+
+/// The least a rebuild may come to: below it, something was lost.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Floor {
+    pub tokens: u64,
+    pub reported_turns: u64,
+}
+impl Floor {
+    /// The stored aggregate itself: no loss at all.
+    pub fn stored(totals: &UsageTotals) -> Self {
+        Self {
+            tokens: totals.tokens.as_ref().map_or(0, |t| t.total_tokens),
+            reported_turns: totals.reported_turns,
+        }
+    }
+}
+
 /// Rebuild `tokens`, `models`, `reported_turns`, `since`, `approximate` and
 /// `incomplete` from the session's counted turns, with the same additions
 /// the live path makes. Never a loss: when the rebuilt `tokens.total_tokens`
-/// or `reported_turns` would be below the stored ones for any reason other
-/// than `allowance` (an approximate count the caller is replacing), the
-/// stored totals stay. The wakes (Grok's runs in no turn row) are added
-/// back from `wake_sum`. What is not computed here is carried over:
-/// `subagents`, `reports_calls`, `partial` (true stays true), `wakes`, the
-/// summed prices (`cost_sum`, `cost_missing`), the staging.
+/// or `reported_turns` would be below `floor` (the stored ones, or the
+/// stored ones less a count the caller replaces plus its replacement), the
+/// stored totals stay. `substitute` is a row's count not written yet: the
+/// caller writes it only when the rebuild applies, so the row and the
+/// aggregate change together or not at all. The wakes (Grok's runs in no
+/// turn row) are added back from `wake_sum`. What is not computed here is
+/// carried over: `subagents`, `reports_calls`, `partial` (true stays true),
+/// `wakes`, the summed prices (`cost_sum`, `cost_missing`), the staging.
 pub(crate) fn rebuild_totals(
     conn: &Connection,
     owner: &str,
     id: &str,
     stored: &mut StoredTotals,
-    allowance: Option<&TokenUsage>,
+    floor: Floor,
+    substitute: Option<(&str, &TurnUsage)>,
 ) -> Result<Rebuilt> {
-    let mut rows = conn.prepare(
-        "SELECT usage, usage_at FROM turns WHERE owner_id = ?1 AND session_id=?2 AND state='ended' AND usage IS NOT NULL
-         ORDER BY COALESCE(usage_at, created_at), rowid",
-    )?;
-    let mut tokens: Option<TokenUsage> = None;
-    let mut models = Vec::new();
-    let mut reported_turns = 0u64;
-    let mut since: Option<String> = None;
-    let mut approximate: Option<TurnsSubtotal> = None;
-    let mut incomplete: Option<TurnsSubtotal> = None;
-    let mut exact = true;
-    for row in rows.query_map(params![owner, id], |r| {
-        Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?))
-    })? {
-        let (raw, at) = row?;
-        let usage: TurnUsage = serde_json::from_str(&raw)?;
-        exact &= add_tokens(&mut tokens, &usage.tokens);
-        add_models(&mut models, &usage.models);
-        reported_turns += 1;
-        if since.is_none() {
-            since = at;
-        }
-        match usage.precision {
-            Precision::Exact => {}
-            Precision::Approximate => {
-                approximate.get_or_insert_with(Default::default).add(&usage.tokens);
-            }
-            Precision::Incomplete => {
-                incomplete.get_or_insert_with(Default::default).add(&usage.tokens);
-            }
-        }
-    }
-    if let Some(wake_sum) = &stored.wake_sum {
-        exact &= add_tokens(&mut tokens, &wake_sum.tokens);
-        add_models(&mut models, &wake_sum.models);
-    }
-    let total = &mut stored.totals;
-    let floor = total
-        .tokens
-        .as_ref()
-        .map_or(0, |t| t.total_tokens)
-        .saturating_sub(allowance.map_or(0, |a| a.total_tokens));
-    if tokens.as_ref().map_or(0, |t| t.total_tokens) < floor || reported_turns < total.reported_turns {
+    let rows = sum_rows(conn, owner, id, stored, substitute)?;
+    if rows.total() < floor.tokens || rows.reported_turns < floor.reported_turns {
         return Ok(Rebuilt {
             applied: false,
             reason: Some(REBUILD_EXCEEDS),
         });
     }
-    total.tokens = tokens;
-    total.models = models;
-    total.reported_turns = reported_turns;
-    total.since = since.or(total.since.take());
-    total.approximate = approximate;
-    total.incomplete = incomplete;
-    total.partial |= !exact;
+    let total = &mut stored.totals;
+    total.tokens = rows.tokens;
+    total.models = rows.models;
+    total.reported_turns = rows.reported_turns;
+    total.since = rows.since.or(total.since.take());
+    total.approximate = rows.approximate;
+    total.incomplete = rows.incomplete;
+    total.partial |= !rows.exact;
     Ok(Rebuilt {
         applied: true,
         reason: None,
@@ -849,14 +928,14 @@ impl Store {
         Ok(())
     }
     /// Rebuild a session's token totals from its turn rows
-    /// (`rebuild_totals`), under the no-loss guard; `allowance` is a count
-    /// the caller has just replaced.
-    pub fn recompute_usage_totals(&self, id: &str, allowance: Option<&TokenUsage>) -> Result<Rebuilt> {
+    /// (`rebuild_totals`), under the no-loss guard: never below the stored.
+    pub fn recompute_usage_totals(&self, id: &str) -> Result<Rebuilt> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         let owner = self.owner_id();
         let mut stored = stored_in(&tx, owner, id)?;
-        let rebuilt = rebuild_totals(&tx, owner, id, &mut stored, allowance)?;
+        let floor = Floor::stored(&stored.totals);
+        let rebuilt = rebuild_totals(&tx, owner, id, &mut stored, floor, None)?;
         if rebuilt.applied {
             write_stored(&tx, owner, id, &stored)?;
         }

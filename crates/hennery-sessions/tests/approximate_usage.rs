@@ -310,9 +310,50 @@ fn a_late_exact_count_replaces_the_approximate_one_once() {
     );
 }
 
+/// A late exact count whose rebuild would come out below the stored
+/// total less the approximate count plus the exact one (a row was lost in
+/// between) is refused whole: the row keeps its approximate count and the
+/// totals stay, the two never apart.
+#[test]
+fn a_late_exact_count_is_refused_with_its_row_when_the_rebuild_would_lose_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    call(&store, "s", 3, ROOT, Some("t1"), 9000);
+    end(&store, "s", "t1", 4, None, TurnOutcome::Cancelled);
+    start(&store, "s", "t2", 5);
+    end(&store, "s", "t2", 6, Some(codex_turn()), TurnOutcome::Completed);
+    let before = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!(before.approximate.as_ref().unwrap().turns, 1);
+    assert_eq!(before.tokens.as_ref().unwrap().total_tokens, 9000 + 43093);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute("UPDATE turns SET usage=NULL WHERE turn_id='t2'", [])
+        .unwrap();
+    store
+        .ingest(
+            "s",
+            7,
+            &SessionBody::TurnEnded {
+                turn_id: "t1".into(),
+                outcome: TurnOutcome::Completed,
+                stop_reason: None,
+                error: None,
+                usage: Some(codex_turn()),
+            },
+        )
+        .unwrap();
+    let row: String = conn
+        .query_row("SELECT usage FROM turns WHERE turn_id='t1'", [], |r| r.get(0))
+        .unwrap();
+    let row: TurnUsage = serde_json::from_str(&row).unwrap();
+    assert_eq!((row.precision, row.tokens.total_tokens), (Precision::Approximate, 9000));
+    assert_eq!(store.session_usage("s").unwrap().unwrap().session, before);
+}
+
 /// A stored total above the sum of the rows (old turns, a saturation) is
-/// never lowered: the rebuild stands aside, unless the gap is exactly the
-/// approximate count being replaced.
+/// never lowered: the rebuild stands aside.
 #[test]
 fn recompute_never_lowers_the_stored_totals() {
     let dir = tempfile::tempdir().unwrap();
@@ -327,26 +368,18 @@ fn recompute_never_lowers_the_stored_totals() {
         [],
     )
     .unwrap();
-    let rebuilt = store.recompute_usage_totals("s", None).unwrap();
+    let rebuilt = store.recompute_usage_totals("s").unwrap();
     assert!(!rebuilt.applied);
     assert!(rebuilt.reason.unwrap().contains("exceed"));
     let u = store.session_usage("s").unwrap().unwrap();
     assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 1_000_000);
-    let gap = TokenUsage {
-        total_tokens: 1_000_000 - 43093,
-        ..Default::default()
-    };
-    let rebuilt = store.recompute_usage_totals("s", Some(&gap)).unwrap();
-    assert!(rebuilt.applied);
-    let u = store.session_usage("s").unwrap().unwrap();
-    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 43093);
     // Fewer rows than reported turns is a loss too.
     conn.execute(
         "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.reported_turns',2) WHERE id='s'",
         [],
     )
     .unwrap();
-    assert!(!store.recompute_usage_totals("s", None).unwrap().applied);
+    assert!(!store.recompute_usage_totals("s").unwrap().applied);
 }
 
 /// What the rebuild does not compute it carries over: the subagent
@@ -368,7 +401,7 @@ fn recompute_keeps_subagents_reports_calls_and_partial() {
     )
     .unwrap();
     let before = store.session_usage("s").unwrap().unwrap().session;
-    assert!(store.recompute_usage_totals("s", None).unwrap().applied);
+    assert!(store.recompute_usage_totals("s").unwrap().applied);
     let after = store.session_usage("s").unwrap().unwrap().session;
     assert_eq!(after, before);
     assert!(after.partial && after.reports_calls);
@@ -466,7 +499,7 @@ fn recompute_keeps_wakes_incomplete_and_cost_sums_and_never_lowers_them() {
     .unwrap();
     let before = store.session_usage("s").unwrap().unwrap().session;
     assert_eq!((before.wakes, before.incomplete.as_ref().unwrap().turns), (2, 1));
-    let rebuilt = store.recompute_usage_totals("s", None).unwrap();
+    let rebuilt = store.recompute_usage_totals("s").unwrap();
     assert!(rebuilt.applied, "{:?}", rebuilt.reason);
     let after = store.session_usage("s").unwrap().unwrap().session;
     assert_eq!(after.tokens.as_ref().unwrap().total_tokens, 2 * 43093 + 10000);
@@ -486,7 +519,7 @@ fn recompute_keeps_wakes_incomplete_and_cost_sums_and_never_lowers_them() {
         [],
     )
     .unwrap();
-    let rebuilt = store.recompute_usage_totals("s", None).unwrap();
+    let rebuilt = store.recompute_usage_totals("s").unwrap();
     assert!(!rebuilt.applied);
     let kept = store.session_usage("s").unwrap().unwrap().session;
     assert_eq!(kept.tokens.as_ref().unwrap().total_tokens, 2 * 43093 + 10000 + 1);
@@ -515,7 +548,7 @@ fn an_unknown_field_of_the_stored_totals_survives_a_live_update() {
     start(&store, "s", "t2", 4);
     call(&store, "s", 5, "sub", Some("t2"), 2000);
     end(&store, "s", "t2", 6, Some(codex_turn()), TurnOutcome::Completed);
-    assert!(store.recompute_usage_totals("s", None).unwrap().applied);
+    assert!(store.recompute_usage_totals("s").unwrap().applied);
     let raw: String = conn
         .query_row("SELECT usage_totals FROM sessions WHERE id='s'", [], |r| r.get(0))
         .unwrap();
@@ -523,4 +556,3 @@ fn an_unknown_field_of_the_stored_totals_survives_a_live_update() {
     assert_eq!(json["from_the_future"], json!({"a":1}), "{raw}");
     assert_eq!(json["tokens"]["total_tokens"], 2 * 43093);
 }
-
