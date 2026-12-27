@@ -1180,6 +1180,9 @@ fn synthesize_turn_end(
          WHERE id = ?1 AND open_turn_id = ?2 AND owner_id = ?3",
         params![session_id, turn_id, owner],
     )?;
+    // No count from the host: the root's staged calls, if any, are the
+    // turn's approximate count (turns without a summary, 2026-12-27).
+    crate::usage::record_turn_in(tx, owner, session_id, turn_id, None, true, ts)?;
     collector_event(
         tx,
         owner,
@@ -4994,7 +4997,7 @@ impl Store {
                     mark_unapplied(&tx, &self.owner, fact_id)?;
                 } else {
                     // A model call's count, the root's or a subagent's.
-                    crate::usage::observe_call_in(&tx, &self.owner, session_id, indexed, payload)?;
+                    crate::usage::observe_update_in(&tx, &self.owner, session_id, indexed, payload)?;
                     if crate::background::root_payload(&tx, &self.owner, session_id, payload)? {
                         // A live `config_option_update` (the agent changed its
                         // own config); the host never sends a replayed one
