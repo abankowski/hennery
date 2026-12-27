@@ -2647,23 +2647,26 @@ fn a_due_continuation_not_yet_sent_is_replaced_too() {
 }
 
 #[test]
-fn a_replacement_keeps_the_configuration_gate_of_a_resuming_session() {
+fn a_replacement_waits_for_the_configuration_its_continuation_was_resumed_with() {
     let w = World::new();
     let (hub, _rx) = host(vec![]);
     scheduled(&w);
+    let required = r#"{"model":"asked-for-at-the-resume"}"#;
     w.conn()
         .execute(
-            "UPDATE session_dispatch_queue SET state='waiting_config',retry_after=1",
-            [],
+            "UPDATE session_dispatch_queue SET state='waiting_config',retry_after=1,required_config=?1",
+            [required],
         )
         .unwrap();
     let message = w.queue("after the resume");
     assert_eq!(queued_ids(&w), [message]);
-    let state: String = w
+    let held: (String, String) = w
         .conn()
-        .query_row("SELECT state FROM session_dispatch_queue", [], |r| r.get(0))
+        .query_row("SELECT state,required_config FROM session_dispatch_queue", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
         .unwrap();
-    assert_eq!(state, "waiting_config");
+    assert_eq!(held, ("waiting_config".into(), required.into()));
     assert!(!w.dispatch(&hub), "the resumed configuration is not confirmed yet");
 }
 
@@ -2752,6 +2755,8 @@ fn a_continuation_from_an_older_collector_is_replaced_but_never_by_itself() {
         .unwrap();
     assert!(w.dispatch(&hub));
     prompt(&mut rx);
+    // The older collector sent it, too.
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
     w.store
         .reconcile_host(
             "host",
@@ -2784,6 +2789,54 @@ fn an_edited_schedule_is_the_operators_message_and_goes_first() {
     assert_eq!(runs(&w, &hub, &mut rx), "continue, but skip the tests");
     assert_eq!(runs(&w, &hub, &mut rx), "and then this");
     assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn a_schedule_edited_back_to_the_generated_words_is_still_the_operators() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let edited = scheduled(&w);
+    let words = "Continue the interrupted task from where you left off.";
+    for text in ["something else", words] {
+        w.store.edit_operator_prompt("session", &edited, text).unwrap();
+    }
+    let message = w.queue("next");
+    assert_eq!(queued_ids(&w), [edited, message]);
+    assert_eq!(runs(&w, &hub, &mut rx), words);
+    assert_eq!(runs(&w, &hub, &mut rx), "next");
+}
+
+#[test]
+fn a_continuation_from_an_older_collector_is_still_known_after_a_refusal() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    scheduled(&w);
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=1", [])
+        .unwrap();
+    assert!(w.dispatch(&hub));
+    let (request, _, _) = prompt(&mut rx);
+    assert!(
+        w.store
+            .reject_operator_prompt("host", &request, "turn_in_progress")
+            .unwrap()
+    );
+    let message = w.queue("newer");
+    assert_eq!(queued_ids(&w), [message]);
+}
+
+/// Refused before the update, it looks like an operator's own refused message.
+#[test]
+fn an_ambiguous_row_from_an_older_collector_is_kept() {
+    let w = World::new();
+    let row = scheduled(&w);
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET busy_refusals=1", [])
+        .unwrap();
+    let message = w.queue("newer");
+    assert_eq!(queued_ids(&w), [row, message]);
 }
 
 #[test]
