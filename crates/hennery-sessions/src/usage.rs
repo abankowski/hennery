@@ -604,6 +604,7 @@ pub(crate) fn record_turn_in(
                 params![owner, id],
                 |r| r.get(0),
             )?;
+            let (source, _) = session_source(conn, owner, id, &agent)?;
             let children = subagents.as_ref().map(|sum| {
                 // The root's calls hold no child's: apart by construction,
                 // unless some were carried from between turns.
@@ -619,7 +620,7 @@ pub(crate) fn record_turn_in(
                     counted: how,
                 }
             });
-            Some(approximate_turn(&agent, &root, children))
+            Some(approximate_turn(source, &root, children))
         }
         None => None,
     };
@@ -728,14 +729,37 @@ pub(crate) fn record_turn_in(
 
 /// The turn as the root's calls count it: no summary, no model rows (Codex
 /// names no model in `token_usage`), the session's profile as the source.
-pub(crate) fn approximate_turn(agent: &str, root: &SubagentCalls, children: Option<SubagentUsage>) -> TurnUsage {
-    TurnUsage {
-        source: match agent {
-            "claude" => "claude",
-            "codex" => "codex",
-            _ => "acp",
+/// The source and trust of a session's counts, as the host stamps them:
+/// `codex` and `claude` with a trusted `_meta.quota`, `acp` without. The
+/// host trusts a Claude idle's quota for claude-agent-acp's own CLI only,
+/// not for the user's (`ClaudeOwnCli`), whose counts it stores with
+/// source `acp`; the stored data does not name the profile, so the
+/// session's exact counts tell it when there are any (approximations
+/// carry the source read here and are no evidence of their own). A
+/// Claude session with no exact count yet is read as the agent's own CLI.
+pub(crate) fn session_source(conn: &Connection, owner: &str, id: &str, agent: &str) -> Result<(&'static str, bool)> {
+    Ok(match agent {
+        "codex" => ("codex", true),
+        "claude" => {
+            let own_cli: bool = conn.query_row(
+                "SELECT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND usage IS NOT NULL
+                                AND json_extract(usage, '$.precision') IS NULL AND json_extract(usage, '$.source') = 'acp')
+                    AND NOT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND usage IS NOT NULL
+                                AND json_extract(usage, '$.precision') IS NULL AND json_extract(usage, '$.source') = 'claude')",
+                params![owner, id],
+                |r| r.get(0),
+            )?;
+            if own_cli { ("acp", false) } else { ("claude", true) }
         }
-        .into(),
+        _ => ("acp", false),
+    })
+}
+
+/// The sum of the root's calls as a turn's count, under `source` (the
+/// session's, `session_source`), approximate.
+pub(crate) fn approximate_turn(source: &str, root: &SubagentCalls, children: Option<SubagentUsage>) -> TurnUsage {
+    TurnUsage {
+        source: source.into(),
         tokens: root.tokens.clone(),
         models: Vec::new(),
         subagents: children,

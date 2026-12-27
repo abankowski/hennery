@@ -193,8 +193,10 @@ sum only without it, with the same mark; child sessions are not created.
 The host trusts a Claude idle's `_meta.quota` only for the profile that
 runs claude-agent-acp's own CLI, not for a Claude session run through the
 user's own CLI, whose counts it stores with source `acp`; the stored data
-does not name the profile, so the command reads it from the session's
-counted turns (any with source `acp` and none with `claude` means the
+does not name the profile, so the command (and the live path, for the
+source of an approximation) reads it from the session's exact counts
+only, never from an approximation, which carries the source read this
+way (any exact count with source `acp` and none with `claude` means the
 user's CLI: the quota is not trusted and the turn stays without a count,
 as it did live, with that reason) and, for a Claude session with no
 counted turn at all, trusts the quota as for the agent's own CLI: a

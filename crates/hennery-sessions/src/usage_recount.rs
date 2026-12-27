@@ -253,25 +253,10 @@ fn recount_session(
     if candidates.is_empty() {
         return Ok(None);
     }
-    // The host trusts a Claude idle's `_meta.quota` for claude-agent-acp's
-    // own CLI only, not for the user's (`ClaudeOwnCli`), whose counts it
-    // stores with source `acp`. The stored data does not name the profile;
-    // the counted turns tell it when there are any. Without one the quota
-    // is trusted: the documented limitation.
-    let own_cli = agent == "claude"
-        && conn.query_row(
-            "SELECT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND usage IS NOT NULL
-                            AND json_extract(usage, '$.source') = 'acp')
-                AND NOT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND usage IS NOT NULL
-                            AND json_extract(usage, '$.source') = 'claude')",
-            params![owner, id],
-            |r| r.get::<_, bool>(0),
-        )?;
-    let (source, verified) = match agent {
-        "claude" if !own_cli => ("claude", true),
-        "codex" => ("codex", true),
-        _ => ("acp", false),
-    };
+    // The session's source and trust, as the host stamped its counts
+    // (`session_source`): read from the exact counts, never from an
+    // approximation, so a second run reads the session as the first did.
+    let (source, verified) = usage::session_source(conn, owner, id, agent)?;
     let mut accs: HashMap<String, Acc> = candidates.into_iter().map(|t| (t, Acc::default())).collect();
     // The root is what the applied `session_started` before the turn
     // announced (a resume announces a new one); a stored fact the store did
@@ -372,7 +357,7 @@ fn recount_session(
     turns.sort_by(|a, b| a.0.cmp(&b.0));
     for (turn, acc) in turns {
         session.subagent_calls += acc.children.calls;
-        match verdict(acc, agent) {
+        match verdict(acc, source) {
             Verdict::Unknown(reason) => *session.unknown.entry(reason).or_default() += 1,
             Verdict::Count(mut usage, children, precision) => {
                 match precision {
@@ -451,7 +436,7 @@ fn recount_session(
     Ok(Some(session))
 }
 
-fn verdict(acc: Acc, agent: &str) -> Verdict {
+fn verdict(acc: Acc, source: &str) -> Verdict {
     if !acc.seen {
         return Verdict::Unknown(UNKNOWN_NO_EVENTS);
     }
@@ -468,7 +453,7 @@ fn verdict(acc: Acc, agent: &str) -> Verdict {
         };
     }
     if acc.root.calls > 0 {
-        let usage = usage::approximate_turn(agent, &acc.root, None);
+        let usage = usage::approximate_turn(source, &acc.root, None);
         return Verdict::Count(Box::new(usage), children, Precision::Approximate);
     }
     // No live update named a root: only replays were stored.
