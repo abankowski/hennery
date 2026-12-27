@@ -79,6 +79,8 @@ fn empty_totals() -> UsageTotals {
         partial: false,
         subagents: None,
         reports_calls: false,
+        approximate: None,
+        incomplete: None,
     }
 }
 fn add_tokens(total: &mut Option<TokenUsage>, tokens: &TokenUsage) -> bool {

@@ -25,6 +25,7 @@ fn usage() -> Box<TurnUsage> {
         },
         models: vec![],
         subagents: None,
+        precision: Precision::Exact,
     })
 }
 

@@ -6419,6 +6419,26 @@
       ],
       "type": "object"
     },
+    "Precision": {
+      "description": "How far a turn's count can be trusted (usage marks, 2026-12-27).",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "The adapter's summary of the whole turn.",
+          "type": "string"
+        },
+        {
+          "const": "approximate",
+          "description": "Summed from the adapter's per-call reports; the turn had no summary.",
+          "type": "string"
+        },
+        {
+          "const": "incomplete",
+          "description": "The adapter's own summary, which it says covers only part of the turn.",
+          "type": "string"
+        }
+      ]
+    },
     "Project": {
       "description": "One git repository `list_projects` found under a workspace root (ACP\ncore §7).",
       "properties": {
@@ -9502,6 +9522,10 @@
           },
           "type": "array"
         },
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "description": "How far the count can be trusted; exact unless marked."
+        },
         "source": {
           "description": "Adapter profile, not an asserted billing identity.",
           "type": "string"
@@ -9525,6 +9549,24 @@
         "source",
         "tokens",
         "models"
+      ],
+      "type": "object"
+    },
+    "TurnsSubtotal": {
+      "description": "Turns under one precision mark, and what they add to the total.",
+      "properties": {
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turns",
+        "tokens"
       ],
       "type": "object"
     },
@@ -9728,6 +9770,17 @@
     },
     "UsageTotals": {
       "properties": {
+        "approximate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnsSubtotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turns in `tokens` whose count is approximate, and what they add."
+        },
         "cost": {
           "anyOf": [
             {
@@ -9737,6 +9790,17 @@
               "type": "null"
             }
           ]
+        },
+        "incomplete": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnsSubtotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turns in `tokens` whose adapter said its count is incomplete."
         },
         "models": {
           "items": {

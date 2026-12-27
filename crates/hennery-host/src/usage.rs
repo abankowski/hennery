@@ -1,7 +1,7 @@
 //! Extract only the standard usage and the verified bundled adapters' quota contract.
 use crate::{adapter::AgentCommand, profile::Profile};
 use agent_client_protocol::v1::schema::PromptResponse;
-use hennery_proto::usage::{CacheRetention, ModelUsage, TokenUsage, TurnUsage};
+use hennery_proto::usage::{CacheRetention, TokenUsage, TurnUsage};
 use serde_json::Value;
 
 pub fn retention(command: &mut AgentCommand, profile: Profile, requested: CacheRetention) -> Result<(), &'static str> {
@@ -19,79 +19,28 @@ pub fn retention(command: &mut AgentCommand, profile: Profile, requested: CacheR
     Ok(())
 }
 
-fn count(value: &Value, key: &str) -> Option<u64> {
-    value.get(key)?.as_u64().filter(|n| *n <= TokenUsage::MAX)
-}
 pub(crate) fn standard(value: &Value) -> Option<TokenUsage> {
-    let tokens = TokenUsage {
-        input_tokens: count(value, "inputTokens")?,
-        output_tokens: count(value, "outputTokens")?,
-        total_tokens: count(value, "totalTokens")?,
-        cache_read_tokens: count(value, "cachedReadTokens"),
-        cache_write_tokens: count(value, "cachedWriteTokens"),
-    };
-    tokens.valid().then_some(tokens)
+    hennery_proto::usage::standard_count(value)
 }
-fn quota(value: &Value) -> Option<TokenUsage> {
-    let tokens = TokenUsage {
-        input_tokens: count(value, "inputTokens")?,
-        output_tokens: count(value, "outputTokens")?,
-        total_tokens: count(value, "totalTokens")?,
-        cache_read_tokens: count(value, "cachedInputTokens"),
-        cache_write_tokens: count(value, "cachedWriteTokens").or_else(|| count(value, "cacheWriteInputTokens")),
-    };
-    tokens.valid().then_some(tokens)
-}
-/// The turn's count: the standard `usage`, or, when there is none (absent
-/// or null), for a verified profile whose adapter reports each model call
-/// as `token_usage` instead (codex-acp 2.18.0 and claude-agent-acp 0.120.1
-/// over ACP v2), its `_meta.quota.token_count`, which both build from the
-/// same numbers the field held. Known by the response's shape, never by the
-/// adapter's version. A `usage` that is there but invalid is unknown, as
-/// before, whatever the quota says. Neither is unknown, not zero: a quota
-/// with a null count is what Codex reports before its first model call.
-/// The schema's `PromptResponse` reads a malformed `usage` as none
-/// (`DefaultOnError`); the v2 driver drops the quota's counts in that case
+/// The turn's count from a prompt's response: the standard `usage`, or,
+/// for a verified profile, its `_meta.quota.token_count`
+/// (`hennery_proto::usage::turn_from_response`; #531). The schema's
+/// `PromptResponse` reads a malformed `usage` as none (`DefaultOnError`);
+/// the v2 driver drops the quota's counts in that case
 /// (`CarriedUsage::finish`) before the response reaches here.
 pub fn from_response(response: &PromptResponse, profile: Profile) -> Option<Box<TurnUsage>> {
     let raw = serde_json::to_value(response).ok()?;
-    let verified = matches!(profile, Profile::Claude | Profile::Codex);
-    let tokens = match raw.get("usage").filter(|usage| !usage.is_null()) {
-        Some(usage) => standard(usage)?,
-        None if verified => raw.pointer("/_meta/quota/token_count").and_then(quota)?,
-        None => return None,
-    };
-    let models = if verified {
-        raw.pointer("/_meta/quota/model_usage")
-            .and_then(Value::as_array)
-            .filter(|rows| rows.len() <= 32)
-            .into_iter()
-            .flatten()
-            .filter_map(|row| {
-                let model = row.get("model")?.as_str()?;
-                if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
-                    return None;
-                }
-                Some(ModelUsage {
-                    model: model.into(),
-                    tokens: quota(row.get("token_count")?)?,
-                })
-            })
-            .collect()
-    } else {
-        Vec::new()
-    };
-    Some(Box::new(TurnUsage {
-        source: match profile {
-            Profile::Claude => "claude",
-            Profile::Codex => "codex",
-            _ => "acp",
-        }
-        .into(),
-        tokens,
-        models,
-        subagents: None,
-    }))
+    let (source, verified) = source_of(profile);
+    hennery_proto::usage::turn_from_response(&raw, source, verified).map(Box::new)
+}
+/// The adapter profile as a turn's `source`, and whether it is verified
+/// (its quota is read).
+pub(crate) fn source_of(profile: Profile) -> (&'static str, bool) {
+    match profile {
+        Profile::Claude => ("claude", true),
+        Profile::Codex => ("codex", true),
+        _ => ("acp", false),
+    }
 }
 
 #[cfg(test)]

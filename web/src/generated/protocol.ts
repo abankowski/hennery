@@ -40,6 +40,16 @@ export type SubagentTotals = { calls: number,
  */
 turns: number, tokens: TokenUsage, apart?: SubagentCalls, within?: SubagentCalls, unknown?: SubagentCalls, pending?: SubagentCalls, };
 
+/**
+ * How far a turn's count can be trusted (usage marks, 2026-12-27).
+ */
+export type Precision = "exact" | "approximate" | "incomplete";
+
+/**
+ * Turns under one precision mark, and what they add to the total.
+ */
+export type TurnsSubtotal = { turns: number, tokens: TokenUsage, };
+
 export type TurnUsage = {
 /**
  * Adapter profile, not an asserted billing identity.
@@ -48,7 +58,11 @@ source: string, tokens: TokenUsage, models: Array<ModelUsage>,
 /**
  * The turn's subagent calls, when any were reported (ACP v2).
  */
-subagents?: SubagentUsage, };
+subagents?: SubagentUsage,
+/**
+ * How far the count can be trusted; exact unless marked.
+ */
+precision?: Precision, };
 
 export type ContextUsage = { used: number, size: number, observed_at: string, };
 
@@ -71,7 +85,15 @@ subagents?: SubagentTotals,
  * `token_usage`, root or subagent). False: no `subagents` means
  * unknown, not none.
  */
-reports_calls: boolean, };
+reports_calls: boolean,
+/**
+ * The turns in `tokens` whose count is approximate, and what they add.
+ */
+approximate?: TurnsSubtotal,
+/**
+ * The turns in `tokens` whose adapter said its count is incomplete.
+ */
+incomplete?: TurnsSubtotal, };
 
 export type FamilyUsage = { totals: UsageTotals, sessions: number, reporting_sessions: number, cost_reporting_sessions: number, truncated: boolean, };
 

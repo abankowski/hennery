@@ -84,6 +84,181 @@ pub struct ModelUsage {
     pub tokens: TokenUsage,
 }
 
+/// How far a turn's count can be trusted (usage marks, 2026-12-27).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    /// The adapter's summary of the whole turn.
+    #[default]
+    Exact,
+    /// Summed from the adapter's per-call reports; the turn had no summary.
+    Approximate,
+    /// The adapter's own summary, which it says covers only part of the turn.
+    Incomplete,
+}
+impl Precision {
+    pub fn is_exact(&self) -> bool {
+        *self == Self::Exact
+    }
+}
+
+/// Turns under one precision mark, and what they add to the total.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TurnsSubtotal {
+    #[ts(type = "number")]
+    pub turns: u64,
+    pub tokens: TokenUsage,
+}
+impl TurnsSubtotal {
+    /// One more turn's count. False when the sum passed the wire limit.
+    pub fn add(&mut self, tokens: &TokenUsage) -> bool {
+        let exact = if self.turns == 0 {
+            self.tokens = tokens.clone();
+            true
+        } else {
+            self.tokens.add(tokens)
+        };
+        self.turns = self.turns.saturating_add(1).min(TokenUsage::MAX);
+        exact
+    }
+    pub fn add_all(&mut self, other: &Self) {
+        if other.turns == 0 {
+            return;
+        }
+        if self.turns == 0 {
+            self.tokens = other.tokens.clone();
+        } else {
+            self.tokens.add(&other.tokens);
+        }
+        self.turns = self.turns.saturating_add(other.turns).min(TokenUsage::MAX);
+    }
+}
+
+/// The counts an idle, or a prompt's response, carries, as the verified
+/// adapters write them (usage, 2026-11-02; #531). Shared by the host, which
+/// reads the live response, and the collector, which reads the stored idle
+/// of a turn that was never counted.
+fn wire_count(value: &Value, key: &str) -> Option<u64> {
+    value.get(key)?.as_u64().filter(|n| *n <= TokenUsage::MAX)
+}
+/// The standard `usage` of a prompt's response.
+pub fn standard_count(value: &Value) -> Option<TokenUsage> {
+    let tokens = TokenUsage {
+        input_tokens: wire_count(value, "inputTokens")?,
+        output_tokens: wire_count(value, "outputTokens")?,
+        total_tokens: wire_count(value, "totalTokens")?,
+        cache_read_tokens: wire_count(value, "cachedReadTokens"),
+        cache_write_tokens: wire_count(value, "cachedWriteTokens"),
+    };
+    tokens.valid().then_some(tokens)
+}
+/// A `_meta.quota` count: `token_count`, or a `model_usage` row's.
+pub fn quota_count(value: &Value) -> Option<TokenUsage> {
+    let tokens = TokenUsage {
+        input_tokens: wire_count(value, "inputTokens")?,
+        output_tokens: wire_count(value, "outputTokens")?,
+        total_tokens: wire_count(value, "totalTokens")?,
+        cache_read_tokens: wire_count(value, "cachedInputTokens"),
+        cache_write_tokens: wire_count(value, "cachedWriteTokens")
+            .or_else(|| wire_count(value, "cacheWriteInputTokens")),
+    };
+    tokens.valid().then_some(tokens)
+}
+/// The turn's count from a prompt's response (or an idle's update, which
+/// carries the same fields): the standard `usage`, or, when there is none
+/// (absent or null), for a verified profile whose adapter reports each
+/// model call as `token_usage` instead (codex-acp 2.18.0 and
+/// claude-agent-acp 0.120.1 over ACP v2), its `_meta.quota.token_count`,
+/// which both build from the same numbers the field held. Known by the
+/// response's shape, never by the adapter's version. A `usage` that is
+/// there but invalid is unknown, whatever the quota says. Neither is
+/// unknown, not zero: a quota with a null count is what Codex reports
+/// before its first model call. `source` is the adapter profile
+/// (`claude`, `codex`, else `acp`); only a verified one reads the quota.
+pub fn turn_from_response(raw: &Value, source: &str, verified: bool) -> Option<TurnUsage> {
+    let tokens = match raw.get("usage").filter(|usage| !usage.is_null()) {
+        Some(usage) => standard_count(usage)?,
+        None if verified => raw.pointer("/_meta/quota/token_count").and_then(quota_count)?,
+        None => return None,
+    };
+    let models = if verified {
+        raw.pointer("/_meta/quota/model_usage")
+            .and_then(Value::as_array)
+            .filter(|rows| rows.len() <= 32)
+            .into_iter()
+            .flatten()
+            .filter_map(|row| {
+                let model = row.get("model")?.as_str()?;
+                if model.is_empty() || model.len() > 128 || model.chars().any(char::is_control) {
+                    return None;
+                }
+                Some(ModelUsage {
+                    model: model.into(),
+                    tokens: quota_count(row.get("token_count")?)?,
+                })
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    Some(TurnUsage {
+        source: source.into(),
+        tokens,
+        models,
+        subagents: None,
+        precision: Precision::Exact,
+    })
+}
+/// Whether an idle carried a summary at all: a `usage` that is there and
+/// not null, or a quota `token_count` that is. An idle with one that yields
+/// no valid count leaves the turn unknown; one without any leaves room for
+/// an approximation (turns without a summary, 2026-12-27).
+pub fn idle_has_summary(update: &Value) -> bool {
+    update.get("usage").is_some_and(|usage| !usage.is_null())
+        || update
+            .pointer("/_meta/quota/token_count")
+            .is_some_and(|count| !count.is_null())
+}
+/// The sum of a turn's idles (a steered turn has several): the counts add
+/// up, the model rows add up by model, and an idle that does not count, or
+/// a sum past the wire limit, makes the whole incomplete.
+#[derive(Debug, Default)]
+pub struct TurnSum {
+    pub incomplete: bool,
+    pub usage: Option<TurnUsage>,
+}
+impl TurnSum {
+    pub fn add(&mut self, raw: &Value, source: &str, verified: bool) {
+        let Some(next) = turn_from_response(raw, source, verified) else {
+            self.incomplete = true;
+            return;
+        };
+        if let Some(total) = &mut self.usage {
+            if !total.tokens.add(&next.tokens) {
+                self.incomplete = true;
+            }
+            if total.models.is_empty() || next.models.is_empty() {
+                total.models.clear();
+            } else {
+                for model in next.models {
+                    if let Some(old) = total.models.iter_mut().find(|old| old.model == model.model) {
+                        if !old.tokens.add(&model.tokens) {
+                            self.incomplete = true;
+                        }
+                    } else {
+                        total.models.push(model);
+                    }
+                }
+                if total.models.len() > 32 {
+                    total.models.clear();
+                }
+            }
+        } else {
+            self.usage = Some(next);
+        }
+    }
+}
+
 /// Model calls of a turn's native subagents, as the `token_usage` updates
 /// on their own ACP v2 sessions report them (codex-acp 2.18.0,
 /// claude-agent-acp 0.120.1). A call without tokens is never reported, so
@@ -262,6 +437,10 @@ pub struct TurnUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub subagents: Option<SubagentUsage>,
+    /// How far the count can be trusted; exact unless marked.
+    #[serde(default, skip_serializing_if = "Precision::is_exact")]
+    #[ts(as = "Option<Precision>", optional)]
+    pub precision: Precision,
 }
 impl TurnUsage {
     pub fn valid(&self) -> bool {
@@ -327,6 +506,14 @@ pub struct UsageTotals {
     /// unknown, not none.
     #[serde(default)]
     pub reports_calls: bool,
+    /// The turns in `tokens` whose count is approximate, and what they add.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approximate: Option<TurnsSubtotal>,
+    /// The turns in `tokens` whose adapter said its count is incomplete.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub incomplete: Option<TurnsSubtotal>,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct FamilyUsage {
@@ -664,6 +851,7 @@ mod tests {
             tokens: TokenUsage::default(),
             models: vec![row.clone(), row],
             subagents: None,
+            precision: Precision::Exact,
         };
         assert!(!report.valid());
     }
@@ -766,5 +954,96 @@ mod tests {
             ..report
         };
         assert!(!many.valid());
+    }
+
+    /// A turn's count is exact unless marked: `precision` is left off the
+    /// wire when exact, read as exact when missing (rows and hosts from
+    /// before the mark), and round-trips when approximate.
+    #[test]
+    fn precision_is_omitted_when_exact_and_read_when_missing() {
+        let turn = TurnUsage {
+            source: "codex".into(),
+            tokens: TokenUsage::default(),
+            models: vec![],
+            subagents: None,
+            precision: Precision::Exact,
+        };
+        let wire = serde_json::to_value(&turn).unwrap();
+        assert!(wire.get("precision").is_none(), "{wire}");
+        let old: TurnUsage = serde_json::from_value(json!({"source":"codex","tokens":{"input_tokens":0,"output_tokens":0,"total_tokens":0,"cache_read_tokens":null,"cache_write_tokens":null},"models":[]})).unwrap();
+        assert_eq!(old.precision, Precision::Exact);
+        let approximate = TurnUsage {
+            precision: Precision::Approximate,
+            ..turn
+        };
+        let wire = serde_json::to_value(&approximate).unwrap();
+        assert_eq!(wire["precision"], "approximate");
+        let back: TurnUsage = serde_json::from_value(wire).unwrap();
+        assert_eq!(back.precision, Precision::Approximate);
+        let totals: UsageTotals = serde_json::from_value(
+            json!({"tokens":null,"models":[],"turns":0,"reported_turns":0,"since":null,"cost":null,"partial":false}),
+        )
+        .unwrap();
+        assert!(totals.approximate.is_none() && totals.incomplete.is_none());
+        let mut sub = TurnsSubtotal::default();
+        assert!(sub.add(&TokenUsage {
+            total_tokens: 5,
+            ..Default::default()
+        }));
+        assert!(sub.add(&TokenUsage {
+            total_tokens: 7,
+            ..Default::default()
+        }));
+        assert_eq!((sub.turns, sub.tokens.total_tokens), (2, 12));
+    }
+
+    /// An idle carried a summary when its `usage` or its quota's
+    /// `token_count` is there and not null: a null `token_count` (Codex
+    /// before its first model call) is no summary.
+    #[test]
+    fn idle_has_summary_reads_both_fields() {
+        assert!(!idle_has_summary(
+            &json!({"state":"idle","usage":null,"_meta":{"quota":{"token_count":null}}})
+        ));
+        assert!(!idle_has_summary(&json!({"state":"idle"})));
+        assert!(idle_has_summary(
+            &json!({"state":"idle","usage":{"totalTokens":1,"inputTokens":5,"outputTokens":5}})
+        ));
+        assert!(idle_has_summary(
+            &json!({"state":"idle","_meta":{"quota":{"token_count":{"totalTokens":1}}}})
+        ));
+    }
+
+    /// A steered turn's idles add up as the host's carried sum did; one
+    /// that does not count makes the whole sum incomplete.
+    #[test]
+    fn a_turn_sum_adds_steered_idles_and_marks_overflow() {
+        let count = |total: u64| json!({"totalTokens":total,"inputTokens":total - 25,"cachedInputTokens":0,"cacheWriteInputTokens":0,"outputTokens":25});
+        let idle = |total: u64| json!({"stopReason":"end_turn","_meta":{"quota":{"token_count":count(total),"model_usage":[{"model":"gpt-5.2-codex","token_count":count(total)}]}}});
+        let mut sum = TurnSum::default();
+        sum.add(&idle(1000), "codex", true);
+        sum.add(&idle(500), "codex", true);
+        let usage = sum.usage.as_ref().unwrap();
+        assert!(!sum.incomplete);
+        assert_eq!(usage.tokens.total_tokens, 1500);
+        assert_eq!(usage.models[0].tokens.total_tokens, 1500);
+        assert_eq!(usage.source, "codex");
+        sum.add(
+            &json!({"stopReason":"end_turn","_meta":{"quota":{"token_count":null}}}),
+            "codex",
+            true,
+        );
+        assert!(sum.incomplete);
+        assert_eq!(
+            turn_from_response(&idle(1000), "codex", true).unwrap().tokens,
+            quota_count(&count(1000)).unwrap()
+        );
+        assert!(turn_from_response(&idle(1000), "acp", false).is_none());
+        assert_eq!(
+            standard_count(&json!({"totalTokens":12,"inputTokens":5,"outputTokens":5,"cachedReadTokens":2}))
+                .unwrap()
+                .cache_read_tokens,
+            Some(2)
+        );
     }
 }
