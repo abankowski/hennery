@@ -155,6 +155,7 @@ impl Store {
                     {
                         Ok(()) => {
                             tx.execute("UPDATE external_operations SET state='queued',steering_turn=NULL,steering_deadline=NULL,request_id=NULL,result=NULL,code=NULL WHERE owner_id = ?1 AND id=?2",params![self.owner_id(),id])?;
+                            self.supersede_continuation_in(tx, session)?;
                             return Ok(());
                         }
                         Err(e)
