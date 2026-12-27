@@ -1,0 +1,360 @@
+//! The turns stored without a count, recounted from the events the database
+//! already holds (turns without a summary, 2026-12-27): `hennery collector
+//! recount-usage`. One pass per session over its `session_started` and
+//! `acp_update` events, through a cursor, with accumulators for the
+//! candidate turns only, so the memory is flat in the number of events. The
+//! rules are the live path's: the quota's count from the root's idles
+//! first, the root's calls as an approximation only with no summary at all.
+use crate::usage::{self, StoredTotals};
+use anyhow::{Context, Result};
+use hennery_proto::{frames::SessionBody, usage::*};
+use rusqlite::{Connection, params};
+use std::collections::{BTreeMap, HashMap};
+
+/// Preview by default: nothing is written without `write`.
+#[derive(Debug, Clone, Default)]
+pub struct RecountOptions {
+    pub write: bool,
+    /// One session's id; every live ACP v2 session when absent.
+    pub session: Option<String>,
+}
+
+/// What the caller hears while the pass runs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Progress {
+    /// Events read so far, every `PROGRESS_EVERY`.
+    Events(u64),
+    /// A session with candidate turns was scanned.
+    Session { id: String, candidates: u64 },
+}
+pub const PROGRESS_EVERY: u64 = 10_000;
+
+/// The idle carried a summary (`usage` or a quota count) that does not
+/// count: unknown, as on #531.
+pub const UNKNOWN_INVALID_SUMMARY: &str = "idle with an invalid count";
+/// No `acp_update` of the turn is stored.
+pub const UNKNOWN_NO_EVENTS: &str = "no events of this turn";
+/// Only replayed history (`early`) of the turn is stored.
+pub const UNKNOWN_REPLAYED_ONLY: &str = "replayed history only";
+/// No `session_started` before the turn names the agent's session id.
+pub const UNKNOWN_NO_ROOT: &str = "no root id";
+/// Events, but no model call and no idle of the root.
+pub const UNKNOWN_NO_CALLS: &str = "no model calls stored";
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SessionReport {
+    pub id: String,
+    pub agent: String,
+    /// Turns ended without a count.
+    pub candidates: u64,
+    pub exact: u64,
+    pub approximate: u64,
+    /// Turns left without a count, by reason.
+    pub unknown: BTreeMap<&'static str, u64>,
+    /// Subagent calls of the candidate turns seen in the events.
+    pub subagent_calls: u64,
+    /// The session's calls were counted live (`reports_calls`): the
+    /// subagent totals are not touched, the counts are filled.
+    pub subagents_counted_live: bool,
+    /// The session was skipped whole, for this reason.
+    pub skipped: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Sessions with candidate turns.
+    pub sessions_scanned: u64,
+    pub events_read: u64,
+    pub sessions: Vec<SessionReport>,
+    pub written: bool,
+}
+impl Report {
+    pub fn exact(&self) -> u64 {
+        self.sessions
+            .iter()
+            .filter(|s| s.skipped.is_none())
+            .map(|s| s.exact)
+            .sum()
+    }
+    pub fn approximate(&self) -> u64 {
+        self.sessions
+            .iter()
+            .filter(|s| s.skipped.is_none())
+            .map(|s| s.approximate)
+            .sum()
+    }
+    pub fn unknown(&self) -> u64 {
+        self.sessions
+            .iter()
+            .filter(|s| s.skipped.is_none())
+            .map(|s| s.unknown.values().sum::<u64>())
+            .sum()
+    }
+    pub fn skipped(&self) -> u64 {
+        self.sessions.iter().filter(|s| s.skipped.is_some()).count() as u64
+    }
+}
+
+/// One candidate turn's accumulators.
+#[derive(Default)]
+struct Acc {
+    root: SubagentCalls,
+    children: SubagentCalls,
+    summary: bool,
+    sum: TurnSum,
+    seen: bool,
+    replayed: bool,
+    root_id: Option<String>,
+    no_root: bool,
+}
+
+/// What a candidate turn comes to.
+enum Verdict {
+    Count(TurnUsage, Option<SubagentCalls>, Precision),
+    Unknown(&'static str),
+}
+
+pub fn recount(conn: &mut Connection, options: &RecountOptions, progress: &mut dyn FnMut(Progress)) -> Result<Report> {
+    let owners: Vec<String> = conn
+        .prepare("SELECT DISTINCT owner_id FROM sessions ORDER BY owner_id")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut report = Report::default();
+    report.written = options.write;
+    for owner in owners {
+        let sessions: Vec<(String, String)> = conn
+            .prepare(
+                "SELECT id, agent FROM sessions WHERE owner_id = ?1 AND lifecycle <> 'deleted'
+                 AND COALESCE(acp_protocol, 1) = 2 AND (?2 IS NULL OR id = ?2) ORDER BY id",
+            )?
+            .query_map(params![owner, options.session], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        for (id, agent) in sessions {
+            if let Some(session) =
+                recount_session(conn, &owner, &id, &agent, options, &mut report.events_read, progress)?
+            {
+                report.sessions_scanned += 1;
+                progress(Progress::Session {
+                    id: id.clone(),
+                    candidates: session.candidates,
+                });
+                report.sessions.push(session);
+            }
+        }
+    }
+    Ok(report)
+}
+
+fn recount_session(
+    conn: &mut Connection,
+    owner: &str,
+    id: &str,
+    agent: &str,
+    options: &RecountOptions,
+    events_read: &mut u64,
+    progress: &mut dyn FnMut(Progress),
+) -> Result<Option<SessionReport>> {
+    let candidates: Vec<String> = conn
+        .prepare(
+            "SELECT turn_id FROM turns WHERE owner_id = ?1 AND session_id = ?2 AND state = 'ended' AND usage IS NULL",
+        )?
+        .query_map(params![owner, id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    if candidates.is_empty() {
+        return Ok(None);
+    }
+    let (source, verified) = match agent {
+        "claude" => ("claude", true),
+        "codex" => ("codex", true),
+        _ => ("acp", false),
+    };
+    let mut accs: HashMap<String, Acc> = candidates.into_iter().map(|t| (t, Acc::default())).collect();
+    let fallback_root: Option<String> = conn.query_row(
+        "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2",
+        params![owner, id],
+        |r| r.get(0),
+    )?;
+    let mut current_root: Option<String> = None;
+    let mut any_calls = false;
+    {
+        let mut rows = conn.prepare(
+            "SELECT kind, body FROM events WHERE session_id = ?1 AND owner_id = ?2
+             AND kind IN ('session_started', 'acp_update') ORDER BY event_id",
+        )?;
+        let mut cursor = rows.query(params![id, owner])?;
+        while let Some(row) = cursor.next()? {
+            *events_read += 1;
+            if events_read.is_multiple_of(PROGRESS_EVERY) {
+                progress(Progress::Events(*events_read));
+            }
+            let kind: String = row.get(0)?;
+            let body: String = row.get(1)?;
+            if kind == "session_started" {
+                if let Ok(SessionBody::SessionStarted { agent_session_id, .. }) =
+                    serde_json::from_str::<SessionBody>(&body)
+                {
+                    current_root = Some(agent_session_id);
+                }
+                continue;
+            }
+            // The stamp first, cheaply: most updates are of other turns.
+            let Ok(SessionBody::AcpUpdate { indexed, payload }) = serde_json::from_str::<SessionBody>(&body) else {
+                continue;
+            };
+            let Some(acc) = indexed.turn_id.as_deref().and_then(|t| accs.get_mut(t)) else {
+                continue;
+            };
+            acc.seen = true;
+            if indexed.early {
+                acc.replayed = true;
+                continue;
+            }
+            if acc.root_id.is_none() {
+                acc.root_id = current_root.clone().or_else(|| fallback_root.clone());
+            }
+            let Some(root) = acc.root_id.as_deref() else {
+                acc.no_root = true;
+                continue;
+            };
+            let Some(update) = payload.get("update") else {
+                continue;
+            };
+            let child = payload
+                .get("sessionId")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|s| s != root);
+            match update["sessionUpdate"].as_str() {
+                Some("token_usage") => {
+                    any_calls = true;
+                    if let Some(tokens) = subagent_call(&update["usage"]) {
+                        if child {
+                            acc.children.add(&tokens);
+                        } else {
+                            acc.root.add(&tokens);
+                        }
+                    }
+                }
+                Some("state_update") if !child && update["state"] == "idle" => {
+                    if idle_has_summary(update) {
+                        acc.summary = true;
+                        acc.sum.add(update, source, verified);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let stored = usage::stored_in(conn, owner, id)?;
+    let live = stored.totals.reports_calls;
+    let mut session = SessionReport {
+        id: id.into(),
+        agent: agent.into(),
+        candidates: accs.len() as u64,
+        subagents_counted_live: live,
+        ..Default::default()
+    };
+    let mut recovered: Vec<(String, TurnUsage, Option<SubagentTotals>)> = Vec::new();
+    let mut added_tokens = 0u64;
+    let mut turns: Vec<(String, Acc)> = accs.into_iter().collect();
+    turns.sort_by(|a, b| a.0.cmp(&b.0));
+    for (turn, acc) in turns {
+        session.subagent_calls += acc.children.calls;
+        match verdict(acc, agent) {
+            Verdict::Unknown(reason) => *session.unknown.entry(reason).or_default() += 1,
+            Verdict::Count(mut usage, children, precision) => {
+                match precision {
+                    Precision::Approximate => session.approximate += 1,
+                    _ => session.exact += 1,
+                }
+                added_tokens = added_tokens.saturating_add(usage.tokens.total_tokens);
+                let mut buckets = None;
+                if let Some(children) = children.filter(|_| !live) {
+                    let how = if precision == Precision::Approximate {
+                        SubagentCounted::Apart
+                    } else {
+                        usage::counted(&usage, &children, false, false)
+                    };
+                    usage.subagents = Some(SubagentUsage {
+                        calls: children.calls,
+                        tokens: children.tokens.clone(),
+                        counted: how,
+                    });
+                    buckets = Some(SubagentTotals::of(&children, Some(how)));
+                }
+                recovered.push((turn, usage, buckets));
+            }
+        }
+    }
+    if recovered.is_empty() {
+        return Ok(Some(session));
+    }
+    // The guard before any write: the rows plus the counts recovered must
+    // reach the stored totals, else the rebuild would lower them.
+    let (rows_total, rows_count): (Option<i64>, i64) = conn.query_row(
+        "SELECT SUM(json_extract(usage,'$.tokens.total_tokens')), COUNT(*) FROM turns
+         WHERE owner_id = ?1 AND session_id = ?2 AND state = 'ended' AND usage IS NOT NULL",
+        params![owner, id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )?;
+    let rebuilt_total = (rows_total.unwrap_or(0).max(0) as u64).saturating_add(added_tokens);
+    let rebuilt_count = (rows_count.max(0) as u64).saturating_add(recovered.len() as u64);
+    let stored_total = stored.totals.tokens.as_ref().map_or(0, |t| t.total_tokens);
+    if rebuilt_total < stored_total || rebuilt_count < stored.totals.reported_turns {
+        session.skipped = Some(usage::REBUILD_EXCEEDS.into());
+        return Ok(Some(session));
+    }
+    if !options.write {
+        return Ok(Some(session));
+    }
+    let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut stored: StoredTotals = usage::stored_in(&tx, owner, id)?;
+    for (turn, usage, buckets) in &recovered {
+        let written = tx.execute(
+            "UPDATE turns SET usage = ?4, usage_at = COALESCE(usage_at, created_at)
+             WHERE owner_id = ?1 AND session_id = ?2 AND turn_id = ?3 AND state = 'ended' AND usage IS NULL",
+            params![owner, id, turn, serde_json::to_string(usage)?],
+        )?;
+        if written > 0
+            && let Some(buckets) = buckets
+        {
+            usage::add_subagents(&mut stored.totals.subagents, buckets);
+        }
+    }
+    if any_calls {
+        stored.totals.reports_calls = true;
+    }
+    let rebuilt = usage::rebuild_totals(&tx, owner, id, &mut stored, None)?;
+    if !rebuilt.applied {
+        tx.rollback()?;
+        session.skipped = Some(rebuilt.reason.unwrap_or(usage::REBUILD_EXCEEDS).into());
+        return Ok(Some(session));
+    }
+    usage::write_stored(&tx, owner, id, &stored)?;
+    tx.commit().context("commit the session's recount")?;
+    Ok(Some(session))
+}
+
+fn verdict(acc: Acc, agent: &str) -> Verdict {
+    if !acc.seen {
+        return Verdict::Unknown(UNKNOWN_NO_EVENTS);
+    }
+    if acc.no_root {
+        return Verdict::Unknown(UNKNOWN_NO_ROOT);
+    }
+    let children = (acc.children.calls > 0).then_some(acc.children);
+    if acc.summary {
+        return match acc.sum.usage.filter(|u| !acc.sum.incomplete && u.valid()) {
+            Some(usage) => Verdict::Count(usage, children, Precision::Exact),
+            None => Verdict::Unknown(UNKNOWN_INVALID_SUMMARY),
+        };
+    }
+    if acc.root.calls > 0 {
+        let usage = usage::approximate_turn(agent, &acc.root, None);
+        return Verdict::Count(usage, children, Precision::Approximate);
+    }
+    // No live update named a root: only replays were stored.
+    if acc.root_id.is_none() && acc.replayed {
+        return Verdict::Unknown(UNKNOWN_REPLAYED_ONLY);
+    }
+    Verdict::Unknown(UNKNOWN_NO_CALLS)
+}

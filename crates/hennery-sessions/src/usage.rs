@@ -14,7 +14,7 @@ use std::collections::BTreeMap;
 #[derive(Debug, Serialize, Deserialize)]
 pub(crate) struct StoredTotals {
     #[serde(flatten)]
-    totals: UsageTotals,
+    pub(crate) totals: UsageTotals,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     staging: Option<Staging>,
     /// The runtime's own prices summed over the turns and runs that gave
@@ -78,7 +78,7 @@ impl Staging {
 /// The most subagents a Grok session is remembered to have running.
 const STARTED_MAX: usize = 64;
 
-fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
+pub(crate) fn stored_in(conn: &Connection, owner: &str, id: &str) -> Result<StoredTotals> {
     let raw: Option<String> = conn.query_row(
         "SELECT usage_totals FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
@@ -98,7 +98,7 @@ fn empty_stored() -> StoredTotals {
         wake_sum: None,
     }
 }
-fn write_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<()> {
+pub(crate) fn write_stored(conn: &Connection, owner: &str, id: &str, stored: &StoredTotals) -> Result<()> {
     conn.execute(
         "UPDATE sessions SET usage_totals=?3 WHERE owner_id = ?1 AND id=?2",
         params![owner, id, serde_json::to_string(stored)?],
@@ -143,7 +143,7 @@ fn add_calls(total: &mut Option<SubagentCalls>, calls: &SubagentCalls) {
     total.get_or_insert_with(Default::default).add_all(calls);
 }
 /// A member's (or a turn's) subagent calls into a total, bucket by bucket.
-fn add_subagents(total: &mut Option<SubagentTotals>, part: &SubagentTotals) {
+pub(crate) fn add_subagents(total: &mut Option<SubagentTotals>, part: &SubagentTotals) {
     total.get_or_insert_with(Default::default).add_all(part);
 }
 /// A turn's or a run's own price into the session's sum (one currency; a
@@ -199,7 +199,7 @@ fn shown(stored: StoredTotals) -> UsageTotals {
 /// the turn) relate to its count, by the idle's shape (design §"When the
 /// subagents' tokens are outside the shown numbers"). `E` is what the
 /// model rows exceed the count by.
-fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool, mixed: bool) -> SubagentCounted {
+pub(crate) fn counted(usage: &TurnUsage, sum: &SubagentCalls, carried: bool, mixed: bool) -> SubagentCounted {
     if usage.source == "grok" {
         // Grok's `_meta.usage` is the turn with the subagents that ended in
         // it (verified live, 2026-12-27): within, unless a run came from a
