@@ -1,11 +1,14 @@
 //! `hennery collector recount-usage`: the turns stored without a token
 //! count, read from the events the database holds (turns without a
 //! summary, 2026-12-27). A preview unless `--write`. Refused while a
-//! collector serves the data directory, and for a database a collector of
-//! this version has not opened yet; the preview opens the database
-//! read-only: no byte of it or its WAL changes, and with no WAL beside it
-//! (a clean close) no file appears either.
-use anyhow::{Result, bail};
+//! collector serves the data directory (its admin socket answers), and
+//! for a database a collector of this version has not opened yet;
+//! `--write` holds the database's writer lock from before the first read
+//! to the end, so a collector without a socket or one started meanwhile
+//! cannot write beside it; the preview opens the database read-only: no
+//! byte of it or its WAL changes, and with no WAL beside it (a clean
+//! close) no file appears either.
+use anyhow::{Context, Result, bail};
 use clap::Args;
 use hennery_sessions::usage_recount::{self, Progress, RecountOptions, Report};
 use std::io::Write;
@@ -59,6 +62,11 @@ pub fn recount_in(dir: &Path, options: &RecountOptions, err: &mut dyn Write) -> 
             path.display()
         );
     }
+    let _lock = options
+        .write
+        .then(|| hennery_kernel::coordination::WriterLock::acquire(&path))
+        .transpose()
+        .context("the database has a writer (a collector without a socket?): stop it first")?;
     let mut conn = usage_recount::open_database(&path, options.write)?;
     let mut progress = |p: Progress| match p {
         Progress::Events(n) => {
@@ -74,15 +82,25 @@ pub fn recount_in(dir: &Path, options: &RecountOptions, err: &mut dyn Write) -> 
 /// A collector that serves the directory answers on its admin socket: the
 /// recount would race its writes. Checked by connecting, as the collector
 /// itself checks at start; nothing is bound and nothing is removed, so a
-/// socket a crashed collector left behind is no refusal.
+/// socket a crashed collector left behind (nothing listens) is no
+/// refusal, nor is no socket at all. Any other failure to reach it says
+/// nothing about a collector: the recount stops. The writer lock, which
+/// `--write` takes besides, is what keeps a collector out for certain.
 fn refuse_running_collector(dir: &Path) -> Result<()> {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
     let socket = dir.join(hennery_kernel::admin::ADMIN_SOCKET);
     match std::os::unix::net::UnixStream::connect(&socket) {
         Ok(_) => bail!(
             "{} answers: a collector serves this data directory; stop it first",
             socket.display()
         ),
-        Err(_) => Ok(()),
+        Err(e) if matches!(e.kind(), NotFound | ConnectionRefused) => Ok(()),
+        Err(e) => Err(e).with_context(|| {
+            format!(
+                "{}: cannot tell whether a collector serves this data directory",
+                socket.display()
+            )
+        }),
     }
 }
 
@@ -150,6 +168,7 @@ mod tests {
     use hennery_sessions::store::Store;
     use rusqlite::{Connection, params};
     use serde_json::json;
+    use std::os::unix::fs::PermissionsExt;
     use std::os::unix::net::UnixListener;
 
     /// A Codex session with one turn stored without a count, its quota idle
@@ -233,6 +252,59 @@ mod tests {
             write: false,
             session: None,
         }
+    }
+    fn write() -> RecountOptions {
+        RecountOptions {
+            write: true,
+            session: None,
+        }
+    }
+    fn turn_count(dir: &Path) -> Option<String> {
+        Connection::open(dir.join("hennery.db"))
+            .unwrap()
+            .query_row("SELECT usage FROM turns WHERE turn_id='t1'", [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// A writer that answers on no socket (a collector whose socket path
+    /// was too long, or one started after the socket check) still holds
+    /// the database's writer lock: `--write` is refused by it, before
+    /// anything is read, and the preview is not. Once the writer closes,
+    /// the write goes through.
+    #[test]
+    fn a_database_writer_without_a_socket_refuses_the_write_and_allows_the_preview() {
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _raw) = fixture(dir.path());
+        let err = recount_in(dir.path(), &write(), &mut Vec::new()).unwrap_err();
+        assert!(format!("{err:#}").contains("owns this database writer"), "{err:#}");
+        assert_eq!(turn_count(dir.path()), None, "nothing written beside the writer");
+        assert_eq!(recount_in(dir.path(), &preview(), &mut Vec::new()).unwrap().exact(), 1);
+        drop(store);
+        assert!(recount_in(dir.path(), &write(), &mut Vec::new()).unwrap().written);
+        assert!(turn_count(dir.path()).is_some());
+    }
+
+    /// A socket that cannot be reached for a reason other than "nothing
+    /// there" or "nothing listens" is no proof of no collector: the
+    /// recount stops and says so.
+    #[test]
+    fn an_unreachable_socket_is_no_proof_of_no_collector() {
+        // SAFETY: geteuid reads the process's effective user id.
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root is never refused a connect by the socket's mode
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let (store, _raw) = fixture(dir.path());
+        drop(store);
+        let socket = dir.path().join(hennery_kernel::admin::ADMIN_SOCKET);
+        let listener = UnixListener::bind(&socket).unwrap();
+        std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let err = recount_in(dir.path(), &preview(), &mut Vec::new()).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("cannot tell whether a collector"),
+            "{err:#}"
+        );
+        drop(listener);
     }
 
     /// The preview changes no byte of the database or its WAL, runs no

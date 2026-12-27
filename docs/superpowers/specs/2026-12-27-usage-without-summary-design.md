@@ -50,9 +50,14 @@ each model call of an ACP v2 session as a `token_usage` update and leave
   outcome `interrupted`) without `record_turn_in`. The host's real
   `turn_ended` may still arrive later from its outbox and writes the count
   when `usage IS NULL`.
-- A plain `hennery collector` takes no lock; a second collector on a data
-  directory stops at `hennery_kernel::admin::bind`, which connects to the
-  admin socket first.
+- A collector holds `hennery.db.writer.lock` (`hennery_kernel::coordination`,
+  flock) while its database is open; a second collector on a data
+  directory also stops at `hennery_kernel::admin::bind`, which connects to
+  the admin socket first. The socket is not proof: a collector may run with
+  no socket (a path too long for one) or start after a check. The command
+  takes the same lock for `--write` through the kernel's narrow public
+  `WriterLock::acquire` (an existing database, nothing created, nothing
+  migrated) and holds it to the end.
 - Codex's `token_usage` has no `model`; Claude's has.
 
 ## Data model (hennery-proto `usage.rs`)
@@ -219,9 +224,10 @@ prints.
 ## Operator documentation
 
 README, Recovery: when to run `recount-usage` (Codex or Claude turns from
-before 0.20 show "No token counts were reported"), stop the collector first,
-copy `hennery.db`, `hennery.db-wal` and `hennery.db-shm` first, preview, then
-`--write`.
+before 0.20 show "No token counts were reported"), stop the collector first
+(the command refuses a collector that answers on its socket, and `--write`
+is refused by the writer lock of one that does not), copy `hennery.db`,
+`hennery.db-wal` and `hennery.db-shm` first, preview, then `--write`.
 
 ## Approaches considered
 
