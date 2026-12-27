@@ -111,6 +111,7 @@ fn codex_turn() -> Box<TurnUsage> {
         }],
         subagents: None,
         precision: Precision::Exact,
+        cost: None,
     })
 }
 fn last(u: &SessionUsage) -> &TurnUsage {
@@ -427,4 +428,69 @@ fn approximate_turns_count_in_the_family() {
     assert_eq!((approximate.turns, approximate.tokens.total_tokens), (1, 4000));
     assert_eq!(u.session.approximate, None);
     assert!(!u.family.totals.partial);
+}
+
+/// The rebuild keeps what the Grok branch stores beside the rows: the
+/// wakes (their count, and their tokens and models added back from
+/// `wake_sum`), the turns the runtime reported as incomplete, the summed
+/// prices and that one was missing; and a stored total above the rows and
+/// the wakes together is never lowered, with all of that left as it was.
+#[test]
+fn recompute_keeps_wakes_incomplete_and_cost_sums_and_never_lowers_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("hennery.db");
+    let store = Store::open(&db).unwrap();
+    seed(&store, "s", "hat");
+    start(&store, "s", "t1", 2);
+    end(&store, "s", "t1", 3, Some(codex_turn()), TurnOutcome::Completed);
+    start(&store, "s", "t2", 4);
+    let grok = Box::new(TurnUsage {
+        source: "grok".into(),
+        precision: Precision::Incomplete,
+        cost: Some(TurnCost {
+            amount: 0.5,
+            currency: "USD".into(),
+            partial: false,
+        }),
+        ..*codex_turn()
+    });
+    end(&store, "s", "t2", 5, Some(grok), TurnOutcome::Completed);
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let wake = json!({"input_tokens":9000,"output_tokens":1000,"total_tokens":10000,"cache_read_tokens":null,"cache_write_tokens":null});
+    conn.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,
+            '$.tokens.total_tokens', 2*43093+10000, '$.wakes', 2, '$.cost_missing', json('true'),
+            '$.wake_sum', json(?1)) WHERE id='s'",
+        [json!({"tokens": wake, "models": [{"model": "grok-4.7-build", "tokens": wake}]}).to_string()],
+    )
+    .unwrap();
+    let before = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!((before.wakes, before.incomplete.as_ref().unwrap().turns), (2, 1));
+    let rebuilt = store.recompute_usage_totals("s", None).unwrap();
+    assert!(rebuilt.applied, "{:?}", rebuilt.reason);
+    let after = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!(after.tokens.as_ref().unwrap().total_tokens, 2 * 43093 + 10000);
+    assert_eq!(after.wakes, 2);
+    let wake_row = after.models.iter().find(|m| m.model == "grok-4.7-build").unwrap();
+    assert_eq!(wake_row.tokens.total_tokens, 10000);
+    assert_eq!(after.incomplete.as_ref().unwrap().turns, 1);
+    assert_eq!(after.incomplete.as_ref().unwrap().tokens.total_tokens, 43093);
+    assert!(after.approximate.is_none());
+    let cost = after.cost.as_ref().unwrap();
+    assert!((cost.amount - 0.5).abs() < 1e-9 && cost.partial, "{cost:?}");
+    assert_eq!(after.reported_turns, 2);
+    // A stored total above the rows and the wakes: nothing is lowered, and
+    // nothing of the above is touched.
+    conn.execute(
+        "UPDATE sessions SET usage_totals=json_set(usage_totals,'$.tokens.total_tokens', 2*43093+10000+1) WHERE id='s'",
+        [],
+    )
+    .unwrap();
+    let rebuilt = store.recompute_usage_totals("s", None).unwrap();
+    assert!(!rebuilt.applied);
+    let kept = store.session_usage("s").unwrap().unwrap().session;
+    assert_eq!(kept.tokens.as_ref().unwrap().total_tokens, 2 * 43093 + 10000 + 1);
+    assert_eq!((kept.wakes, kept.incomplete.as_ref().unwrap().turns), (2, 1));
+    assert_eq!(kept.cost.as_ref().map(|c| c.amount), Some(0.5));
+    assert_eq!(kept.models.len(), after.models.len());
 }

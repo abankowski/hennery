@@ -130,6 +130,7 @@ fn codex_turn() -> Box<TurnUsage> {
         }],
         subagents: None,
         precision: Precision::Exact,
+        cost: None,
     })
 }
 fn run(raw: &mut Connection, write: bool, session: Option<&str>) -> Report {
