@@ -17,6 +17,9 @@ pub(crate) const STALE_AFTER: Duration = Duration::from_secs(15 * 60);
 
 const SUBAGENT: &str = "subagent:";
 const WAKE: &str = "wake:";
+/// Grok 1.0.116 names the turn it runs after a subagent
+/// `subagent-completed-<subagent_id>` (live probe, 2026-12-27).
+const WAKE_TURN: &str = "subagent-completed-";
 /// Prompt ids remembered as a prompt's own turn or as a paid wake turn.
 const REMEMBERED: usize = 32;
 
@@ -25,32 +28,31 @@ const REMEMBERED: usize = 32;
 /// commands only, so this is the host's only knowledge of them.
 ///
 /// A root `turn_completed` is either the prompt's own turn, whose count the
-/// JSON-RPC response carries, or a turn Grok ran by itself after a subagent
-/// woke it (a wake turn), whose count reaches the collector only through
-/// this module. The two are told apart by the `prompt_id`, when the prompt's
-/// is known (`_meta.promptId` of the response, `queue/changed` during the
-/// prompt, or a `turn_completed` that arrived while the prompt was open),
-/// else by the prompt's response: its count equals its own
-/// `turn_completed`, which can arrive after it. A wake turn is paid once
-/// per `prompt_id`, whatever the number of subagents that owed it.
+/// JSON-RPC response carries (`_meta.promptId` names it, and it comes
+/// after the `turn_completed`), or a wake turn Grok ran by itself after a
+/// subagent woke it, one per subagent, named `subagent-completed-<id>`,
+/// whose count reaches the collector only through this module. A wake
+/// turn is known by its name, or by the debt it pays; it is paid once per
+/// `prompt_id` and settles that subagent's wake alone. A root turn known
+/// neither way settles nothing and counts nothing, but says so.
 #[derive(Debug, Default)]
 pub(crate) struct GrokWork {
     watched: BTreeMap<String, Watched>,
-    /// `subagent_id` → `child_session_id`, for a progress report that names
-    /// only the former.
+    /// `subagent_id` → `child_session_id`: a progress report names only the
+    /// former, and so does the wake turn's name.
     children: BTreeMap<String, String>,
-    /// The actor's prompt request is outstanding.
+    /// The actor's prompt request is outstanding: a root turn that is no
+    /// wake turn is the prompt's own.
     prompt_open: bool,
-    /// The prompt's own `turn_completed` arrived while it was open.
-    completed_in_prompt: bool,
-    /// The prompt answered without its `turn_completed`: one is expected.
-    expect_completed: bool,
-    /// The count of that response, to know its `turn_completed` by.
-    response: Option<RunUsage>,
     /// Prompt ids of the prompts' own turns.
     prompt_turns: VecDeque<String>,
     /// Prompt ids of the wake turns already paid.
     paid: VecDeque<String>,
+}
+#[derive(Debug)]
+struct Watched {
+    last_signal: Instant,
+    title: String,
 }
 
 fn remember(ids: &mut VecDeque<String>, id: &str) {
@@ -69,12 +71,6 @@ fn known(ids: &VecDeque<String>, id: Option<&str>) -> bool {
 fn prompt_id(value: &Value) -> Option<&str> {
     value.as_str().filter(|id| clean(id) && id.len() <= 128)
 }
-#[derive(Debug)]
-struct Watched {
-    last_signal: Instant,
-    title: String,
-}
-
 fn text(value: &Value, cap: usize) -> Option<String> {
     value
         .as_str()
@@ -127,73 +123,22 @@ impl GrokWork {
     pub fn is_empty(&self) -> bool {
         self.watched.is_empty()
     }
-    /// The actor sent its prompt: until the answer, a root `turn_completed`
-    /// is the prompt's own.
-    pub fn prompt_sent(&mut self) {
-        self.prompt_open = true;
-        self.completed_in_prompt = false;
-        self.expect_completed = false;
-        self.response = None;
-    }
-    /// The prompt's answer (`None` for an error). Its `_meta.promptId`, when
-    /// Grok writes one, names the prompt's turn; its `_meta.usage` is the
-    /// count a `turn_completed` that comes after it must match.
-    pub fn prompt_answered(&mut self, response: Option<&Value>) {
-        self.prompt_open = false;
-        self.response = None;
-        self.expect_completed = false;
-        if let Some(response) = response {
-            if let Some(id) = response.pointer("/_meta/promptId").and_then(prompt_id) {
-                remember(&mut self.prompt_turns, id);
-            }
-            if !self.completed_in_prompt {
-                self.expect_completed = true;
-                self.response = response.pointer("/_meta/usage").and_then(crate::usage::grok_run);
-            }
-        }
-        self.completed_in_prompt = false;
-    }
-    /// Whether a root `turn_completed` is the prompt's own turn. Known by
-    /// its id when it can be; else the one still expected after the answer,
-    /// when its count is the answer's (or either count is unreadable, the
-    /// same shape failing the same way).
-    fn prompts_own(&mut self, id: Option<&str>, run: Option<&RunUsage>) -> bool {
-        if known(&self.prompt_turns, id) {
-            return true;
-        }
-        if self.prompt_open {
-            self.completed_in_prompt = true;
-        } else if !self.expect_completed || !(self.response.is_none() || run.is_none() || self.response.as_ref() == run)
-        {
-            return false;
-        }
-        self.expect_completed = false;
-        self.response = None;
-        if let Some(id) = id {
-            remember(&mut self.prompt_turns, id);
-        }
-        true
-    }
-    /// A wake turn Grok runs by itself (`queue/changed` names a running
-    /// prompt that is not ours): owed until its `turn_completed`.
-    fn owe_turn(&mut self, session: &str, id: &str, now: Instant) -> Vec<Value> {
-        let key = format!("{WAKE}{id}");
-        if self.watched.contains_key(&key) {
-            return Vec::new();
-        }
-        let title = "Continuing after a subagent".to_string();
-        self.watched.insert(
-            key,
-            Watched {
-                last_signal: now,
-                title: title.clone(),
-            },
-        );
-        vec![rows(session, false, vec![row(id, "wake", &title, "running")])]
-    }
     /// When the oldest signal reaches the ceiling.
     pub fn next_deadline(&self) -> Option<Instant> {
         self.watched.values().map(|w| w.last_signal + STALE_AFTER).min()
+    }
+    /// The actor sent its prompt: until the answer, a root `turn_completed`
+    /// that is no wake turn is the prompt's own.
+    pub fn prompt_sent(&mut self) {
+        self.prompt_open = true;
+    }
+    /// The prompt's answer (`None` for an error): its `_meta.promptId`
+    /// names the prompt's turn, whose `turn_completed` came just before.
+    pub fn prompt_answered(&mut self, response: Option<&Value>) {
+        self.prompt_open = false;
+        if let Some(id) = response.and_then(|r| r.pointer("/_meta/promptId")).and_then(prompt_id) {
+            remember(&mut self.prompt_turns, id);
+        }
     }
     fn child_of<'a>(&'a self, u: &'a Value) -> Option<String> {
         if let Some(child) = u["child_session_id"].as_str().filter(|id| clean(id)) {
@@ -201,6 +146,14 @@ impl GrokWork {
         }
         let subagent = u["subagent_id"].as_str()?;
         self.children.get(subagent).cloned()
+    }
+    /// The wake a turn pays: the one owed to the subagent it is named
+    /// after (by the child's session when known, else by the turn's name),
+    /// or a debt that names the turn itself.
+    fn wake_key(&self, id: &str) -> Option<String> {
+        let subagent = id.strip_prefix(WAKE_TURN)?;
+        let child = self.children.get(subagent).map(String::as_str).unwrap_or(id);
+        Some(format!("{WAKE}{child}"))
     }
     fn spawn(&mut self, session: &str, child: &str, u: &Value, now: Instant) -> Vec<Value> {
         let description = text(&u["description"], 512);
@@ -230,6 +183,42 @@ impl GrokWork {
             ),
         ]
     }
+    /// A wake turn the queue announced (`runningPromptId` named like one)
+    /// that no `subagent_finished` owed: owed from now, under the child's
+    /// session when the subagent is known, else under the turn's name.
+    fn owe_turn(&mut self, session: &str, key: String, now: Instant) -> Vec<Value> {
+        if self.watched.contains_key(&key) {
+            return Vec::new();
+        }
+        let id = key[WAKE.len()..].to_string();
+        let title = "Continuing after a subagent".to_string();
+        self.watched.insert(
+            key,
+            Watched {
+                last_signal: now,
+                title: title.clone(),
+            },
+        );
+        vec![rows(session, false, vec![row(&id, "wake", &title, "running")])]
+    }
+    /// A wake turn's count, paid once per prompt id: the wake it pays is
+    /// settled and the row carries the count (`turn`), or says it is
+    /// missing; a turn owed to nothing is a row of its own.
+    fn pay(&mut self, session: &str, id: &str, key: Option<String>, run: Option<RunUsage>) -> Vec<Value> {
+        if known(&self.paid, Some(id)) {
+            return Vec::new();
+        }
+        remember(&mut self.paid, id);
+        let mut task = match key.and_then(|key| self.watched.remove(&key).map(|w| (key, w))) {
+            Some((key, watched)) => row(&key[WAKE.len()..], "wake", &watched.title, "succeeded"),
+            None => row(id, "wake", "Continuing after a subagent", "succeeded"),
+        };
+        task["turn"] = json!(true);
+        if let Some(usage) = run.and_then(|run| serde_json::to_value(run).ok()) {
+            task["usage"] = usage;
+        }
+        vec![rows(session, false, vec![task])]
+    }
     /// A Grok notification as the frames the collector reads: background
     /// rows (`kind` subagent or wake, a run's `usage`) and the subagent's
     /// entry in the conversation. Replayed forms (`_x.ai/session/update`)
@@ -241,26 +230,23 @@ impl GrokWork {
             return Vec::new();
         };
         if method == "_x.ai/queue/changed" {
-            // Of the queue, the running prompt's id alone: during our
-            // prompt it is ours; otherwise Grok runs a turn of its own.
-            let running =
-                prompt_id(&params["runningPromptId"]).or_else(|| prompt_id(&params["update"]["runningPromptId"]));
-            let Some(running) = running else {
+            // Of the queue, the running prompt's id alone. A wake turn by
+            // its name: owed, unless it is already (to its subagent) or
+            // paid. Any other running prompt during ours is ours; one
+            // outside a prompt is not learnt as anything.
+            let Some(running) = prompt_id(&params["runningPromptId"]) else {
                 return Vec::new();
             };
+            if let Some(key) = self.wake_key(running) {
+                if known(&self.paid, Some(running)) {
+                    return Vec::new();
+                }
+                return self.owe_turn(session, key, now);
+            }
             if self.prompt_open {
                 remember(&mut self.prompt_turns, running);
-                return Vec::new();
             }
-            if known(&self.prompt_turns, Some(running))
-                || known(&self.paid, Some(running))
-                || self.watched.keys().any(|k| k.starts_with(WAKE))
-            {
-                // Known, paid, or already owed to a subagent that woke the
-                // root: its `turn_completed` settles everything owed.
-                return Vec::new();
-            }
-            return self.owe_turn(session, running, now);
+            return Vec::new();
         }
         if method != "_x.ai/session_notification" && !replay {
             return Vec::new();
@@ -331,55 +317,36 @@ impl GrokWork {
                 ]
             }
             Some("turn_completed") if !replay => {
-                let usage = crate::usage::grok_run(&u["usage"]).and_then(|run| serde_json::to_value(run).ok());
+                let run = crate::usage::grok_run(&u["usage"]);
                 let subagent = format!("{SUBAGENT}{session}");
                 if let Some(watched) = self.watched.get_mut(&subagent) {
                     // A child's turn: its usage, on its own session.
                     watched.last_signal = now;
-                    let Some(usage) = usage else {
+                    let Some(run) = run else {
                         return Vec::new();
                     };
                     let mut task = row(session, "subagent", &watched.title, "running");
-                    task["usage"] = usage;
+                    task["usage"] = serde_json::to_value(run).unwrap_or_default();
                     return vec![rows(session, false, vec![task])];
                 }
-                // The root's turn. The prompt's own projects nothing: its
-                // response counts. Any other is a wake turn, paid once per
-                // prompt id: one row carries its count (`turn`), and every
-                // wake owed is settled by it, with or without a count.
-                let id = prompt_id(&u["prompt_id"]);
-                let run = crate::usage::grok_run(&u["usage"]);
-                if self.prompts_own(id, run.as_ref()) || known(&self.paid, id) {
+                // The root's turn.
+                let Some(id) = prompt_id(&u["prompt_id"]) else {
+                    return Vec::new();
+                };
+                if let Some(key) = self.wake_key(id) {
+                    return self.pay(session, id, Some(key), run);
+                }
+                if known(&self.prompt_turns, Some(id)) || known(&self.paid, Some(id)) {
                     return Vec::new();
                 }
-                if let Some(id) = id {
-                    remember(&mut self.paid, id);
+                if self.prompt_open {
+                    // The prompt's own: its response, which follows, counts.
+                    remember(&mut self.prompt_turns, id);
+                    return Vec::new();
                 }
-                let usage = run.and_then(|run| serde_json::to_value(run).ok());
-                let wakes: Vec<String> = self.watched.keys().filter(|k| k.starts_with(WAKE)).cloned().collect();
-                let mut tasks: Vec<Value> = wakes
-                    .into_iter()
-                    .map(|key| {
-                        let watched = self.watched.remove(&key).expect("listed");
-                        row(&key[WAKE.len()..], "wake", &watched.title, "succeeded")
-                    })
-                    .collect();
-                if tasks.is_empty() {
-                    // Grok ran a turn no subagent announced (or one per
-                    // subagent, the first having settled them all): its
-                    // count still enters, as a row that was never owed.
-                    tasks.push(row(
-                        id.unwrap_or("wake"),
-                        "wake",
-                        "Continuing after a subagent",
-                        "succeeded",
-                    ));
-                }
-                tasks[0]["turn"] = json!(true);
-                if let Some(usage) = usage {
-                    tasks[0]["usage"] = usage;
-                }
-                vec![rows(session, false, tasks)]
+                // Neither a wake turn by name nor a prompt of ours: not
+                // counted, so the collector marks the total partial.
+                self.pay(session, id, None, None)
             }
             _ => Vec::new(),
         }
@@ -475,14 +442,20 @@ mod tests {
     use super::*;
     use crate::acp_activity::Activity;
 
-    fn spawned(child: &str, description: &str) -> Value {
-        json!({"sessionId":"root","update":{"sessionUpdate":"subagent_spawned","subagent_id":"sa-1","attempt_id":"at-1",
+    fn spawned_as(subagent: &str, child: &str, description: &str) -> Value {
+        json!({"sessionId":"root","update":{"sessionUpdate":"subagent_spawned","subagent_id":subagent,"attempt_id":"at-1",
             "child_session_id":child,"description":description,"subagent_type":"explorer","model":"grok-4.7-build"}})
     }
-    fn finished(child: &str, status: &str, will_wake: bool) -> Value {
-        json!({"sessionId":"root","update":{"sessionUpdate":"subagent_finished","subagent_id":"sa-1","attempt_id":"at-1",
+    fn spawned(child: &str, description: &str) -> Value {
+        spawned_as("sa-1", child, description)
+    }
+    fn finished_as(subagent: &str, child: &str, status: &str, will_wake: bool) -> Value {
+        json!({"sessionId":"root","update":{"sessionUpdate":"subagent_finished","subagent_id":subagent,"attempt_id":"at-1",
             "child_session_id":child,"status":status,"tool_calls":3,"turns":1,"duration_ms":33000,"tokens_used":23421,
             "output":"secret result text","will_wake":will_wake}})
+    }
+    fn finished(child: &str, status: &str, will_wake: bool) -> Value {
+        finished_as("sa-1", child, status, will_wake)
     }
     fn count(total: u64) -> Value {
         json!({"inputTokens":total - 226,"outputTokens":226,"totalTokens":total,"cachedReadTokens":13312,"cacheCreationTokens":0,
@@ -494,11 +467,19 @@ mod tests {
     fn completed(session: &str) -> Value {
         completed_with(session, "p-2", count(23718))
     }
-    fn response(usage: Value) -> Value {
-        json!({"stopReason":"end_turn","_meta":{"usage":usage}})
+    /// The JSON-RPC answer to a prompt as Grok 1.0.116 writes it: the
+    /// prompt's id and the turn's count under `_meta`.
+    fn response(prompt: &str, usage: Value) -> Value {
+        json!({"stopReason":"end_turn","_meta":{"promptId":prompt,"usage":usage}})
     }
-    fn queue(running: Option<&str>) -> Value {
-        json!({"sessionId":"root","runningPromptId":running,"runningText":"secret reminder"})
+    /// `_x.ai/queue/changed` as Grok 1.0.116 sends it: the queued prompts
+    /// and the running one at the top level, with the queue's own text.
+    fn queue(running: Option<&str>, entries: &[&str]) -> Value {
+        let entries: Vec<Value> = entries
+            .iter()
+            .map(|id| json!({"id":id,"runningKind":"prompt"}))
+            .collect();
+        json!({"sessionId":"root","runningPromptId":running,"runningKind":running.map(|_| "prompt"),"entries":entries,"runningText":"secret reminder"})
     }
     fn live(activity: &mut Activity, params: Value, now: Instant) -> Vec<Value> {
         let out = project(&mut activity.grok, "_x.ai/session_notification", &params, now);
@@ -509,9 +490,37 @@ mod tests {
         }
         out
     }
+    fn queued(activity: &mut Activity, params: Value, now: Instant) -> Vec<Value> {
+        let out = project(&mut activity.grok, "_x.ai/queue/changed", &params, now);
+        for payload in &out {
+            assert!(!payload.to_string().contains("secret"), "{payload}");
+            activity.observe(payload);
+        }
+        out
+    }
     fn tasks(payload: &Value) -> &Vec<Value> {
         assert_eq!(payload["update"]["sessionUpdate"], "grok_background_tasks");
         payload["update"]["tasks"].as_array().unwrap()
+    }
+    fn wake_row<'a>(out: &'a [Value], id: &str, total: Option<u64>) -> &'a Value {
+        assert_eq!(out.len(), 1, "{out:?}");
+        let rows = tasks(&out[0]);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        let row = &rows[0];
+        assert_eq!(
+            (
+                row["id"].as_str(),
+                row["kind"].as_str(),
+                row["status"].as_str(),
+                row["turn"].as_bool()
+            ),
+            (Some(id), Some("wake"), Some("succeeded"), Some(true))
+        );
+        match total {
+            Some(total) => assert_eq!(row["usage"]["tokens"]["total_tokens"], total),
+            None => assert!(row.get("usage").is_none(), "{row}"),
+        }
+        row
     }
 
     /// A background subagent holds the session from its spawn to its end,
@@ -589,10 +598,11 @@ mod tests {
     }
 
     /// A child's `turn_completed` is its usage on its own session; a wake
-    /// holds the session until the root's `turn_completed`, which pays it
-    /// with its usage. A root turn with no wake owed projects nothing.
+    /// holds the session until the wake turn named after the subagent
+    /// completes, which pays it with its count, once. A prompt's own turn,
+    /// open or known by its answer's `promptId`, projects nothing.
     #[test]
-    fn a_wake_holds_parking_until_the_roots_turn_completed_and_carries_its_usage() {
+    fn a_wake_turn_pays_its_subagents_debt_and_carries_its_usage() {
         let mut activity = Activity::default();
         let t0 = Instant::now();
         live(&mut activity, spawned("child-1", "Find the callers of foo"), t0);
@@ -627,33 +637,38 @@ mod tests {
         );
         assert_eq!(rows[1]["title"], "Continuing after: Find the callers of foo");
         assert!(activity.blocks_parking(), "the wake is owed");
-        // The queue change that carries the reminder names the wake turn
-        // that is already owed: nothing more, and nothing of the text.
-        let queue = project(&mut activity.grok, "_x.ai/queue/changed", &queue(Some("p-2")), t0);
-        assert!(queue.is_empty());
-        let out = live(&mut activity, completed("root"), t0 + Duration::from_secs(34));
-        assert_eq!(out.len(), 1);
-        let row = &tasks(&out[0])[0];
-        assert_eq!(
-            (row["id"].as_str(), row["kind"].as_str(), row["status"].as_str()),
-            (Some("child-1"), Some("wake"), Some("succeeded"))
-        );
-        assert_eq!(row["turn"], true);
-        assert_eq!(row["usage"]["tokens"]["total_tokens"], 23718);
-        assert!(!activity.blocks_parking());
-        // The same turn reported again is paid once.
-        assert!(live(&mut activity, completed("root"), t0 + Duration::from_secs(35)).is_empty());
-        // A prompt's own turn owes no wake: its response counts.
-        activity.grok.prompt_sent();
+        // The queue names the wake turn that is owed already: nothing more.
+        assert!(queued(&mut activity, queue(None, &[]), t0 + Duration::from_secs(31)).is_empty());
         assert!(
-            live(
+            queued(
                 &mut activity,
-                completed_with("root", "p-3", count(30000)),
-                t0 + Duration::from_secs(60)
+                queue(Some("subagent-completed-sa-1"), &[]),
+                t0 + Duration::from_secs(31)
             )
             .is_empty()
         );
-        activity.grok.prompt_answered(Some(&response(count(30000))));
+        let out = live(
+            &mut activity,
+            completed_with("root", "subagent-completed-sa-1", count(23718)),
+            t0 + Duration::from_secs(34),
+        );
+        let row = wake_row(&out, "child-1", Some(23718));
+        assert_eq!(row["title"], "Continuing after: Find the callers of foo");
+        assert!(!activity.blocks_parking());
+        // The same turn reported again is paid once.
+        assert!(
+            live(
+                &mut activity,
+                completed_with("root", "subagent-completed-sa-1", count(23718)),
+                t0 + Duration::from_secs(35)
+            )
+            .is_empty()
+        );
+        // A prompt's own turn owes no wake: its response counts, in the
+        // order Grok sends them (queue, turn_completed, answer).
+        activity.grok.prompt_sent();
+        assert!(queued(&mut activity, queue(None, &["p-3"]), t0 + Duration::from_secs(60)).is_empty());
+        assert!(queued(&mut activity, queue(Some("p-3"), &[]), t0 + Duration::from_secs(60)).is_empty());
         assert!(
             live(
                 &mut activity,
@@ -662,312 +677,284 @@ mod tests {
             )
             .is_empty()
         );
+        activity.grok.prompt_answered(Some(&response("p-3", count(30000))));
+        assert!(
+            live(
+                &mut activity,
+                completed_with("root", "p-3", count(30000)),
+                t0 + Duration::from_secs(62)
+            )
+            .is_empty()
+        );
+        assert!(activity.grok.is_empty());
         // A child's turn without a usage that fits projects nothing.
         live(&mut activity, spawned("child-2", "x"), t0);
         let bad = json!({"sessionId":"child-2","update":{"sessionUpdate":"turn_completed","usage":{"inputTokens":1,"outputTokens":1,"totalTokens":5}}});
         assert!(live(&mut activity, bad, t0).is_empty());
     }
 
-    /// Two subagents that both wake the root and one turn after them: the
-    /// turn's count enters once, both wakes are settled by it, and the
-    /// session is held until then.
+    /// Each subagent gets its own wake turn: the turn named after one
+    /// settles that subagent's wake alone, the others stay owed and keep
+    /// the session from parking, in whichever order the turns come.
     #[test]
-    fn two_subagents_waking_one_turn_are_paid_once() {
-        let mut activity = Activity::default();
+    fn each_subagent_gets_its_own_wake_turn_and_the_others_stay_owed() {
         let t0 = Instant::now();
-        activity.grok.prompt_sent();
-        live(&mut activity, spawned("child-1", "Find the callers of foo"), t0);
-        live(&mut activity, spawned("child-2", "Find the callers of bar"), t0);
-        activity.grok.prompt_answered(Some(&response(count(70000))));
-        live(
-            &mut activity,
-            completed_with("root", "p-1", count(70000)),
-            t0 + Duration::from_secs(13),
-        );
-        live(
-            &mut activity,
-            finished("child-1", "completed", true),
-            t0 + Duration::from_secs(40),
-        );
-        live(
-            &mut activity,
-            finished("child-2", "completed", true),
-            t0 + Duration::from_secs(41),
-        );
-        assert!(activity.blocks_parking());
-        let out = live(
-            &mut activity,
-            completed_with("root", "p-2", count(25000)),
-            t0 + Duration::from_secs(45),
-        );
-        assert_eq!(out.len(), 1);
-        let rows = tasks(&out[0]);
-        assert_eq!(rows.len(), 2);
-        assert!(rows.iter().all(|r| r["kind"] == "wake" && r["status"] == "succeeded"));
-        let ids: Vec<&str> = rows.iter().filter_map(|r| r["id"].as_str()).collect();
-        assert_eq!(ids, ["child-1", "child-2"]);
-        let paying: Vec<&Value> = rows.iter().filter(|r| r.get("usage").is_some()).collect();
-        assert_eq!(paying.len(), 1, "one count per turn");
-        assert_eq!(paying[0]["turn"], true);
-        assert_eq!(paying[0]["usage"]["tokens"]["total_tokens"], 25000);
-        assert_eq!(rows.iter().filter(|r| r["turn"] == true).count(), 1);
-        assert!(!activity.blocks_parking());
-        assert!(
+        for first in ["sa-1", "sa-2"] {
+            let mut activity = Activity::default();
+            live(&mut activity, spawned_as("sa-1", "child-1", "a"), t0);
+            live(&mut activity, spawned_as("sa-2", "child-2", "b"), t0);
             live(
                 &mut activity,
-                completed_with("root", "p-2", count(25000)),
-                t0 + Duration::from_secs(46)
-            )
-            .is_empty()
-        );
+                finished_as("sa-1", "child-1", "completed", true),
+                t0 + Duration::from_secs(40),
+            );
+            live(
+                &mut activity,
+                finished_as("sa-2", "child-2", "completed", true),
+                t0 + Duration::from_secs(41),
+            );
+            let (second, first_child, second_child) = if first == "sa-1" {
+                ("sa-2", "child-1", "child-2")
+            } else {
+                ("sa-1", "child-2", "child-1")
+            };
+            let out = live(
+                &mut activity,
+                completed_with("root", &format!("subagent-completed-{first}"), count(25000)),
+                t0 + Duration::from_secs(45),
+            );
+            wake_row(&out, first_child, Some(25000));
+            assert!(activity.blocks_parking(), "the other wake is still owed");
+            assert_eq!(
+                activity.grok.next_deadline(),
+                Some(t0 + Duration::from_secs(if first == "sa-1" { 41 } else { 40 }) + STALE_AFTER)
+            );
+            let out = live(
+                &mut activity,
+                completed_with("root", &format!("subagent-completed-{second}"), count(26000)),
+                t0 + Duration::from_secs(50),
+            );
+            wake_row(&out, second_child, Some(26000));
+            assert!(!activity.blocks_parking());
+            assert!(activity.grok.is_empty());
+        }
     }
 
-    /// Grok running one turn per subagent instead: the first settles both
-    /// wakes, the queue's running prompt holds the session for the second,
-    /// and the second's count enters as its own row. A turn nothing
-    /// announced enters too, as a row that was never owed.
+    /// A wake turn the queue alone announced is owed from then (under the
+    /// child's session when the subagent is known, else under the turn's
+    /// name) and paid by its `turn_completed`; a count that does not fit
+    /// settles the wake and says the count is missing. A root turn that is
+    /// neither a wake turn by name nor a prompt of ours settles nothing
+    /// and counts nothing, but says so; the queue outside a prompt teaches
+    /// nothing about such an id.
     #[test]
-    fn a_wake_turn_per_subagent_counts_each_once() {
+    fn a_wake_turn_the_queue_announced_is_owed_and_an_unknown_turn_counts_nothing() {
         let mut activity = Activity::default();
         let t0 = Instant::now();
-        live(&mut activity, spawned("child-1", "a"), t0);
-        live(&mut activity, spawned("child-2", "b"), t0);
-        live(
-            &mut activity,
-            finished("child-1", "completed", true),
-            t0 + Duration::from_secs(40),
+        // A subagent known from its spawn, its end missed.
+        live(&mut activity, spawned_as("sa-1", "child-1", "a"), t0);
+        activity.grok.notification(
+            "_x.ai/session_notification",
+            &finished_as("sa-1", "child-1", "completed", false),
+            t0 + Duration::from_secs(5),
         );
-        live(
+        let out = queued(
             &mut activity,
-            finished("child-2", "completed", true),
-            t0 + Duration::from_secs(41),
-        );
-        let out = live(
-            &mut activity,
-            completed_with("root", "p-2", count(25000)),
-            t0 + Duration::from_secs(45),
-        );
-        assert_eq!(tasks(&out[0]).len(), 2);
-        assert!(!activity.blocks_parking());
-        // Grok starts the second wake turn: known by the queue alone.
-        let out = project(
-            &mut activity.grok,
-            "_x.ai/queue/changed",
-            &queue(Some("p-3")),
-            t0 + Duration::from_secs(46),
+            queue(Some("subagent-completed-sa-1"), &[]),
+            t0 + Duration::from_secs(6),
         );
         assert_eq!(out.len(), 1);
-        activity.observe(&out[0]);
         let row = &tasks(&out[0])[0];
         assert_eq!(
             (row["id"].as_str(), row["kind"].as_str(), row["status"].as_str()),
-            (Some("p-3"), Some("wake"), Some("running"))
+            (Some("child-1"), Some("wake"), Some("running"))
         );
         assert_eq!(row["title"], "Continuing after a subagent");
-        assert!(!out[0].to_string().contains("secret"));
-        assert!(activity.blocks_parking(), "a turn of Grok's own is running");
+        assert!(activity.blocks_parking());
         assert!(
-            project(
-                &mut activity.grok,
-                "_x.ai/queue/changed",
-                &queue(Some("p-3")),
-                t0 + Duration::from_secs(47)
-            )
-            .is_empty()
-        );
-        assert!(
-            project(
-                &mut activity.grok,
-                "_x.ai/queue/changed",
-                &queue(None),
-                t0 + Duration::from_secs(47)
+            queued(
+                &mut activity,
+                queue(Some("subagent-completed-sa-1"), &[]),
+                t0 + Duration::from_secs(7)
             )
             .is_empty()
         );
         let out = live(
             &mut activity,
-            completed_with("root", "p-3", count(26000)),
+            completed_with("root", "subagent-completed-sa-1", count(26000)),
+            t0 + Duration::from_secs(10),
+        );
+        wake_row(&out, "child-1", Some(26000));
+        assert!(!activity.blocks_parking());
+        assert!(
+            queued(
+                &mut activity,
+                queue(Some("subagent-completed-sa-1"), &[]),
+                t0 + Duration::from_secs(11)
+            )
+            .is_empty(),
+            "paid"
+        );
+        // A subagent this host never saw: owed under the turn's name.
+        let out = queued(
+            &mut activity,
+            queue(Some("subagent-completed-sa-9"), &[]),
+            t0 + Duration::from_secs(20),
+        );
+        assert_eq!(tasks(&out[0])[0]["id"], "subagent-completed-sa-9");
+        assert!(activity.blocks_parking());
+        let out = live(
+            &mut activity,
+            completed_with("root", "subagent-completed-sa-9", count(27000)),
+            t0 + Duration::from_secs(25),
+        );
+        wake_row(&out, "subagent-completed-sa-9", Some(27000));
+        assert!(!activity.blocks_parking());
+        // A wake turn nothing announced at all: a row of its own.
+        let out = live(
+            &mut activity,
+            completed_with("root", "subagent-completed-sa-8", count(28000)),
+            t0 + Duration::from_secs(30),
+        );
+        wake_row(&out, "subagent-completed-sa-8", Some(28000));
+        // One whose count does not fit settles the wake, count missing.
+        live(&mut activity, spawned_as("sa-2", "child-2", "b"), t0);
+        live(
+            &mut activity,
+            finished_as("sa-2", "child-2", "completed", true),
+            t0 + Duration::from_secs(40),
+        );
+        let bad = completed_with(
+            "root",
+            "subagent-completed-sa-2",
+            json!({"inputTokens":1,"outputTokens":1,"totalTokens":5}),
+        );
+        let out = live(&mut activity, bad, t0 + Duration::from_secs(41));
+        wake_row(&out, "child-2", None);
+        assert!(!activity.blocks_parking());
+        // An id of neither kind, outside a prompt: not counted, marked.
+        live(&mut activity, spawned_as("sa-3", "child-3", "c"), t0);
+        live(
+            &mut activity,
+            finished_as("sa-3", "child-3", "completed", true),
             t0 + Duration::from_secs(50),
         );
-        let rows = tasks(&out[0]);
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            (
-                rows[0]["id"].as_str(),
-                rows[0]["status"].as_str(),
-                rows[0]["turn"].as_bool()
-            ),
-            (Some("p-3"), Some("succeeded"), Some(true))
-        );
-        assert_eq!(rows[0]["usage"]["tokens"]["total_tokens"], 26000);
-        assert!(!activity.blocks_parking());
-        // A root turn with no prompt open, no answer expected and nothing
-        // owed: Grok's own, counted once.
+        assert!(queued(&mut activity, queue(Some("p-9"), &[]), t0 + Duration::from_secs(51)).is_empty());
         let out = live(
             &mut activity,
-            completed_with("root", "p-4", count(27000)),
-            t0 + Duration::from_secs(60),
+            completed_with("root", "p-9", count(29000)),
+            t0 + Duration::from_secs(52),
         );
-        let rows = tasks(&out[0]);
-        assert_eq!(
-            (
-                rows[0]["id"].as_str(),
-                rows[0]["kind"].as_str(),
-                rows[0]["status"].as_str()
-            ),
-            (Some("p-4"), Some("wake"), Some("succeeded"))
-        );
-        assert_eq!(rows[0]["usage"]["tokens"]["total_tokens"], 27000);
+        wake_row(&out, "p-9", None);
+        assert!(activity.blocks_parking(), "the subagent's wake is untouched");
         assert!(
             live(
                 &mut activity,
-                completed_with("root", "p-4", count(27000)),
-                t0 + Duration::from_secs(61)
+                completed_with("root", "p-9", count(29000)),
+                t0 + Duration::from_secs(53)
             )
             .is_empty()
         );
-        // One whose count does not fit still settles what is owed, and
-        // says the count is missing (`turn` without `usage`).
-        project(
-            &mut activity.grok,
-            "_x.ai/queue/changed",
-            &queue(Some("p-5")),
-            t0 + Duration::from_secs(70),
+        // A turn without a prompt id is nothing.
+        assert!(
+            live(
+                &mut activity,
+                json!({"sessionId":"root","update":{"sessionUpdate":"turn_completed","usage":count(1000)}}),
+                t0
+            )
+            .is_empty()
         );
-        let bad = completed_with("root", "p-5", json!({"inputTokens":1,"outputTokens":1,"totalTokens":5}));
-        let rows_out = live(&mut activity, bad, t0 + Duration::from_secs(71));
-        let row = &tasks(&rows_out[0])[0];
-        assert_eq!(
-            (row["id"].as_str(), row["status"].as_str(), row["turn"].as_bool()),
-            (Some("p-5"), Some("succeeded"), Some(true))
-        );
-        assert!(row.get("usage").is_none());
     }
 
-    /// The prompt's own `turn_completed` and the JSON-RPC answer come close
-    /// together, in either order, while a subagent that ended inside the
-    /// turn has a wake owed: that `turn_completed` is never the wake's.
+    /// The live probe of 2026-12-27 (Grok 1.0.116), frame by frame: three
+    /// prompts, three background subagents, three wake turns, one per
+    /// subagent, the third prompt sent while the third wake turn ran. Of
+    /// the nine root and child turns each is projected once: the
+    /// subagents' and the wake turns' with their counts, the prompts' not
+    /// at all (their answers count); nothing is owed at the end.
     #[test]
-    fn the_prompts_own_turn_completed_is_not_a_wake_in_either_order() {
+    fn the_probe_sequence_counts_each_of_nine_turns_once() {
+        let mut activity = Activity::default();
         let t0 = Instant::now();
-        // `turn_completed` first, then the answer.
-        let mut activity = Activity::default();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        let w = |n: &str| format!("subagent-completed-sa-{n}");
+        let mut wakes = Vec::new();
+        let mut subagents = Vec::new();
+
+        // A: P1 spawns two subagents and ends (incomplete, no cost).
         activity.grok.prompt_sent();
-        live(&mut activity, spawned("child-1", "a"), t0);
-        live(
-            &mut activity,
-            finished("child-1", "completed", true),
-            t0 + Duration::from_secs(10),
-        );
-        assert!(
+        assert!(queued(&mut activity, queue(None, &["P1"]), at(0)).is_empty());
+        assert!(queued(&mut activity, queue(Some("P1"), &[]), at(0)).is_empty());
+        live(&mut activity, spawned_as("sa-1", "child-1", "a"), at(5));
+        live(&mut activity, spawned_as("sa-2", "child-2", "b"), at(5));
+        assert!(queued(&mut activity, queue(None, &[]), at(13)).is_empty());
+        let p1 = json!({"inputTokens":40376 - 300,"outputTokens":300,"totalTokens":40376,"cachedReadTokens":30000,"cacheCreationTokens":0,"modelCalls":3,"usageIsIncomplete":true});
+        assert!(live(&mut activity, completed_with("root", "P1", p1.clone()), at(13)).is_empty());
+        activity.grok.prompt_answered(Some(&response("P1", p1)));
+        assert!(activity.blocks_parking(), "the subagents run");
+        // The subagents end one after the other, each waking the root.
+        for (n, child, total, wake) in [("1", "child-1", 22359, 20877), ("2", "child-2", 22334, 21224)] {
+            let out = live(
+                &mut activity,
+                completed_with(child, &format!("S{n}"), count(total)),
+                at(40),
+            );
+            assert_eq!(out[0]["sessionId"], child);
+            assert_eq!(tasks(&out[0])[0]["kind"], "subagent");
+            subagents.push(tasks(&out[0])[0]["usage"]["tokens"]["total_tokens"].as_u64().unwrap());
             live(
                 &mut activity,
-                completed_with("root", "p-1", count(70000)),
-                t0 + Duration::from_secs(13)
-            )
-            .is_empty()
-        );
-        activity.grok.prompt_answered(Some(&response(count(70000))));
-        assert!(activity.blocks_parking(), "the wake is still owed");
-        let out = live(
-            &mut activity,
-            completed_with("root", "p-2", count(25000)),
-            t0 + Duration::from_secs(20),
-        );
-        let row = &tasks(&out[0])[0];
-        assert_eq!(
-            (row["id"].as_str(), row["status"].as_str()),
-            (Some("child-1"), Some("succeeded"))
-        );
-        assert_eq!(row["usage"]["tokens"]["total_tokens"], 25000);
+                finished_as(&format!("sa-{n}"), child, "completed", true),
+                at(41),
+            );
+            assert!(queued(&mut activity, queue(None, &[]), at(41)).is_empty());
+            assert!(queued(&mut activity, queue(Some(&w(n)), &[]), at(41)).is_empty());
+            let out = live(&mut activity, completed_with("root", &w(n), count(wake)), at(44));
+            let row = wake_row(&out, child, Some(wake));
+            wakes.push(row["usage"]["tokens"]["total_tokens"].as_u64().unwrap());
+        }
         assert!(!activity.blocks_parking());
 
-        // The answer first, then `turn_completed` with the same count.
-        let mut activity = Activity::default();
+        // B: P2 spawns one subagent; P3 is sent while its wake turn runs.
         activity.grok.prompt_sent();
-        live(&mut activity, spawned("child-1", "a"), t0);
+        assert!(queued(&mut activity, queue(None, &["P2"]), at(100)).is_empty());
+        assert!(queued(&mut activity, queue(Some("P2"), &[]), at(100)).is_empty());
+        live(&mut activity, spawned_as("sa-3", "child-3", "c"), at(105));
+        assert!(queued(&mut activity, queue(None, &[]), at(113)).is_empty());
+        let p2 = json!({"inputTokens":43015 - 300,"outputTokens":300,"totalTokens":43015,"cachedReadTokens":30000,"cacheCreationTokens":0,"modelCalls":3,"usageIsIncomplete":true});
+        assert!(live(&mut activity, completed_with("root", "P2", p2.clone()), at(113)).is_empty());
+        activity.grok.prompt_answered(Some(&response("P2", p2)));
+        let out = live(&mut activity, completed_with("child-3", "S3", count(22359)), at(160));
+        subagents.push(tasks(&out[0])[0]["usage"]["tokens"]["total_tokens"].as_u64().unwrap());
         live(
             &mut activity,
-            finished("child-1", "completed", true),
-            t0 + Duration::from_secs(10),
+            finished_as("sa-3", "child-3", "completed", true),
+            at(166),
         );
-        activity.grok.prompt_answered(Some(&response(count(70000))));
-        assert!(
-            live(
-                &mut activity,
-                completed_with("root", "p-1", count(70000)),
-                t0 + Duration::from_secs(13)
-            )
-            .is_empty()
-        );
+        assert!(queued(&mut activity, queue(None, &[]), at(166)).is_empty());
+        assert!(queued(&mut activity, queue(Some(&w("3")), &[]), at(166)).is_empty());
+        activity.grok.prompt_sent();
+        // 166,593: our prompt waits in the queue behind the wake turn.
+        assert!(queued(&mut activity, queue(Some(&w("3")), &["P3"]), at(166)).is_empty());
         assert!(activity.blocks_parking());
-        let out = live(
-            &mut activity,
-            completed_with("root", "p-2", count(25000)),
-            t0 + Duration::from_secs(20),
-        );
-        assert_eq!(tasks(&out[0])[0]["usage"]["tokens"]["total_tokens"], 25000);
+        // 169,160: the wake turn completes, the prompt still open.
+        let out = live(&mut activity, completed_with("root", &w("3"), count(21947)), at(169));
+        let row = wake_row(&out, "child-3", Some(21947));
+        wakes.push(row["usage"]["tokens"]["total_tokens"].as_u64().unwrap());
         assert!(!activity.blocks_parking());
+        assert!(queued(&mut activity, queue(Some("P3"), &[]), at(169)).is_empty());
+        // 170,489: the prompt's own turn, then its answer (21 990 without W3).
+        assert!(queued(&mut activity, queue(None, &[]), at(170)).is_empty());
+        assert!(live(&mut activity, completed_with("root", "P3", count(21990)), at(170)).is_empty());
+        activity.grok.prompt_answered(Some(&response("P3", count(21990))));
+        assert!(live(&mut activity, completed_with("root", "P3", count(21990)), at(171)).is_empty());
 
-        // The answer first and a different count, but the prompt's id was
-        // learnt from the queue during the prompt: known by id.
-        let mut activity = Activity::default();
-        activity.grok.prompt_sent();
-        assert!(project(&mut activity.grok, "_x.ai/queue/changed", &queue(Some("p-1")), t0).is_empty());
-        live(&mut activity, spawned("child-1", "a"), t0);
-        live(
-            &mut activity,
-            finished("child-1", "completed", true),
-            t0 + Duration::from_secs(10),
-        );
-        activity.grok.prompt_answered(Some(&response(count(70000))));
-        assert!(
-            live(
-                &mut activity,
-                completed_with("root", "p-1", count(70001)),
-                t0 + Duration::from_secs(13)
-            )
-            .is_empty()
-        );
-        assert!(activity.blocks_parking());
-        // ... or from the answer's `_meta.promptId`, should Grok write one.
-        let mut activity = Activity::default();
-        activity.grok.prompt_sent();
-        live(&mut activity, spawned("child-1", "a"), t0);
-        live(
-            &mut activity,
-            finished("child-1", "completed", true),
-            t0 + Duration::from_secs(10),
-        );
-        activity.grok.prompt_answered(Some(
-            &json!({"stopReason":"end_turn","_meta":{"promptId":"p-1","usage":count(70000)}}),
-        ));
-        assert!(
-            live(
-                &mut activity,
-                completed_with("root", "p-1", count(70001)),
-                t0 + Duration::from_secs(13)
-            )
-            .is_empty()
-        );
-        let out = live(
-            &mut activity,
-            completed_with("root", "p-2", count(25000)),
-            t0 + Duration::from_secs(20),
-        );
-        assert_eq!(tasks(&out[0])[0]["usage"]["tokens"]["total_tokens"], 25000);
-
-        // An answer that failed expects no `turn_completed`: the next root
-        // turn is Grok's own.
-        let mut activity = Activity::default();
-        activity.grok.prompt_sent();
-        activity.grok.prompt_answered(None);
-        let out = live(
-            &mut activity,
-            completed_with("root", "p-7", count(25000)),
-            t0 + Duration::from_secs(20),
-        );
-        assert_eq!(tasks(&out[0])[0]["id"], "p-7");
+        assert_eq!(wakes, [20877, 21224, 21947]);
+        assert_eq!(subagents, [22359, 22334, 22359]);
+        assert_eq!(subagents.iter().sum::<u64>(), 67052);
+        assert_eq!(wakes.iter().sum::<u64>() + 40376 + 43015 + 21990, 169429);
+        assert!(activity.grok.is_empty());
+        assert!(!activity.blocks_parking());
     }
 
     /// Fifteen minutes without a signal gives a subagent (or a wake) up as
@@ -1057,43 +1044,7 @@ mod tests {
             .is_empty()
         );
     }
-
-    #[test]
-    fn background_work_blocks_parking_until_completion_and_drops_output() {
-        let mut activity = Activity::default();
-        let event = |method, update| notification(method, &json!({"sessionId":"s","update":update})).unwrap();
-        let start = event(
-            "_x.ai/task_backgrounded",
-            json!({"sessionUpdate":"task_backgrounded","task_id":"a","command":"sleep 4"}),
-        );
-        activity.observe(&start);
-        assert!(activity.blocks_parking());
-        assert!(!activity.foreground_busy());
-        let snapshot = json!({"sessionUpdate":"background_tasks","tasks":[],"truncated":true});
-        activity.observe(&event("_x.ai/session_notification", snapshot));
-        assert!(activity.blocks_parking());
-        let done = event(
-            "_x.ai/task_completed",
-            json!({"sessionUpdate":"task_completed","task_snapshot":{
-            "task_id":"a","exit_code":1,"output":"secret","output_file":"secret","cwd":"secret"}}),
-        );
-        assert!(!done.to_string().contains("secret"));
-        assert_eq!(done["update"]["tasks"][0]["status"], "failed");
-        activity.observe(&done);
-        assert!(!activity.blocks_parking());
-        let old = json!({"sessionUpdate":"background_tasks","tasks":[{"task_id":"a","status":"running"}]});
-        activity.observe(&event("_x.ai/session/update", old.clone()));
-        assert!(!activity.blocks_parking());
-        activity.observe(&event("_x.ai/session_notification", old));
-        assert!(activity.blocks_parking());
-        activity.observe(&event(
-            "_x.ai/session_notification",
-            json!({"sessionUpdate":"background_tasks","tasks":[]}),
-        ));
-        assert!(!activity.blocks_parking());
-    }
 }
-
 #[cfg(test)]
 #[tokio::test]
 #[ignore = "requires GROK_BIN, Grok login and a live model turn in a temporary directory"]

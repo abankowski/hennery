@@ -389,9 +389,12 @@ fn observe_grok_rows_in(
                 }
             }
             (Some("wake"), Some(run)) => {
-                if indexed.turn_id.is_some() {
-                    stored.totals.partial = true;
-                } else {
+                // The host put the count on this row only for a turn it
+                // told from the prompt's own (by id or by the answer's
+                // count), so it enters inside an open prompt turn too:
+                // Grok runs one turn at a time, and the prompt's has its
+                // own count.
+                {
                     let total = &mut stored.totals;
                     total.partial |= !add_tokens(&mut total.tokens, &run.tokens);
                     add_models(&mut total.models, &run.models);

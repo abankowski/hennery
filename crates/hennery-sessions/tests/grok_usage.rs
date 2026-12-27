@@ -449,11 +449,201 @@ fn a_wake_turn_never_owed_counts_and_a_missing_count_is_partial() {
     assert!(u.session.partial, "a wake turn whose count did not fit");
 }
 
-/// A wake completed while a prompt's turn was open: whether that turn's
-/// count holds it is unverified, so nothing is added and the total is
-/// partial.
+/// A count as Grok 1.0.116 reports a turn: `total` tokens of which 13 312
+/// cached and 226 output, one model row, two calls, a price unless the
+/// turn is `incomplete` (one that ran subagents in the background has no
+/// price and no later correction).
+fn run_with(total: u64, precision: Precision) -> RunUsage {
+    let tokens = tokens(total - 226 - 13_312, 226, 13_312);
+    RunUsage {
+        tokens: tokens.clone(),
+        models: vec![ModelUsage {
+            model: "grok-4.7-build".into(),
+            tokens,
+        }],
+        calls: 2,
+        cost: (precision == Precision::Exact).then(|| TurnCost {
+            amount: total as f64 * 1e-6,
+            currency: "USD".into(),
+            partial: false,
+        }),
+        precision,
+    }
+}
+fn turn_with(total: u64, precision: Precision) -> Box<TurnUsage> {
+    let run = run_with(total, precision);
+    Box::new(TurnUsage {
+        source: "grok".into(),
+        tokens: run.tokens,
+        models: run.models,
+        subagents: None,
+        precision,
+        cost: run.cost,
+    })
+}
+fn wake_rows(child: &str, run: &RunUsage) -> (Vec<Value>, Vec<Value>) {
+    let owed = json!({"id":child,"kind":"wake","title":"Continuing after a subagent","status":"running"});
+    let paid = json!({"id":child,"kind":"wake","title":"Continuing after a subagent","status":"succeeded","turn":true,"usage":serde_json::to_value(run).unwrap()});
+    (vec![owed], vec![paid])
+}
+
+/// The live probe of 2026-12-27 (Grok 1.0.116) as the host projects it:
+/// three prompts (P1 40 376 and P2 43 015 incomplete, P3 21 990), three
+/// background subagents ending between turns (22 359, 22 334, 22 359),
+/// three wake turns, one per subagent (20 877, 21 224, 21 947), the third
+/// completed while P3's turn was open, since the prompt waited in Grok's
+/// queue behind it and P3's answer does not hold it. Every one of the nine
+/// turns counts once: 169 429 in the session, 67 052 apart as subagents.
 #[test]
-fn a_wake_inside_a_turn_marks_the_session_partial() {
+fn the_probe_sequence_counts_each_of_nine_turns_once() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "grok");
+    let mut seq = 2;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+    // A: P1 spawns child-1 and child-2 and ends incomplete.
+    start(&store, "s", "P1", next());
+    for child in ["child-1", "child-2"] {
+        let n = next();
+        rows(
+            &store,
+            "s",
+            n,
+            ROOT,
+            Some("P1"),
+            false,
+            vec![json!({"id":child,"kind":"subagent","title":"a","status":"running"})],
+        );
+    }
+    end(
+        &store,
+        "s",
+        "P1",
+        next(),
+        Some(turn_with(40_376, Precision::Incomplete)),
+    );
+    for (child, total, wake) in [("child-1", 22_359, 20_877), ("child-2", 22_334, 21_224)] {
+        let run = run_with(total, Precision::Exact);
+        let n = next();
+        rows(
+            &store,
+            "s",
+            n,
+            child,
+            None,
+            false,
+            vec![
+                json!({"id":child,"kind":"subagent","title":"a","status":"running","usage":serde_json::to_value(&run).unwrap()}),
+            ],
+        );
+        let n = next();
+        rows(
+            &store,
+            "s",
+            n,
+            ROOT,
+            None,
+            false,
+            vec![json!({"id":child,"kind":"subagent","title":"a","status":"succeeded"})],
+        );
+        let (owed, paid) = wake_rows(child, &run_with(wake, Precision::Exact));
+        let n = next();
+        rows(&store, "s", n, ROOT, None, false, owed);
+        let n = next();
+        rows(&store, "s", n, ROOT, None, false, paid);
+    }
+    // B: P2 spawns child-3; P3 is sent while child-3's wake turn runs.
+    start(&store, "s", "P2", next());
+    let n = next();
+    rows(
+        &store,
+        "s",
+        n,
+        ROOT,
+        Some("P2"),
+        false,
+        vec![json!({"id":"child-3","kind":"subagent","title":"c","status":"running"})],
+    );
+    end(
+        &store,
+        "s",
+        "P2",
+        next(),
+        Some(turn_with(43_015, Precision::Incomplete)),
+    );
+    let run = run_with(22_359, Precision::Exact);
+    let n = next();
+    rows(
+        &store,
+        "s",
+        n,
+        "child-3",
+        None,
+        false,
+        vec![
+            json!({"id":"child-3","kind":"subagent","title":"c","status":"running","usage":serde_json::to_value(&run).unwrap()}),
+        ],
+    );
+    let n = next();
+    rows(
+        &store,
+        "s",
+        n,
+        ROOT,
+        None,
+        false,
+        vec![json!({"id":"child-3","kind":"subagent","title":"c","status":"succeeded"})],
+    );
+    let (owed, paid) = wake_rows("child-3", &run_with(21_947, Precision::Exact));
+    let n = next();
+    rows(&store, "s", n, ROOT, None, false, owed);
+    start(&store, "s", "P3", next());
+    let n = next();
+    rows(&store, "s", n, ROOT, Some("P3"), false, paid);
+    end(&store, "s", "P3", next(), Some(turn_with(21_990, Precision::Exact)));
+
+    let u = usage(&store, "s");
+    let session = &u.session;
+    assert_eq!(session.tokens.as_ref().unwrap().total_tokens, 169_429);
+    assert_eq!(session.models.len(), 1);
+    assert_eq!(session.models[0].tokens.total_tokens, 169_429);
+    assert_eq!((session.turns, session.reported_turns, session.wakes), (3, 3, 3));
+    assert!(!session.partial, "every turn counted");
+    let incomplete = session.incomplete.as_ref().unwrap();
+    assert_eq!((incomplete.turns, incomplete.tokens.total_tokens), (2, 40_376 + 43_015));
+    let subagents = session.subagents.as_ref().unwrap();
+    assert_eq!(subagents.tokens.total_tokens, 67_052);
+    assert_eq!(subagents.apart.as_ref().unwrap().tokens.total_tokens, 67_052);
+    assert_eq!(subagents.calls, 6);
+    assert!(subagents.within.is_none() && subagents.pending.is_none() && subagents.unknown.is_none());
+    // The price: every exact turn and run priced, the two incomplete prompt
+    // turns not, so the sum is partial.
+    let cost = session.cost.as_ref().unwrap();
+    let priced = (20_877 + 21_224 + 21_947 + 21_990 + 67_052) as f64 * 1e-6;
+    assert!((cost.amount - priced).abs() < 1e-9, "{}", cost.amount);
+    assert!(cost.partial);
+    assert_eq!(
+        u.last_turn
+            .as_ref()
+            .unwrap()
+            .usage
+            .as_ref()
+            .unwrap()
+            .tokens
+            .total_tokens,
+        21_990
+    );
+    assert!(u.family.totals.tokens.as_ref().unwrap().total_tokens == 169_429);
+    assert_eq!(u.family.totals.wakes, 3);
+}
+
+/// A wake turn completed while a prompt's turn was open (the prompt was
+/// sent during the wake): the host told it from the prompt's own, so it
+/// counts, beside the prompt's turn.
+#[test]
+fn a_wake_inside_a_turn_counts_beside_the_turn() {
     let store = Store::open_in_memory().unwrap();
     seed(&store, "s", "grok");
     start(&store, "s", "t1", 2);
@@ -470,10 +660,11 @@ fn a_wake_inside_a_turn_marks_the_session_partial() {
     );
     end(&store, "s", "t2", 6, Some(grok_turn(Precision::Exact, None)));
     let u = usage(&store, "s");
-    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 2 * 72_136);
-    assert_eq!(u.session.wakes, 0);
-    assert!(u.session.partial);
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 2 * 72_136 + 23_718);
+    assert_eq!(u.session.wakes, 1);
+    assert!(!u.session.partial);
     assert_eq!(u.session.reported_turns, 2);
+    assert!(u.session.subagents.is_none());
 }
 
 /// Prices add up over the turns and runs that gave one; a counted turn
