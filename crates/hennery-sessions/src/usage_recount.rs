@@ -57,6 +57,10 @@ pub struct SessionReport {
     pub unknown: BTreeMap<&'static str, u64>,
     /// Subagent calls of the candidate turns seen in the events.
     pub subagent_calls: u64,
+    /// Of those, the calls on turns that got a count, which a write fills
+    /// into the turn and the totals: none when counted live, and the rest
+    /// stay on turns left without a count.
+    pub subagent_calls_fillable: u64,
     /// The session's calls were counted live (`reports_calls`): the
     /// subagent totals are not touched, the counts are filled.
     pub subagents_counted_live: bool,
@@ -310,6 +314,7 @@ fn recount_session(
                 added_tokens = added_tokens.saturating_add(usage.tokens.total_tokens);
                 let mut buckets = None;
                 if let Some(children) = children.filter(|_| !live) {
+                    session.subagent_calls_fillable += children.calls;
                     let how = if precision == Precision::Approximate {
                         SubagentCounted::Apart
                     } else {
