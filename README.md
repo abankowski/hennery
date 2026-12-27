@@ -856,6 +856,24 @@ the default place, give `--data-dir <dir>` right after `admin`.
   hennery admin reset-public-url https://hennery.example
   ```
 
+- **Turns without a token count** from 0.18.1 to 0.19.0: a Codex (or Claude
+  over ACP v2) turn whose Usage panel says "No token counts were reported"
+  can be counted from the events the collector kept. Stop the collector
+  first (the command refuses while it runs), copy `hennery.db`,
+  `hennery.db-wal` and `hennery.db-shm` from the data directory somewhere
+  safe, then preview; nothing is written and the database is not changed.
+  Then run it again with `--write`. A second run adds nothing. The idle's own
+  count is used where it exists; a turn without one gets the sum of its
+  model calls, marked approximate (`~`) in the panel, which may be low for
+  an interrupted turn. `--session <id>` limits it to one session; for a
+  collector not in the default place, give `--data-dir <dir>`.
+
+  <!-- check: recount-usage -->
+  ```sh
+  hennery collector recount-usage
+  hennery collector recount-usage --write
+  ```
+
 ## Licence
 
 hennery is licensed under the [GNU Affero General Public License v3.0](LICENSE).

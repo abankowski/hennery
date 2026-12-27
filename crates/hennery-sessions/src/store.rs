@@ -2324,6 +2324,12 @@ impl Store {
         &self.owner
     }
 
+    /// The `user_version` this binary's store migrations reach: a database
+    /// behind it has not been opened by a collector of this version yet.
+    pub fn schema_version() -> i64 {
+        MIGRATIONS.len() as i64
+    }
+
     /// `create_session_with_mcp` for a host that takes no MCP servers: what
     /// the store's own tests start. `false` where that answers `None`.
     pub fn create_session(
