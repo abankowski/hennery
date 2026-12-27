@@ -67,6 +67,7 @@ fn end(store: &Store, raw: &Connection, id: &str, turn: &str, seq: u64, usage: O
         .unwrap();
 }
 /// An `acp_update` as an older collector stored it: in the table, unread.
+#[allow(clippy::too_many_arguments)]
 fn stored_update(
     raw: &Connection,
     owner: &str,
