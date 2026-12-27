@@ -190,9 +190,14 @@ sum only without it, with the same mark; child sessions are not created. A
 preview unless `--write`: the database is opened read-only, no migration
 runs, no byte of the database or its WAL changes; beside a WAL, SQLite's
 `-shm` index may be created or rewritten, as by any reader, and without
-one the database is opened as immutable and no file appears. The command refuses a data directory whose collector
-answers on its admin socket and a database at another `user_version`. A
-second run adds nothing (it reads only turns with `usage IS NULL`); a
+one the database is opened as immutable and no file appears. The command
+refuses a data directory whose collector answers on its admin socket and a
+database at another `user_version`; `--write` also holds the database's
+writer lock (`hennery.db.writer.lock`, the collector's own) from before
+the first read to the end, so a collector without a socket, or one started
+meanwhile, cannot write beside it, and a socket it cannot reach for any
+reason but "not there" or "nothing listens" stops it. A second run adds
+nothing (it reads only turns with `usage IS NULL`); a
 session's subagent calls are filled only when the collector never counted
 them live (`reports_calls`), so nothing counts twice. The report names each
 session's recovered exact and approximate turns, the turns left without a

@@ -859,7 +859,9 @@ the default place, give `--data-dir <dir>` right after `admin`.
 - **Turns without a token count** from 0.18.1 to 0.19.0: a Codex (or Claude
   over ACP v2) turn whose Usage panel says "No token counts were reported"
   can be counted from the events the collector kept. Stop the collector
-  first (the command refuses while it runs), copy `hennery.db`,
+  first (the command refuses while one answers on the admin socket, and
+  `--write` is refused by the database's writer lock while any collector
+  has it open), copy `hennery.db`,
   `hennery.db-wal` and `hennery.db-shm` from the data directory somewhere
   safe, then preview: nothing is written, no byte of the database or its
   WAL changes (SQLite may create or rewrite its `-shm` index beside a WAL,
