@@ -2024,8 +2024,8 @@ impl Actor {
                     match result {
                         // The adapter explicitly reports cancellation and refusal.
                         Ok(response) => {
-                            let outcome = prompt_outcome(&response);
-                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile));
+                            let (outcome, error) = answered(&response, cancelling, conn.limit_stop());
+                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), error, crate::usage::from_response(&response, profile));
                             self.probe_git(&probe_cwd, false);
                             self.probe_quota(&conn);
                         }
@@ -3715,6 +3715,15 @@ fn prompt_outcome(response: &PromptResponse) -> TurnOutcome {
     }
 }
 
+/// How an answered turn ended, and its error. `limit` is the usage limit the
+/// adapter reported beside a plain `end_turn` (`limit_stop`).
+fn answered(response: &PromptResponse, cancelling: bool, limit: Option<String>) -> (TurnOutcome, Option<String>) {
+    match limit {
+        Some(error) if !cancelling && response.stop_reason == StopReason::EndTurn => (TurnOutcome::Failed, Some(error)),
+        _ => (prompt_outcome(response), None),
+    }
+}
+
 fn stop_reason(response: &PromptResponse) -> Option<String> {
     serde_json::to_value(response.stop_reason)
         .ok()
@@ -3747,6 +3756,25 @@ fn parse_prompt(content: Vec<Value>) -> Result<Vec<ContentBlock>, String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_limit_fails_only_a_turn_that_ended_by_itself() {
+        use super::{PromptResponse, StopReason, TurnOutcome, answered};
+
+        let end = |reason, cancelling, limit: Option<&str>| {
+            answered(&PromptResponse::new(reason), cancelling, limit.map(str::to_owned))
+        };
+        let limit = Some("limit");
+        assert_eq!(
+            end(StopReason::EndTurn, false, limit),
+            (TurnOutcome::Failed, Some("limit".into()))
+        );
+        assert_eq!(end(StopReason::EndTurn, false, None), (TurnOutcome::Completed, None));
+        // The operator asked for this end, whatever the adapter answered.
+        assert_eq!(end(StopReason::EndTurn, true, limit), (TurnOutcome::Completed, None));
+        assert_eq!(end(StopReason::Cancelled, false, limit), (TurnOutcome::Cancelled, None));
+        assert_eq!(end(StopReason::Refusal, false, limit), (TurnOutcome::Failed, None));
+    }
+
     #[test]
     fn prompt_refusal_is_a_failed_turn() {
         use super::{PromptResponse, StopReason, TurnOutcome, prompt_outcome};
