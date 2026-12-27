@@ -33,6 +33,9 @@ pub const PROGRESS_EVERY: u64 = 10_000;
 /// The idle carried a summary (`usage` or a quota count) that does not
 /// count: unknown, as on #531.
 pub const UNKNOWN_INVALID_SUMMARY: &str = "idle with an invalid count";
+/// A steered segment of the turn ended with no count, so the segments do
+/// not add up: unknown, as the host leaves such a turn.
+pub const UNKNOWN_SEGMENT_UNCOUNTED: &str = "a steered segment without a count";
 /// No `acp_update` of the turn is stored.
 pub const UNKNOWN_NO_EVENTS: &str = "no events of this turn";
 /// Only replayed history (`early`) of the turn is stored.
@@ -102,6 +105,8 @@ struct Acc {
     root: SubagentCalls,
     children: SubagentCalls,
     summary: bool,
+    /// A root idle of the turn carried no count: the segments do not add up.
+    uncounted_segment: bool,
     sum: TurnSum,
     seen: bool,
     replayed: bool,
@@ -266,10 +271,15 @@ fn recount_session(
                     }
                 }
                 Some("state_update") if !child && update["state"] == "idle" => {
+                    // Every root idle is a segment of the turn, as for the
+                    // host's driver: one without a count makes the sum
+                    // incomplete, so a later count is never the turn's.
                     if idle_has_summary(update) {
                         acc.summary = true;
-                        acc.sum.add(update, source, verified);
+                    } else {
+                        acc.uncounted_segment = true;
                     }
+                    acc.sum.add(update, source, verified);
                 }
                 _ => {}
             }
@@ -376,6 +386,7 @@ fn verdict(acc: Acc, agent: &str) -> Verdict {
     if acc.summary {
         return match acc.sum.usage.filter(|u| !acc.sum.incomplete && u.valid()) {
             Some(usage) => Verdict::Count(Box::new(usage), children, Precision::Exact),
+            None if acc.uncounted_segment => Verdict::Unknown(UNKNOWN_SEGMENT_UNCOUNTED),
             None => Verdict::Unknown(UNKNOWN_INVALID_SUMMARY),
         };
     }
