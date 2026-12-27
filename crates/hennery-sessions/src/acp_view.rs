@@ -16,7 +16,9 @@ use std::collections::HashSet;
 /// connection under the child's id): `mark` puts the child's id on the
 /// event as `_view_child` for the fold, never into storage. With no root
 /// known, nothing is a child's: the root's text is never hidden by a
-/// missing fact (design 2026-12-27, ruling 5).
+/// missing fact (design 2026-12-27, ruling 5). The same rule, walked
+/// turn by turn instead of loaded as a set, names a counted turn's root
+/// in `usage_recount` (`current_root`): a change here is a change there.
 pub(crate) struct Roots(HashSet<String>);
 
 /// SQL: the `acp_update` row `e` is the root's, by the same rule
