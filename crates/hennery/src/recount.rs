@@ -373,7 +373,10 @@ mod tests {
         assert!(!odd.join("hennery.db-wal").exists(), "a clean close");
         let report = recount_in(&odd, &preview(), &mut Vec::new()).unwrap();
         assert_eq!(report.exact(), 1);
-        assert!(!odd.join("hennery.db-wal").exists(), "no file appeared beside the database");
+        assert!(
+            !odd.join("hennery.db-wal").exists(),
+            "no file appeared beside the database"
+        );
     }
 
     #[test]
