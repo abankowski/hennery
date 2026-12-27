@@ -2129,6 +2129,66 @@ mod tests {
         assert_eq!(db.state("s").fold_version, i64::from(FOLD_VERSION));
     }
 
+    /// What a fold version's change costs a stored session: the index of a
+    /// synthetic session of 200 turns, each a prompt, a plan, twelve tool
+    /// calls with their updates and forty message chunks (about 11 000
+    /// events), built again under the new version. Printed for the
+    /// record (27 December 2026, on 16 cores: 13 401 events into 3 200
+    /// entries, the rebuild 0.83 s, the same as the first build); bounded
+    /// loosely, this is a measurement, not a gate, and writing the events
+    /// one by one takes most of a minute, so it runs on request:
+    /// `cargo test -p hennery-sessions --lib a_rebuild_of_a_long -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, about a minute: run with --ignored --nocapture"]
+    fn a_rebuild_of_a_long_synthetic_session_is_measured() {
+        let db = Db::open();
+        db.session("s");
+        db.write(
+            "s",
+            "session_started",
+            &json!({"kind": "session_started", "request_id": "r", "agent_session_id": "a"}),
+        );
+        let acp = |session: &str, update: Value| {
+            json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session, "update": update}})
+        };
+        let mut events = 1;
+        for t in 0..200 {
+            db.write("s", "user_turn", &turn(&format!("t{t}")));
+            db.write(
+                "s",
+                "acp_update",
+                &acp("a", json!({"sessionUpdate": "plan", "entries": [{"content": "step", "priority": "high", "status": "pending"}]})),
+            );
+            events += 2;
+            for c in 0..12 {
+                let session = if c % 4 == 3 { "sub" } else { "a" };
+                db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "tool_call", "toolCallId": format!("c{c}"), "title": "Read a file", "status": "pending", "rawInput": {"path": "/src/lib.rs"}})));
+                db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("c{c}"), "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "fn main() {}\n".repeat(20)}}]})));
+                events += 2;
+            }
+            for m in 0..40 {
+                let session = if m % 5 == 4 { "sub" } else { "a" };
+                db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The parser keeps the path separator as the platform has it. "}})));
+                events += 1;
+            }
+            db.write("s", "turn_ended", &json!({"kind": "turn_ended", "turn_id": format!("t{t}"), "outcome": "completed"}));
+            events += 1;
+        }
+        let started = Instant::now();
+        assert!(db.store.catch_up("s").unwrap().done);
+        let first = started.elapsed();
+        let entries = db.store.entry_count("s").unwrap();
+        db.conn()
+            .execute("UPDATE view_index_state SET fold_version = 0 WHERE session_id = 's'", [])
+            .unwrap();
+        let started = Instant::now();
+        assert!(db.store.catch_up("s").unwrap().done);
+        let rebuild = started.elapsed();
+        assert_eq!(db.state("s").generation, 2);
+        eprintln!("rebuild of {events} events into {entries} entries: first build {first:?}, rebuild {rebuild:?}");
+        assert!(rebuild < Duration::from_secs(60), "the rebuild took {rebuild:?}");
+    }
+
     #[test]
     fn deleting_a_session_removes_its_index() {
         let db = Db::open();
