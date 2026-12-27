@@ -160,7 +160,7 @@ impl Window {
 /// Where a windowed fold stands in its group, without its window: enough
 /// to go on from after a restart, every item it handed out kept by its
 /// owner. `Fold::state` gives it, `Fold::windowed_from` takes it up.
-#[derive(Debug, Clone, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct FoldState {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<String>,
@@ -175,6 +175,23 @@ pub struct FoldState {
     /// `CHILD_RUNS_MAX`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub child_runs: Vec<(String, String)>,
+}
+
+/// Where a fold stands before its first event: in the preamble, as
+/// `Fold::empty` is, so an index's first batch names items as a fresh
+/// fold does.
+impl Default for FoldState {
+    fn default() -> Self {
+        Self {
+            turn: None,
+            group: PREAMBLE.to_string(),
+            ordinal: 0,
+            questions: 0,
+            elided: false,
+            run: None,
+            child_runs: Vec::new(),
+        }
+    }
 }
 
 /// What bounds a fold's group.
@@ -462,7 +479,13 @@ impl<H: Hydrate> Fold<H> {
     pub fn windowed_from(window: Window, hydrate: H, state: FoldState) -> Self {
         Self {
             turn: state.turn,
-            group: state.group,
+            // A state stored by a fold from before `FoldState::default`
+            // stood in the preamble names no group: it is the preamble.
+            group: if state.group.is_empty() {
+                PREAMBLE.to_string()
+            } else {
+                state.group
+            },
             ordinal: state.ordinal,
             questions: state.questions,
             // A windowed fold elides nothing, whatever a state from
