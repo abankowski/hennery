@@ -2702,7 +2702,8 @@ impl Actor {
     /// `config_option_update` (the agent changed its own config, e.g. left
     /// plan mode) replaces the catalogue and carries its extracts.
     fn live_update(&self, payload: Value, turn: Option<&str>) -> SessionBody {
-        let mut body = update(payload, turn);
+        let root = self.agent_session_id.lock().expect("agent session id lock").clone();
+        let mut body = update(payload, turn, root.as_deref());
         if let SessionBody::AcpUpdate { indexed, payload } = &mut body {
             let mut normalized = payload.clone();
             if let Some(update) = normalized.get_mut("update") {
@@ -3665,8 +3666,12 @@ fn catalogue_extracts(options: &[SessionConfigOption]) -> Indexed {
 /// before the start was announced, or replayed by `session/load`. Unlike
 /// the catalogue (P-13), they are the adapter's current state, and they are
 /// emitted in wire order, so the latest wins (plan 6b decision 2).
-fn update(payload: Value, turn: Option<&str>) -> SessionBody {
-    let (title, commands) = state_extracts(&payload);
+fn update(payload: Value, turn: Option<&str>, root: Option<&str>) -> SessionBody {
+    let (title, commands) = if of_root(&payload, root) {
+        state_extracts(&payload)
+    } else {
+        (None, None)
+    };
     SessionBody::AcpUpdate {
         indexed: Indexed {
             turn_id: turn.map(str::to_string),
@@ -3682,11 +3687,25 @@ fn update(payload: Value, turn: Option<&str>) -> SessionBody {
 /// replayed by a load, or sent while the start ran. Marked `early`, so the
 /// collector lets its title only fill an empty one (plan 6b decision 2).
 fn early_update(payload: Value) -> SessionBody {
-    let mut body = update(payload, None);
+    let mut body = update(payload, None, None);
     if let SessionBody::AcpUpdate { indexed, .. } = &mut body {
         indexed.early = true;
     }
     body
+}
+
+/// Whether an update is the root session's: its `sessionId` is the one
+/// the adapter gave the session, or either is unknown (an early update, a
+/// payload without one). A subagent's update (Grok 1.0.116 streams a
+/// child's `session_info_update` and `available_commands_update` on the
+/// root's connection under the child's id; codex-acp and claude-agent-acp
+/// over ACP v2 do the same) is not: its title and commands are the
+/// child's, never the session's (design 2026-12-27, ruling 1).
+fn of_root(payload: &Value, root: Option<&str>) -> bool {
+    match (payload["sessionId"].as_str(), root) {
+        (Some(session), Some(root)) => session == root,
+        _ => true,
+    }
 }
 
 /// The `title` and `commands` extracts (ACP core §3.2) of a
@@ -3976,6 +3995,39 @@ mod tests {
         let long = serde_json::json!({"message": "\u{e9}".repeat(MAX_QUESTION_TITLE + 5)});
         let cut = question_title(PendingKind::Elicitation, &long).unwrap();
         assert_eq!(cut.chars().count(), MAX_QUESTION_TITLE);
+    }
+
+    /// A subagent's `session_info_update` and `available_commands_update`
+    /// (under the child's session id on the root's connection) carry no
+    /// title or commands extract: they are the child's, not the session's.
+    /// The root's do, and so does an update whose session or whose root
+    /// is unknown.
+    #[test]
+    fn a_childs_title_and_commands_are_not_the_sessions() {
+        let title = |session: &str| {
+            serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "session_info_update", "title": "Scout's work"}})
+        };
+        let commands = |session: &str| {
+            serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "review", "description": "Review the diff"}]}})
+        };
+        let extracts = |body: SessionBody| match body {
+            SessionBody::AcpUpdate { indexed, .. } => (indexed.title, indexed.commands.map(|c| c.len())),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(extracts(update(title("root"), None, Some("root"))), (Some("Scout's work".into()), None));
+        assert_eq!(extracts(update(title("sub"), None, Some("root"))), (None, None));
+        assert_eq!(extracts(update(commands("root"), None, Some("root"))), (None, Some(1)));
+        assert_eq!(extracts(update(commands("sub"), None, Some("root"))), (None, None));
+        // The root unknown (an early update): the extract is taken, as before.
+        assert_eq!(extracts(update(title("sub"), None, None)), (Some("Scout's work".into()), None));
+        assert_eq!(extracts(early_update(title("sub"))), (Some("Scout's work".into()), None));
+        // A payload without a session id is not the root's to judge, and
+        // the typed parse of the notification needs one: no extract, as
+        // before this change.
+        let mut without = title("root");
+        without.as_object_mut().unwrap().remove("sessionId");
+        assert_eq!(extracts(update(without, None, Some("root"))), (None, None));
     }
 
     /// A boolean would be discarded by the adapter's schema validator,
