@@ -1185,6 +1185,10 @@ struct ItemStream {
     /// after each batch): the window and a batch at most, whatever the
     /// turn's length.
     peak_held: usize,
+    /// The index's generation the stream knows: one that moved on at a
+    /// `session_started` means a root learnt late changed how what was
+    /// sent reads (`root_changes_reading`), and the stream resyncs.
+    generation: Option<i64>,
 }
 
 impl ItemStream {
@@ -1214,6 +1218,7 @@ impl ItemStream {
             queue: false,
             overflow: false,
             peak_held: 0,
+            generation: None,
         }
     }
 
@@ -1228,6 +1233,7 @@ impl ItemStream {
             tx.send(removed(&self.id)?).await;
             return Ok(());
         }
+        self.generation = Some(self.index_generation()?);
         let Some(burst) = self.resume(anchor, RESUME_MAX_BYTES)? else {
             // Sent once, then the stream ends; a reader gone is no error.
             tx.send(resync()).await;
@@ -1467,6 +1473,14 @@ impl ItemStream {
             self.overflow = true;
             return Ok(());
         }
+        if event.kind == "session_started" {
+            let generation = self.index_generation()?;
+            if self.generation.is_some_and(|known| known != generation) {
+                self.overflow = true;
+                return Ok(());
+            }
+            self.generation = Some(generation);
+        }
         let changed = self.fold_event(event);
         if self.unreadable.load(std::sync::atomic::Ordering::Relaxed) {
             self.overflow = true;
@@ -1513,6 +1527,11 @@ impl ItemStream {
             self.urgent = true;
         }
         Ok(())
+    }
+
+    /// The index's generation now, 0 before its first batch.
+    fn index_generation(&self) -> Result<i64> {
+        Ok(self.store.index_state(&self.id)?.map_or(0, |state| state.generation))
     }
 
     /// Apply one event to the fold, the fold's reads back as of before
@@ -2750,5 +2769,37 @@ mod tests {
             ]
         );
         assert_ne!(live[3].0, live[4].0, "the child's call is not the root's");
+        // A second batch after a resume under a new id: the stream goes on
+        // from where it stood, the index from its state, both with the
+        // root set changed between the batches.
+        write(
+            &conn,
+            &store,
+            "session_started",
+            serde_json::json!({"kind": "session_started", "request_id": "r2", "agent_session_id": "b"}),
+        );
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t2", "content": [{"type": "text", "text": "more"}]}),
+        );
+        for body in [chunk("b", "new root "), chunk("sub", "child still"), chunk("b", "speaks")] {
+            write(&conn, &store, "acp_update", body);
+        }
+        for event in store.events_between("s", stream.cursor, i64::MAX, u32::MAX).unwrap() {
+            stream.apply(&event).unwrap();
+        }
+        let live: Vec<_> = stream.fold.take().iter().map(shape).collect();
+        assert!(store.catch_up("s").unwrap().done);
+        let mut indexed = store.entries_before("s", None, u32::MAX).unwrap();
+        indexed.reverse();
+        let indexed: Vec<_> = indexed.iter().filter(|e| e.item.turn_id.as_deref() == Some("t2")).map(|e| shape(&e.item)).collect();
+        assert_eq!(live, indexed);
+        let texts: Vec<_> = live.iter().map(|(_, sub, text)| (sub.as_deref(), text.as_str())).collect();
+        assert_eq!(
+            texts,
+            [(None, "prompt"), (None, "new root speaks"), (Some("sub"), "child still")]
+        );
     }
 }

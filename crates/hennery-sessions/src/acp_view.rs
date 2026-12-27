@@ -24,17 +24,17 @@ pub(crate) struct Roots(HashSet<String>);
 pub(crate) const ROOT_UPDATE: &str = "(json_extract(e.body,'$.payload.sessionId') IS NULL
    OR json_extract(e.body,'$.payload.sessionId') IN (
         SELECT json_extract(body,'$.agent_session_id') FROM events
-         WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started'
+         WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started' AND applied = 1
         UNION SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2)
    OR (NOT EXISTS (SELECT 1 FROM events WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started'
-                     AND json_extract(body,'$.agent_session_id') IS NOT NULL)
+                     AND applied = 1 AND json_extract(body,'$.agent_session_id') IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM sessions WHERE owner_id = ?1 AND id = ?2 AND agent_session_id IS NOT NULL)))";
 
 impl Roots {
     pub(crate) fn load(conn: &Connection, owner: &str, session: &str) -> Result<Self> {
         let mut stmt = conn.prepare_cached(
             "SELECT json_extract(body,'$.agent_session_id') FROM events
-             WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started'
+             WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started' AND applied = 1
              UNION SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2",
         )?;
         let roots = stmt
@@ -73,6 +73,46 @@ impl Roots {
 /// marked (`Roots`), and a v2 entity's event carries its prefix and seed
 /// (`enrich`). The index, a page's events, the stream's and the resume's,
 /// and the Work snapshot all read the same.
+/// Whether a root the session has just learnt (`new_root`, from the
+/// applied `session_started` event `start`) changes how an update already
+/// stored reads: with no root known before, every update under another id
+/// was the root's and is a subagent's now; with roots known, an update
+/// under the new id was a subagent's and is the root's now. Then the
+/// session's index is built again (`reset_index_in`), so the index, the
+/// stream and a page read the same. A root known already changes nothing.
+pub(crate) fn root_changes_reading(
+    conn: &Connection,
+    owner: &str,
+    session: &str,
+    start: i64,
+    previous_root: Option<&str>,
+    new_root: &str,
+) -> Result<bool> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT json_extract(body,'$.agent_session_id') FROM events
+         WHERE owner_id = ?1 AND session_id = ?2 AND kind = 'session_started' AND applied = 1 AND event_id <> ?3",
+    )?;
+    let mut before = stmt
+        .query_map(params![owner, session, start], |r| r.get::<_, Option<String>>(0))?
+        .filter_map(|row| row.transpose())
+        .collect::<Result<HashSet<String>, _>>()?;
+    before.extend(previous_root.map(str::to_owned));
+    if before.contains(new_root) {
+        return Ok(false);
+    }
+    let sql = if before.is_empty() {
+        "SELECT EXISTS (SELECT 1 FROM events WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
+            AND kind = 'acp_update' AND event_id < ?3
+            AND json_extract(body,'$.payload.sessionId') IS NOT NULL
+            AND json_extract(body,'$.payload.sessionId') <> ?4)"
+    } else {
+        "SELECT EXISTS (SELECT 1 FROM events WHERE owner_id = ?1 AND session_id = ?2 AND applied = 1
+            AND kind = 'acp_update' AND event_id < ?3
+            AND json_extract(body,'$.payload.sessionId') = ?4)"
+    };
+    Ok(conn.query_row(sql, params![owner, session, start, new_root], |r| r.get(0))?)
+}
+
 pub(crate) fn enrich_all(conn: &Connection, owner: &str, session: &str, events: &mut [EventDto]) -> Result<()> {
     let roots = Roots::load(conn, owner, session)?;
     for event in events {
@@ -205,7 +245,7 @@ pub(crate) fn project(tx: &Transaction<'_>, owner: &str, event: &mut EventDto) -
 mod tests {
     use super::*;
     use crate::store::Store;
-    use hennery_proto::frames::{Indexed, SessionBody};
+    use hennery_proto::frames::{Indexed, ParkReason, SessionBody};
 
     fn update(store: &Store, seq: u64, value: Value) -> Vec<EventDto> {
         store
@@ -468,24 +508,30 @@ mod tests {
         assert!(!raw.contains("_view_child"));
     }
 
-    /// A resume gave the session a new agent session id: the updates the
-    /// old root sent are still the root's, and so are the new root's.
+    /// A real resume: the session parks, the resume is requested and the
+    /// host announces it under a new id (an applied `session_started`).
+    /// Both ids are roots; a late chunk under the first is the root's.
     #[test]
-    fn a_former_root_is_still_the_root() {
+    fn a_former_root_is_still_the_root_after_a_resume() {
         let store = Store::open_in_memory().unwrap();
         store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
         started(&store, 1, "first");
         update_under(&store, 2, "first", "before");
         update_under(&store, 3, "sub", "child");
-        // The host re-announces the session under another id (a resume
-        // that made a new session): not applied, and a root all the same.
-        started(&store, 4, "second");
         store
-            .conn()
-            .execute("UPDATE sessions SET agent_session_id='second' WHERE id='s'", [])
+            .ingest("s", 4, &SessionBody::SessionParked { reason: ParkReason::Idle })
             .unwrap();
-        update_under(&store, 5, "second", "after");
-        update_under(&store, 6, "first", "late from the first");
+        assert!(matches!(
+            store.request_resume("s", "hat").unwrap(),
+            crate::store::ResumeRequest::Starting { .. }
+        ));
+        started(&store, 5, "second");
+        assert_eq!(
+            store.find_session("s").unwrap().unwrap().agent_session_id.as_deref(),
+            Some("second")
+        );
+        update_under(&store, 6, "second", "after");
+        update_under(&store, 7, "first", "late from the first");
         assert_eq!(
             children(&store),
             [
@@ -493,6 +539,32 @@ mod tests {
                 ("child".to_string(), Some("sub".to_string())),
                 ("after".to_string(), None),
                 ("late from the first".to_string(), None)
+            ]
+        );
+    }
+
+    /// A `session_started` the collector did not apply (a retried start
+    /// for a session already active) makes no root: an update under its
+    /// id is a child's, before the start and after it alike, so the
+    /// reading of what was indexed before never changes.
+    #[test]
+    fn a_rejected_start_is_not_a_root() {
+        let store = Store::open_in_memory().unwrap();
+        store.create_session("s", "h", "grok", "/tmp", "hat", None).unwrap();
+        started(&store, 1, "a");
+        update_under(&store, 2, "a", "A");
+        update_under(&store, 3, "b", "B");
+        let rejected = store
+            .ingest("s", 4, &SessionBody::session_started("again", "b"))
+            .unwrap();
+        assert!(rejected.is_empty(), "a start for an active session is not applied");
+        update_under(&store, 5, "b", "C");
+        assert_eq!(
+            children(&store),
+            [
+                ("A".to_string(), None),
+                ("B".to_string(), Some("b".to_string())),
+                ("C".to_string(), Some("b".to_string()))
             ]
         );
     }
