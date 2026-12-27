@@ -1636,6 +1636,80 @@ fn native_streamed_text_does_not_spend_one_block_per_fragment() {
     assert_eq!(value["truncated"], true);
 }
 
+/// A stored entity seed from before items named their subagent: read
+/// back by a child's event, the item is the child's all the same. Whose
+/// an item is comes from the event that reads it back, never from the
+/// snapshot (the review's P1: the snapshot made a child's text the
+/// root's again after a turn boundary).
+#[test]
+fn a_seed_without_a_subagent_is_the_childs_when_a_childs_event_reads_it_back() {
+    let mut first = child(
+        acp(
+            2,
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"child "}}),
+        ),
+        "sub",
+    );
+    first.body["indexed"]["acp_protocol"] = json!(2);
+    first.body["_view_entity_prefix"] = json!("lineage");
+    let mut a = Fold::new();
+    a.apply(&turn(1, "A"), &none);
+    a.apply(&first, &none);
+    let (mut seed, _) = a.entity_state(&first).unwrap();
+    assert_eq!(subagent_of(&seed), Some("sub"));
+    // Stored before `Item.subagent` existed.
+    seed.subagent = None;
+    let mut more = child(
+        acp(
+            4,
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"more"}}),
+        ),
+        "sub",
+    );
+    more.body["indexed"]["acp_protocol"] = json!(2);
+    more.body["_view_entity_prefix"] = json!("lineage");
+    more.body["_view_seed"] = serde_json::to_value(&seed).unwrap();
+    let mut b = Fold::new();
+    b.apply(&turn(3, "B"), &none);
+    b.apply(&more, &none);
+    let items = b.take();
+    let item = items.iter().find(|i| i.id == seed.id).unwrap();
+    assert_eq!(subagent_of(item), Some("sub"));
+    assert_eq!(text(item), "child more");
+}
+
+/// Two terminals with the same id, the root's and a child's, neither
+/// enriched with an entity prefix: the child's is keyed under its
+/// lineage, as its enriched events would be, and the root's keeps the
+/// id events without a session id always had.
+#[test]
+fn a_childs_terminal_without_a_prefix_does_not_overwrite_the_roots() {
+    let root = acp(
+        2,
+        json!({"sessionUpdate":"terminal_update","terminalId":"1","command":"root cmd"}),
+    );
+    let sub = child(
+        acp(
+            3,
+            json!({"sessionUpdate":"terminal_update","terminalId":"1","command":"child cmd"}),
+        ),
+        "sub",
+    );
+    let items = fold(&[turn(1, "t1"), root, sub], &none);
+    let terminals: Vec<_> = items
+        .iter()
+        .filter_map(|i| match &i.body {
+            Body::Terminal { command, .. } => Some((i.id.as_str(), subagent_of(i), command.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(terminals.len(), 2, "{terminals:?}");
+    assert_eq!(terminals[0], ("acp:v2:terminal:1", None, Some("root cmd")));
+    assert_eq!(terminals[1].1, Some("sub"));
+    assert_eq!(terminals[1].2, Some("child cmd"));
+    assert_ne!(terminals[0].0, terminals[1].0);
+}
+
 /// A subagent's update: under the child's session id, marked by the
 /// collector as a child's (`_view_child`), as `acp_view::Roots` marks it.
 fn child(mut event: EventDto, id: &str) -> EventDto {
