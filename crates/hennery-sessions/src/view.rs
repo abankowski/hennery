@@ -521,7 +521,7 @@ pub(crate) fn read_page(
     }
     page.push_str(&format!(
         "],\"revision\":{revision},\"epoch\":{},\"older\":{older}",
-        serde_json::to_string(epoch())?
+        serde_json::to_string(&item_epoch(store.index_generation(id)?))?
     ));
     if let Some(cursor) = before_cursor {
         page.push_str(&format!(",\"before_turn\":{}", serde_json::to_string(&cursor)?));
@@ -768,7 +768,7 @@ pub(crate) fn read_entry_page_in(
     page.push_str(&format!(
         ",\"revision\":{},\"epoch\":{},\"older\":{older}",
         state.indexed_to,
-        serde_json::to_string(epoch())?
+        serde_json::to_string(&item_epoch(state.generation))?
     ));
     if let Some(before) = before {
         page.push_str(&format!(",\"before\":{}", serde_json::to_string(&before)?));
@@ -952,6 +952,25 @@ fn stream_anchor(headers: &HeaderMap, params: StreamParams) -> Option<String> {
 fn revision_of(anchor: Option<&str>) -> Option<i64> {
     let (anchor_epoch, revision) = parse_anchor(anchor?)?;
     (anchor_epoch == epoch()).then_some(revision)
+}
+
+/// A session's item page and item stream's epoch: this process's, and
+/// the generation of the session's transcript index. The index built
+/// again (a root learnt late, `reset_index_in`) is a new epoch for the
+/// session: an anchor from before it is `resync_required`, since the
+/// entries a client holds may read differently now, and the page it
+/// reads then carries the new one. A session with no index yet gets its
+/// state row at generation 1 (`Store::index_generation`): the first
+/// build is no such change.
+fn item_epoch(generation: i64) -> String {
+    format!("{}.{generation}", epoch())
+}
+
+/// The revision `anchor` names, if it is of this process's epoch and the
+/// session's index generation (`item_epoch`).
+fn item_revision_of(anchor: Option<&str>, generation: i64) -> Option<i64> {
+    let (anchor_epoch, revision) = parse_anchor(anchor?)?;
+    (anchor_epoch == item_epoch(generation)).then_some(revision)
 }
 
 /// An SSE stream of what `rx` gets, until the collector shuts down or the
@@ -1233,13 +1252,12 @@ impl ItemStream {
             tx.send(removed(&self.id)?).await;
             return Ok(());
         }
-        self.generation = Some(self.index_generation()?);
         let Some(burst) = self.resume(anchor, RESUME_MAX_BYTES)? else {
             // Sent once, then the stream ends; a reader gone is no error.
             tx.send(resync()).await;
             return Ok(());
         };
-        if !burst.is_empty() && !send_burst(tx, burst, anchor_now(self.cursor)).await {
+        if !burst.is_empty() && !send_burst(tx, burst, self.anchor_now()).await {
             return Ok(());
         }
         if self.deleted {
@@ -1297,11 +1315,14 @@ impl ItemStream {
     /// revision to the session's revision: the items changed past the
     /// anchor, each once, as they stand, and the questions of earlier
     /// groups whose events came since, from the store. `None`: no anchor,
-    /// another epoch, a revision the session never reached, or more than a
+    /// another epoch (this process's or the index's generation,
+    /// `item_epoch`), a revision the session never reached, or more than a
     /// resume sends.
     fn resume(&mut self, anchor: Option<&str>, budget: usize) -> Result<Option<Vec<Out>>> {
+        let generation = self.index_generation()?;
+        self.generation = Some(generation);
         let revision = self.store.revision(&self.id)?;
-        let Some(after) = revision_of(anchor).filter(|after| *after <= revision) else {
+        let Some(after) = item_revision_of(anchor, generation).filter(|after| *after <= revision) else {
             return Ok(None);
         };
         let (events, groups) = self
@@ -1531,7 +1552,13 @@ impl ItemStream {
 
     /// The index's generation now, 0 before its first batch.
     fn index_generation(&self) -> Result<i64> {
-        Ok(self.store.index_state(&self.id)?.map_or(0, |state| state.generation))
+        self.store.index_generation(&self.id)
+    }
+
+    /// Where the stream stands, `<epoch>.<generation>:<cursor>`
+    /// (`item_epoch`): every burst's last message carries it.
+    fn anchor_now(&self) -> String {
+        anchor(&item_epoch(self.generation.unwrap_or_default()), self.cursor)
     }
 
     /// Apply one event to the fold, the fold's reads back as of before
@@ -1571,7 +1598,7 @@ impl ItemStream {
         if messages.is_empty() {
             return Ok(true);
         }
-        Ok(send_burst(tx, messages, anchor_now(self.cursor)).await)
+        Ok(send_burst(tx, messages, self.anchor_now()).await)
     }
 
     /// Each item as an SSE `item`, its question overlaid with the store's
@@ -2072,7 +2099,7 @@ mod tests {
         let (_bell, doorbell) = broadcast::channel(1);
         let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
         let mut items = ItemStream::new(store.clone(), "s".into());
-        let anchor = anchor_now(start.event_id);
+        let anchor = item_anchor_now(&store, start.event_id);
         let task = tokio::spawn(async move { items.run(Some(&anchor), doorbell, &tx).await });
         let sent = item(&mut rx).await;
         assert!(
@@ -2134,7 +2161,7 @@ mod tests {
                 );
             }
             let cursor = store.max_event_id().unwrap();
-            let anchor = anchor_now(cursor);
+            let anchor = item_anchor_now(&store, cursor);
             let (bell, doorbell) = broadcast::channel(10);
             let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
             let mut live = ItemStream::new(store.clone(), "s".into());
@@ -2236,7 +2263,7 @@ mod tests {
         assert!(item(&mut list_rx).await.contains(r#"\"count\":1"#));
         let (tx, mut item_rx) = Outbox::new(QUEUE_BYTES);
         let mut stream = ItemStream::new(store.clone(), "s".into());
-        let (item_anchor, item_bell) = (anchor.clone(), bell.subscribe());
+        let (item_anchor, item_bell) = (item_anchor_now(&store, cursor), bell.subscribe());
         let items = tokio::spawn(async move { stream.run(Some(&item_anchor), item_bell, &tx).await });
         tokio::task::yield_now().await;
         // Freeze only. No session event, hub ring or deletion follows.
@@ -2291,6 +2318,12 @@ mod tests {
 
     fn texts(messages: &[Out]) -> Vec<String> {
         messages.iter().map(|m| format!("{:?}", m.event)).collect()
+    }
+
+    /// The session's item anchor at `cursor`: this process's epoch and
+    /// the index's generation, as a page would give it.
+    fn item_anchor_now(store: &Store, cursor: i64) -> String {
+        anchor(&item_epoch(store.index_generation("s").unwrap()), cursor)
     }
 
     /// The answerable pair: `answerable` is the overlay's alone. A
@@ -2371,7 +2404,7 @@ mod tests {
             );
             write(&conn, &store, "acp_update", tool(&format!("c{}", n + 1)));
         }
-        let anchor = anchor_now(start.event_id);
+        let anchor = item_anchor_now(&store, start.event_id);
         let resume = |budget| {
             ItemStream::new(store.clone(), "s".into())
                 .resume(Some(&anchor), budget)
@@ -2422,7 +2455,7 @@ mod tests {
         for n in 0..made {
             last = write(&conn, &store, "acp_update", tool(&format!("c{n}"))).event_id;
         }
-        let anchor = anchor_now(last - 10);
+        let anchor = item_anchor_now(&store, last - 10);
         let mut stream = ItemStream::new(store.clone(), "s".into());
         let burst = stream.resume(Some(&anchor), usize::MAX).unwrap().unwrap();
         let ids = texts(&burst);
@@ -2536,7 +2569,7 @@ mod tests {
         let (bell, doorbell) = broadcast::channel(1);
         let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
         let mut items = ItemStream::new(store.clone(), "s".into());
-        let anchor = anchor_now(start.event_id);
+        let anchor = item_anchor_now(&store, start.event_id);
         tokio::spawn(async move { items.run(Some(&anchor), doorbell, &tx).await });
         // Live first: a ring for the session is followed.
         bell.send(write(&conn, &store, "acp_update", tool("c0"))).unwrap();
@@ -2816,5 +2849,71 @@ mod tests {
                 (Some("sub"), "child still")
             ]
         );
+    }
+
+    /// The review's round 2, P1: a stream resumed with an anchor from
+    /// before the session's index was built again (a root learnt late) is
+    /// told `resync_required`, since the entries the client holds may
+    /// read differently now; the page it reads then gives an anchor the
+    /// next connection resumes from, and that one streams on.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_resumed_from_before_a_rebuild_resyncs_and_the_next_connection_goes_on() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": [{"type": "text", "text": "go"}]}),
+        );
+        let chunk = |session: &str, text: &str| {
+            serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        };
+        write(&conn, &store, "acp_update", chunk("sub", "was the root's"));
+        let anchor_of = |page: &str| {
+            let page: ItemPage = serde_json::from_str(page).unwrap();
+            anchor(&page.epoch, page.revision)
+        };
+        let page = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        let old = anchor_of(&page);
+        assert!(
+            ItemStream::new(store.clone(), "s".into())
+                .resume(Some(&old), usize::MAX)
+                .unwrap()
+                .is_some(),
+            "the page's anchor resumes while the index stands"
+        );
+        // The root learnt late: the index is built again.
+        store.reset_index("s").unwrap();
+        assert!(
+            ItemStream::new(store.clone(), "s".into())
+                .resume(Some(&old), usize::MAX)
+                .unwrap()
+                .is_none(),
+            "an anchor from before the rebuild is resync_required"
+        );
+        // The client reads a page and connects with its anchor: no loop.
+        let page = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        let fresh = anchor_of(&page);
+        let (bell, doorbell) = broadcast::channel(10);
+        let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        let run_anchor = fresh.clone();
+        let task = tokio::spawn(async move { stream.run(Some(&run_anchor), doorbell, &tx).await });
+        tokio::task::yield_now().await;
+        let event = write(&conn, &store, "acp_update", chunk("sub", " and goes on"));
+        bell.send(event).unwrap();
+        let sent = item(&mut rx).await;
+        assert!(
+            sent.contains("and goes on") && !sent.contains("resync_required"),
+            "{sent}"
+        );
+        // And the stream's own anchor resumes too.
+        let resumed = ItemStream::new(store.clone(), "s".into())
+            .resume(Some(&fresh), usize::MAX)
+            .unwrap();
+        assert!(resumed.is_some(), "the fresh anchor resumes");
+        drop(rx);
+        task.await.unwrap().unwrap();
     }
 }
