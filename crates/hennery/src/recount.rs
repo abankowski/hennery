@@ -120,7 +120,7 @@ fn print(report: &Report, out: &mut dyn Write) -> Result<()> {
             if session.subagents_counted_live {
                 write!(
                     out,
-                    "; {found} subagent call{plural} found, already in the session's totals"
+                    "; {found} subagent call{plural} found, skipped because this session already reports calls"
                 )?;
             } else {
                 let fillable = session.subagent_calls_fillable;
@@ -520,7 +520,7 @@ mod tests {
         print(&report, &mut out).unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(out.contains("x (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 3 subagent calls found: 2 to fill, 1 on a turn left without a count\n"), "{out}");
-        assert!(out.contains("y (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found, already in the session's totals\n"), "{out}");
+        assert!(out.contains("y (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found, skipped because this session already reports calls\n"), "{out}");
         assert!(out.contains("z (codex): 2 turns without a count; 1 exact, 0 approximate, 1 left (no model calls stored); 1 subagent call found: 0 to fill, 1 on a turn left without a count\n"), "{out}");
         report.written = true;
         report.sessions[2].skipped = Some("the stored totals exceed the sum of the turns".into());

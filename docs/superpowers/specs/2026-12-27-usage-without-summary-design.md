@@ -190,7 +190,8 @@ prints.
 - **Subagents, never twice.** A session whose `reports_calls` is true was
   counted live by a collector with the subagent feature: its calls are in
   `subagents`, the staging or `pending` already, so the command fills the
-  turn's count only and reports the subagents as "counted live". With
+  turn's count only and reports the subagents as skipped because the
+  session already reports calls. With
   `reports_calls` false nothing was counted live: the command fills the
   turn's `subagents` and the session's `subagents` from the same pass and
   sets `reports_calls`. A session that was mixed (old turns before the
@@ -202,7 +203,8 @@ prints.
   candidates.
 - **Report.** On stdout, one line per session with candidates and a summary:
   candidate turns; recovered exact; recovered approximate; left without a
-  count, by reason; subagent calls filled or "counted live"; sessions
+  count, by reason; subagent calls filled, or skipped because the session
+  already reports calls; sessions
   skipped by the totals guard; "written" or "preview, nothing written".
   Progress on stderr every 10 000 events and at each session's end. The
   measured time and event count on a synthetic database are in the plan's
