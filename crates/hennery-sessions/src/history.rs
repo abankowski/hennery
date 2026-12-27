@@ -1511,8 +1511,8 @@ impl Store {
 
 #[cfg(test)]
 mod tests {
-    use hennery_proto::frames::SessionBody;
     use super::*;
+    use hennery_proto::frames::SessionBody;
     use hennery_view::fold;
     use rusqlite::Connection;
     use serde_json::{Value, json};
@@ -1759,7 +1759,9 @@ mod tests {
         db.conn()
             .execute("UPDATE sessions SET lifecycle='starting' WHERE id='s'", [])
             .unwrap();
-        db.store.ingest("s", 2, &SessionBody::session_started("r", "a")).unwrap();
+        db.store
+            .ingest("s", 2, &SessionBody::session_started("r", "a"))
+            .unwrap();
         assert!(db.store.catch_up("s").unwrap().done);
         assert_eq!(db.state("s").generation, 2);
     }
@@ -1773,7 +1775,11 @@ mod tests {
         db.session("s");
         start(&db, "s", 1, "a");
         db.write("s", "user_turn", &turn("t1"));
-        db.write("s", "acp_update", &acp(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "from a"}})));
+        db.write(
+            "s",
+            "acp_update",
+            &acp(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "from a"}})),
+        );
         assert!(db.store.catch_up("s").unwrap().done);
         assert_eq!(db.state("s").generation, 1);
         start(&db, "s", 2, "b");

@@ -313,7 +313,11 @@ fn many_subagents_do_not_hold_the_window_open() {
         windowed.apply(event, &none);
         windowed.drain();
     }
-    assert!(windowed.current().len() <= WINDOW_MAX_ITEMS, "{}", windowed.current().len());
+    assert!(
+        windowed.current().len() <= WINDOW_MAX_ITEMS,
+        "{}",
+        windowed.current().len()
+    );
     assert!(
         windowed.state().child_runs.len() <= hennery_view::cap::CHILD_RUNS_MAX,
         "{} runs in the state",

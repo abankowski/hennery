@@ -2784,7 +2784,11 @@ mod tests {
             "user_turn",
             serde_json::json!({"turn_id": "t2", "content": [{"type": "text", "text": "more"}]}),
         );
-        for body in [chunk("b", "new root "), chunk("sub", "child still"), chunk("b", "speaks")] {
+        for body in [
+            chunk("b", "new root "),
+            chunk("sub", "child still"),
+            chunk("b", "speaks"),
+        ] {
             write(&conn, &store, "acp_update", body);
         }
         for event in store.events_between("s", stream.cursor, i64::MAX, u32::MAX).unwrap() {
@@ -2794,12 +2798,23 @@ mod tests {
         assert!(store.catch_up("s").unwrap().done);
         let mut indexed = store.entries_before("s", None, u32::MAX).unwrap();
         indexed.reverse();
-        let indexed: Vec<_> = indexed.iter().filter(|e| e.item.turn_id.as_deref() == Some("t2")).map(|e| shape(&e.item)).collect();
+        let indexed: Vec<_> = indexed
+            .iter()
+            .filter(|e| e.item.turn_id.as_deref() == Some("t2"))
+            .map(|e| shape(&e.item))
+            .collect();
         assert_eq!(live, indexed);
-        let texts: Vec<_> = live.iter().map(|(_, sub, text)| (sub.as_deref(), text.as_str())).collect();
+        let texts: Vec<_> = live
+            .iter()
+            .map(|(_, sub, text)| (sub.as_deref(), text.as_str()))
+            .collect();
         assert_eq!(
             texts,
-            [(None, "prompt"), (None, "new root speaks"), (Some("sub"), "child still")]
+            [
+                (None, "prompt"),
+                (None, "new root speaks"),
+                (Some("sub"), "child still")
+            ]
         );
     }
 }
