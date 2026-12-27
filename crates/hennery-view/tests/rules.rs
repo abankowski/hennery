@@ -1708,3 +1708,98 @@ fn native_streamed_text_does_not_spend_one_block_per_fragment() {
     );
     assert_eq!(value["truncated"], true);
 }
+
+#[test]
+fn v2_plan_removal_is_scoped_and_can_reach_an_earlier_turn() {
+    let v2 = |id, session, update| {
+        let mut event = acp(id, update);
+        event.body["payload"]["sessionId"] = json!(session);
+        event.body["indexed"]["acp_protocol"] = json!(2);
+        event
+    };
+    let plan = v2(
+        2,
+        "root",
+        json!({
+            "sessionUpdate": "plan_update", "plan": {"planId": "p", "entries": [{"content": "step"}]}
+        }),
+    );
+    let remove = |id, session, key| v2(id, session, json!({"sessionUpdate":"plan_removed","planId":key}));
+    let mut f = Fold::windowed(hennery_view::Window::DEFAULT, hennery_view::fold::NoHydrate);
+    for event in [turn(1, "t1"), plan, turn(3, "t2")] {
+        f.apply(&event, &none);
+    }
+    let before = f.take();
+    let hydrate = |id: &str| {
+        before
+            .iter()
+            .find(|item| item.id == id)
+            .map(|item| (item.clone(), vec![]))
+    };
+    let mut f = Fold::windowed(hennery_view::Window::DEFAULT, hydrate);
+    assert!(!f.apply(&remove(4, "root", "unknown"), &none));
+    assert!(!f.apply(&remove(5, "child", "p"), &none));
+    assert!(f.apply(&remove(6, "root", "p"), &none));
+    let after = f.take();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].id, before[1].id);
+    assert!(matches!(&after[0].body, Body::Plan { entries, .. } if entries.is_empty()));
+    assert!(!f.apply(&remove(7, "root", "p"), &none));
+}
+
+#[test]
+fn compaction_chunks_and_status_update_the_same_item() {
+    let events = [
+        acp(
+            1,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"orphan","content":{"type":"text","text":"ignored"}}),
+        ),
+        acp(
+            2,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress"}),
+        ),
+        acp(
+            3,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"first "}}),
+        ),
+        acp(
+            4,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"second"}}),
+        ),
+        acp(
+            5,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed"}),
+        ),
+    ];
+    let items = fold(&events, &none);
+    assert_eq!(kinds(&items), ["compaction"]);
+    let item = serde_json::to_value(&items[0]).unwrap();
+    assert_eq!(item["first_event_id"], 2);
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "first second");
+
+    let replacement = acp(
+        6,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":[{"type":"text","text":"final"}]}),
+    );
+    let clear = acp(
+        7,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":null}),
+    );
+    let mut f = Fold::new();
+    for event in &events {
+        f.apply(event, &none);
+    }
+    f.take();
+    f.apply(&replacement, &none);
+    let item = serde_json::to_value(&f.take()[0]).unwrap();
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "final");
+    f.apply(&clear, &none);
+    assert_eq!(serde_json::to_value(&f.take()[0]).unwrap()["summary"], "");
+}
+
+#[test]
+fn old_view_indexes_are_invalidated() {
+    assert_eq!(hennery_view::FOLD_VERSION, 13);
+}

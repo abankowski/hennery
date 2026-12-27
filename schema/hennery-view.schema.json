@@ -180,6 +180,15 @@
       ],
       "type": "object"
     },
+    "CompactionStatus": {
+      "enum": [
+        "in_progress",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
     "ContextEntry": {
       "additionalProperties": false,
       "properties": {
@@ -935,7 +944,7 @@
           "type": "object"
         },
         {
-          "description": "The agent's plan, as its latest update in the group left it.",
+          "description": "The latest snapshot of a plan. Empty entries clear its displayed row.",
           "properties": {
             "entries": {
               "items": {
@@ -955,6 +964,36 @@
           "required": [
             "kind",
             "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One context compaction, with its bounded, optionally streamed summary.",
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "compaction",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/CompactionStatus"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "summary"
           ],
           "type": "object"
         },

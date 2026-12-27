@@ -3,13 +3,14 @@
 //!
 //! A session's events are cut into groups at each `user_turn` event; the
 //! events before the first form the preamble. Every merge stays inside its
-//! group: a chunk run, a tool call's updates, the plan, a question's
+//! group for ordinal items: a chunk run, the legacy plan, a question's
 //! verdict. So folding from any group's start gives the same items, with
 //! the same ids and versions, for the groups it covers as folding the whole
 //! session: a page folds only its own turns, and the item stream keeps only
 //! the current group in memory. Groups are cut on the `kind` column, which
 //! only the collector writes as `user_turn`: no host or agent can forge
-//! one (the review's O-3).
+//! one (the review's O-3). ACP entities with session-scoped IDs may be
+//! updated across groups, with the index supplying their prior state.
 //!
 //! `apply` changes the state; `take` hands out what changed since the last
 //! `take`, each item once and whole, so a page or a resume writes each item
@@ -29,7 +30,9 @@ use crate::cap::{
     NOTE_MAX_BYTES, PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES, WINDOW_MAX_BYTES, WINDOW_MAX_ITEMS, append, clip,
     cut, json_text,
 };
-use crate::item::{Body, Item, Marker, MarkerKind, PlanEntry, Question, Text, ToolCall, Unrecognised};
+use crate::item::{
+    Body, CompactionStatus, Item, Marker, MarkerKind, PlanEntry, Question, Text, ToolCall, Unrecognised,
+};
 use crate::{native, question, tool};
 use hennery_proto::frames::{PendingKind, PendingReason};
 use hennery_proto::rest::{EventDto, PendingState, StoredBlock};
@@ -288,6 +291,7 @@ pub fn weight(item: &Item) -> usize {
             Body::Marker(marker) => {
                 opt(&marker.reason) + opt(&marker.text) + opt(&marker.from) + opt(&marker.to) + opt(&marker.about_turn)
             }
+            Body::Compaction { summary, error, .. } => summary.len() + opt(error),
             Body::Unrecognised(u) => u.update_kind.len() + u.raw.len(),
         }
 }
@@ -368,6 +372,27 @@ fn update_of(body: &Value) -> Option<&Value> {
 
 fn str_at<'a>(value: &'a Value, key: &str) -> Option<&'a str> {
     value.get(key)?.as_str()
+}
+
+fn text_block(block: &Value) -> Option<&str> {
+    (str_at(block, "type") == Some("text"))
+        .then(|| str_at(block, "text"))
+        .flatten()
+}
+
+fn scoped_id(event: &EventDto, update: &Value, field: &str) -> Option<String> {
+    use sha2::{Digest, Sha256};
+    let wire_id = str_at(update, field).filter(|id| !id.is_empty() && id.len() <= ID_MAX_BYTES)?;
+    let session_id = str_at(event.body.get("payload")?, "sessionId")?;
+    let prefix: String = Sha256::digest(session_id.as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    Some(format!("{prefix}:{wire_id}"))
+}
+
+fn plan_id(event: &EventDto, plan: &Value) -> Option<String> {
+    scoped_id(event, plan, "planId").map(|key| format!("acp:plan:{key}"))
 }
 
 impl Default for Fold {
@@ -953,10 +978,7 @@ impl<H: Hydrate> Fold<H> {
                         }
                     })
                     .collect();
-                let id = match str_at(plan, "planId").filter(|id| !id.is_empty() && id.len() <= ID_MAX_BYTES) {
-                    Some(plan_id) => format!("{}:plan:{plan_id}", self.group),
-                    None => format!("{}:plan", self.group),
-                };
+                let id = plan_id(event, plan).unwrap_or_else(|| format!("{}:plan", self.group));
                 if !self.present(&id)
                     && !self.create(
                         event,
@@ -977,6 +999,20 @@ impl<H: Hydrate> Fold<H> {
                     changed
                 });
             }
+            "plan_removed" => {
+                if let Some(id) = plan_id(event, update) {
+                    // An empty snapshot replaces the old row in both pages and live upserts.
+                    self.change(event, &id, |body| match body {
+                        Body::Plan { entries, truncated } if !entries.is_empty() || *truncated => {
+                            entries.clear();
+                            *truncated = false;
+                            true
+                        }
+                        _ => false,
+                    });
+                }
+            }
+            "compaction_update" | "compaction_summary_chunk" => self.compaction(event, update, kind),
             "notice" => {
                 let said = |key| str_at(update, key).map(str::trim).filter(|s| !s.is_empty());
                 let title = said("title").map(|title| clip(title, LABEL_MAX_BYTES));
@@ -1030,6 +1066,84 @@ impl<H: Hydrate> Fold<H> {
         if let Some(id) = self.create_ordinal(event, body) {
             self.run = Some(id);
         }
+    }
+
+    fn compaction(&mut self, event: &EventDto, update: &Value, kind: &str) {
+        let chunk = kind == "compaction_summary_chunk";
+        let Some(key) = scoped_id(event, update, "compactionId") else {
+            if !chunk {
+                self.unrecognised(event, "acp_update/compaction_update");
+            }
+            return;
+        };
+        let id = format!("acp:compaction:{key}");
+        if !self.present(&id)
+            && (chunk
+                || !self.create(
+                    event,
+                    id.clone(),
+                    Body::Compaction {
+                        status: CompactionStatus::InProgress,
+                        summary: String::new(),
+                        error: None,
+                        truncated: false,
+                    },
+                    false,
+                ))
+        {
+            return;
+        }
+        self.change(event, &id, |body| {
+            let Body::Compaction {
+                status,
+                summary,
+                error,
+                truncated,
+            } = body
+            else {
+                return false;
+            };
+            if chunk {
+                if !*truncated && let Some(text) = update.get("content").and_then(text_block) {
+                    let (added, cut_off) = append(summary, text, TEXT_MAX_BYTES);
+                    *truncated = cut_off;
+                    return added > 0 || cut_off;
+                }
+                return false;
+            }
+            let before = (*status, summary.clone(), error.clone(), *truncated);
+            match update.get("status") {
+                Some(Value::Null) => *status = CompactionStatus::InProgress,
+                Some(value) => match value.as_str() {
+                    Some("started" | "in_progress") => *status = CompactionStatus::InProgress,
+                    Some("completed") => *status = CompactionStatus::Completed,
+                    Some("failed") => *status = CompactionStatus::Failed,
+                    Some("cancelled") => *status = CompactionStatus::Cancelled,
+                    _ => {}
+                },
+                None => {}
+            }
+            if let Some(value) = update.get("error") {
+                *error = value.as_str().map(|message| clip(message, NOTE_MAX_BYTES));
+            }
+            if let Some(value) = update.get("summary") {
+                summary.clear();
+                *truncated = false;
+                if let Some(blocks) = value.as_array() {
+                    for (index, text) in blocks.iter().filter_map(text_block).enumerate() {
+                        if index > 0 {
+                            *truncated |= append(summary, "\n\n", TEXT_MAX_BYTES).1;
+                        }
+                        *truncated |= append(summary, text, TEXT_MAX_BYTES).1;
+                        if *truncated {
+                            break;
+                        }
+                    }
+                }
+            }
+            let (old_status, old_summary, old_error, old_truncated) = before;
+            old_status != *status || old_summary != *summary || old_error != *error || old_truncated != *truncated
+        });
     }
 
     fn entity_id(&self, event: &EventDto, kind: &str, wire_id: &str) -> String {

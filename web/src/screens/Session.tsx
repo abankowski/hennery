@@ -156,11 +156,14 @@ interface Props {
 
 /** The newest plan among the loaded items. */
 function latestPlan(items: Item[]): Extract<Item, { kind: 'plan' }> | undefined {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]
-    if (item.kind === 'plan') return item
+  let latest: Extract<Item, { kind: 'plan' }> | undefined
+  for (const item of items) {
+    if (item.kind !== 'plan') continue
+    // An empty snapshot of an identified ACP plan clears just that plan.
+    if (item.id.startsWith('acp:plan:') && Array.isArray(item.entries) && item.entries.length === 0) continue
+    if (!latest || item.version >= latest.version) latest = item
   }
-  return undefined
+  return latest
 }
 
 /** The summary owns the header while present. Delivery's detail read is

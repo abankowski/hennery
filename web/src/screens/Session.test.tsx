@@ -561,6 +561,18 @@ describe('SessionView', () => {
     expect(within(header).queryByText('old step')).toBeNull()
   })
 
+  it('keeps the root plan in the Plan panel after a child plan is cleared', async () => {
+    const plan = (id: string, version: number, entries: { content: string }[]) =>
+      ({ id, version, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries }) as Item
+    const root = plan('acp:plan:root:p', 2, [{ content: 'root step' }])
+    const child = plan('acp:plan:child:p', 3, [])
+    const s = server({ pages: [() => json(page([root, child]))] })
+    const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
+    await screen.findAllByText('root step')
+    await showDetailsTab('Plan')
+    expect(container.querySelector('.session-details .steps')).toHaveTextContent('root step')
+  })
+
   it('names the hats of a reassignment from the hat list', async () => {
     const moved = { id: 'mv', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
     const s = server({

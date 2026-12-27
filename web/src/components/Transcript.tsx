@@ -19,6 +19,7 @@ import ResultReadObserver from './ResultReadObserver'
 import ResultReview from './ResultReview'
 import ItemBoundary from './ItemBoundary'
 import AgentMessage from './items/AgentMessage'
+import Compaction from './items/Compaction'
 import Marker from './items/Marker'
 import PlanItem from './items/PlanItem'
 import PluginContext from './items/PluginContext'
@@ -54,6 +55,8 @@ export function ItemView({ item, env }: { item: Item; env: ItemEnv }) {
       return <ToolCall item={item} env={env} />
     case 'plan':
       return <PlanItem item={item} env={env} />
+    case 'compaction':
+      return <Compaction item={item} env={env} />
     case 'question':
       return <QuestionCard item={item} env={env} />
     case 'marker':
@@ -137,9 +140,9 @@ export default function Transcript({ items, env, turnEnds, waiting = false, revi
         const end = last.turn_id && last.turn_id !== next?.turn_id ? turnEnds?.get(last.turn_id) : undefined
         const reviewEnd = review && last.turn_id === review.turn_id && last.turn_id !== next?.turn_id
         return <Fragment key={first.id}>
-          <div className="entry" data-item-id={first.id} data-items={group.length > 1 ? group.map(item => item.id).join(' ') : undefined}>
+          {!(first.kind === 'plan' && Array.isArray(first.entries) && first.entries.length === 0) && <div className="entry" data-item-id={first.id} data-items={group.length > 1 ? group.map(item => item.id).join(' ') : undefined}>
             {group.length > 1 ? <ToolCallGroup items={group as Array<ItemOf<'tool_call'> | ItemOf<'terminal'>>} env={env} /> : <Row item={first} env={env} />}
-          </div>
+          </div>}
           {end && <div className="divider turn-complete"><span>Turn complete{waiting && index === groups.length - 1 ? ' — waiting for input' : ''} · <time dateTime={end}>{clockTime(end)}</time></span></div>}
           {reviewEnd && <div className="result-review-footer">
             <ResultReview key={review.event_id} id={env.sessionId} review={review} />

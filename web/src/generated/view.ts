@@ -36,7 +36,7 @@ truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } &
 /**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
-truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised);
+truncated?: boolean, } | { "kind": "compaction", status: CompactionStatus, summary: string, error?: string, truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised);
 
 export type Body = { "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
 /**
@@ -46,7 +46,7 @@ truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } &
 /**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
-truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised;
+truncated?: boolean, } | { "kind": "compaction", status: CompactionStatus, summary: string, error?: string, truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised;
 
 export type Text = { text: string,
 /**
@@ -113,6 +113,8 @@ priority?: string,
  * `pending`, `in_progress` or `completed`, as the agent sent it.
  */
 status?: string, };
+
+export type CompactionStatus = "in_progress" | "completed" | "failed" | "cancelled";
 
 export type Question = { pending_id: string, question_kind: PendingKind, request: Request,
 /**

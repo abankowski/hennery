@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { Item, MarkerKind, ToolContent } from '../../generated/view'
-import { ItemView } from '../Transcript'
+import Transcript, { ItemView } from '../Transcript'
 import { MARKER_LABEL } from './Marker'
 import type { ItemEnv, ItemOf } from './types'
 
@@ -274,6 +274,19 @@ describe('tool_call', () => {
     show(item('tool_call', { ...base }))
     expect(screen.queryByRole('alert')).toBeNull()
   })
+})
+
+it('removes the transcript row of a cleared plan', () => {
+  const { container } = render(<Transcript items={[item('plan', { entries: [] })]} env={env} />)
+  expect(container.querySelector('.entry')).toBeNull()
+})
+
+it('renders a folded compaction with a collapsed Markdown summary', () => {
+  const { container } = show(item('compaction', { status: 'completed', summary: 'Remember **the plan**.' }))
+  const details = container.querySelector('details') as HTMLDetailsElement
+  expect(details.open).toBe(false)
+  expect(details.querySelector('summary')?.textContent).toBe('Conversation compacted')
+  expect(details.querySelector('strong')?.textContent).toBe('the plan')
 })
 
 describe('plan', () => {
