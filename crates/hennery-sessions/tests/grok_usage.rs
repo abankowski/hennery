@@ -367,6 +367,8 @@ fn a_wake_counts_in_the_session_totals_not_as_subagents() {
         }),
         precision: Precision::Exact,
     };
+    // Two subagents woke the root; one turn settles both, and only one of
+    // the two rows carries the turn's count (`turn`).
     rows(
         &store,
         "s",
@@ -374,8 +376,13 @@ fn a_wake_counts_in_the_session_totals_not_as_subagents() {
         ROOT,
         None,
         false,
-        vec![json!({"id":CHILD,"kind":"wake","title":"Continuing after: x","status":"running"})],
+        vec![
+            json!({"id":CHILD,"kind":"wake","title":"Continuing after: x","status":"running"}),
+            json!({"id":"grok-child-2","kind":"wake","title":"Continuing after: y","status":"running"}),
+        ],
     );
+    let mut paying = usage_row("wake", "succeeded", &wake);
+    paying["turn"] = json!(true);
     rows(
         &store,
         "s",
@@ -383,7 +390,10 @@ fn a_wake_counts_in_the_session_totals_not_as_subagents() {
         ROOT,
         None,
         false,
-        vec![usage_row("wake", "succeeded", &wake)],
+        vec![
+            paying,
+            json!({"id":"grok-child-2","kind":"wake","title":"Continuing after: y","status":"succeeded"}),
+        ],
     );
     let u = usage(&store, "s");
     assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 72_136 + 25_010);
@@ -398,6 +408,45 @@ fn a_wake_counts_in_the_session_totals_not_as_subagents() {
     assert_eq!(u.family.totals.tokens.as_ref().unwrap().total_tokens, 72_136 + 25_010);
     let wire = serde_json::to_value(&u).unwrap();
     assert_eq!(wire["session"]["wakes"], 1);
+}
+
+/// A wake turn Grok ran with no subagent owing it (one turn per subagent,
+/// or one nothing announced) is a row never seen running, under the
+/// prompt's id: counted once, and no entry. One whose count did not fit
+/// says so: the total is partial, not short by a silent turn.
+#[test]
+fn a_wake_turn_never_owed_counts_and_a_missing_count_is_partial() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "grok");
+    start(&store, "s", "t1", 2);
+    end(&store, "s", "t1", 3, Some(grok_turn(Precision::Exact, Some(0.054_504))));
+    let mut paying = usage_row("wake", "succeeded", &child_run(Some(0.028_372)));
+    paying["id"] = json!("p-4");
+    paying["turn"] = json!(true);
+    rows(&store, "s", 4, ROOT, None, false, vec![paying]);
+    let u = usage(&store, "s");
+    assert_eq!(u.session.wakes, 1);
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 72_136 + 23_718);
+    assert!(!u.session.partial);
+    let cost = u.session.cost.as_ref().unwrap();
+    assert!((cost.amount - 0.082_876).abs() < 1e-9, "{}", cost.amount);
+    assert!(
+        store.find_session_item("s").unwrap().unwrap().background.is_none(),
+        "a row never running makes no entry"
+    );
+    rows(
+        &store,
+        "s",
+        5,
+        ROOT,
+        None,
+        false,
+        vec![json!({"id":"p-5","kind":"wake","title":"Continuing after a subagent","status":"succeeded","turn":true})],
+    );
+    let u = usage(&store, "s");
+    assert_eq!(u.session.wakes, 1);
+    assert_eq!(u.session.tokens.as_ref().unwrap().total_tokens, 72_136 + 23_718);
+    assert!(u.session.partial, "a wake turn whose count did not fit");
 }
 
 /// A wake completed while a prompt's turn was open: whether that turn's

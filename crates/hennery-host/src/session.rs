@@ -1950,6 +1950,9 @@ impl Actor {
                         self.emit(SessionBody::TurnStarted { request_id, turn_id: turn_id.clone() });
                         let reply = conn.send_request(PromptRequest::new(agent_session.clone(), blocks)).block_task();
                         turn = Some(Turn { id: turn_id, reply: Box::pin(reply), cancel_deadline: None });
+                        if conn.billing_advertised() {
+                            activity.lock().expect("activity lock").grok.prompt_sent();
+                        }
                     }
                     Some(SessionCmd::Cancel { request_id, turn_id }) => match turn.as_mut() {
                         Some(running) if running.id == turn_id => {
@@ -2027,11 +2030,19 @@ impl Actor {
                         // The adapter explicitly reports cancellation and refusal.
                         Ok(response) => {
                             let outcome = prompt_outcome(&response);
-                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile, conn.billing_advertised()));
+                            let grok = conn.billing_advertised();
+                            if grok {
+                                let raw = serde_json::to_value(&response).ok();
+                                activity.lock().expect("activity lock").grok.prompt_answered(raw.as_ref());
+                            }
+                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile, grok));
                             self.probe_git(&probe_cwd, false);
                             self.probe_quota(&conn);
                         }
                         Err(err) => {
+                            if conn.billing_advertised() {
+                                activity.lock().expect("activity lock").grok.prompt_answered(None);
+                            }
                             #[cfg(feature = "test-hooks")]
                             if let Some(hooks) = &self.options.test_hooks {
                                 hooks.hold_if_armed(test_hooks::HoldAt::PromptErrored).await;

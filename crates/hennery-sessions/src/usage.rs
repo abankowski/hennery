@@ -380,6 +380,14 @@ fn observe_grok_rows_in(
                 }
                 changed = true;
             }
+            (Some("wake"), None) => {
+                // The row that carries a wake turn's count, without one:
+                // the turn's count did not fit. Never zero, never silent.
+                if row["turn"] == true && row["status"] != "running" {
+                    stored.totals.partial = true;
+                    changed = true;
+                }
+            }
             (Some("wake"), Some(run)) => {
                 if indexed.turn_id.is_some() {
                     stored.totals.partial = true;
