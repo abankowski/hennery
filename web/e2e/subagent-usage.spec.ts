@@ -28,7 +28,7 @@ const tokens = (total: number, input: number, read: number | null, write: number
 const calls = (calls: number, total: number): SubagentCalls => ({ calls, tokens: tokens(total, Math.round(total * 0.3), Math.round(total * 0.6), 0, total - Math.round(total * 0.3) - Math.round(total * 0.6)) })
 const codexTurn = tokens(43093, 316, 42752, 0, 25)
 const claudeTurn = tokens(1500, 200, 1000, 200, 100)
-const totals = (tokens: TokenUsage, turns: number, over: Partial<SessionUsage['session']>): SessionUsage['session'] => ({ tokens, models: [], turns, reported_turns: turns, since: ts, cost: null, partial: false, reports_calls: false, ...over })
+const totals = (tokens: TokenUsage, turns: number, over: Partial<SessionUsage['session']>): SessionUsage['session'] => ({ tokens, models: [], turns, reported_turns: turns, since: ts, cost: null, partial: false, reports_calls: false, wakes: 0, ...over })
 const USAGE: Record<string, SessionUsage> = {
   'codex-sub': {
     session_id: 'codex-sub', source: 'codex', context: { used: 43093, size: 258400, observed_at: '2026-12-26T20:58:00Z' },
