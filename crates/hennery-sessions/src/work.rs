@@ -147,14 +147,6 @@ pub(crate) fn snapshot_in(
     }))
 }
 
-/// The canonical transcript fold supplies message boundaries and plan parsing.
-/// Both the input window and the output are bounded, even for hostile payloads.
-/// A text chunk of the session, by the partial index `events_work_last_message`.
-const TEXT_CHUNK: &str = "e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
-         AND e.kind='acp_update' AND json_extract(e.body,'$.payload.update.sessionUpdate')='agent_message_chunk'
-         AND json_extract(e.body,'$.payload.update.content.type')='text'
-         AND length(json_extract(e.body,'$.payload.update.content.text'))>0";
-
 /// When the root's last words were said: a subagent's text is not the
 /// session's reply. One query walks the partial index
 /// `events_work_last_message` newest first and reads a row only until the
@@ -165,21 +157,12 @@ const TEXT_CHUNK: &str = "e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
 /// case alone). No schema change: a column or an index on the payload's
 /// session id would be a migration.
 fn last_message_at(conn: &Connection, owner: &str, session: &str) -> Result<Option<String>> {
-    let [sql] = last_message_queries();
+    let [sql] = crate::acp_view::last_message_queries();
     Ok(conn.query_row(&sql, params![owner, session], |r| r.get(0)).optional()?)
 }
 
-/// The query behind `last_message_at`, over the partial index
-/// `events_work_last_message`, named so the planner never prefers another
-/// (the review measured 103 ms when it chose `events_by_kind`).
-pub(crate) fn last_message_queries() -> [String; 1] {
-    [format!(
-        "SELECT e.ts FROM events e INDEXED BY events_work_last_message WHERE {TEXT_CHUNK} AND {}
-         ORDER BY e.event_id DESC LIMIT 1",
-        crate::acp_view::ROOT_UPDATE
-    )]
-}
-
+/// The canonical transcript fold supplies message boundaries and plan parsing.
+/// Both the input window and the output are bounded, even for hostile payloads.
 fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkContent> {
     let mut stmt = conn.prepare(
         "SELECT e.event_id,e.host_seq,e.kind,CASE WHEN length(CAST(e.body AS BLOB))<=?3 THEN e.body END,e.ts
@@ -741,7 +724,7 @@ mod tests {
     fn the_roots_last_words_are_read_by_the_partial_index() {
         let store = store();
         let conn = store.conn();
-        for sql in last_message_queries() {
+        for sql in crate::acp_view::last_message_queries() {
             let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
             let owner = store.owner_id().to_string();
             let all: [&dyn rusqlite::ToSql; 3] = [&owner, &"session", &0i64];

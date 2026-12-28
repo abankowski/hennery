@@ -128,7 +128,7 @@ const SOURCES: &[(&str, &str, usize)] = &[
     (
         "hennery-sessions/src/acp_view.rs",
         include_str!("../../hennery-sessions/src/acp_view.rs"),
-        7,
+        8,
     ),
     (
         "hennery-sessions/src/background.rs",
@@ -218,7 +218,7 @@ const SOURCES: &[(&str, &str, usize)] = &[
     (
         "hennery-sessions/src/work.rs",
         include_str!("../../hennery-sessions/src/work.rs"),
-        8,
+        7,
     ),
     (
         "hennery-sessions/src/workspaces.rs",

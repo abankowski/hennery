@@ -32,6 +32,27 @@ pub(crate) const ROOT_UPDATE: &str = "(json_extract(e.body,'$.payload.sessionId'
                      AND applied = 1 AND json_extract(body,'$.agent_session_id') IS NOT NULL)
        AND NOT EXISTS (SELECT 1 FROM sessions WHERE owner_id = ?1 AND id = ?2 AND agent_session_id IS NOT NULL)))";
 
+/// SQL: the `acp_update` row `e` is a text chunk of the session, by the
+/// partial index `events_work_last_message` (`?1` the owner, `?2` the
+/// session).
+const TEXT_CHUNK: &str = "e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
+         AND e.kind='acp_update' AND json_extract(e.body,'$.payload.update.sessionUpdate')='agent_message_chunk'
+         AND json_extract(e.body,'$.payload.update.content.type')='text'
+         AND length(json_extract(e.body,'$.payload.update.content.text'))>0";
+
+/// The query behind Work's `last_message_at`: when the root last spoke,
+/// over the partial index `events_work_last_message`, named so the planner
+/// never prefers another (the review measured 103 ms when it chose
+/// `events_by_kind`). It lives beside `ROOT_UPDATE` so the owner audit
+/// (`hennery-testkit/tests/owner_filter.rs`) resolves every `{CONST}` of
+/// it from one file.
+pub(crate) fn last_message_queries() -> [String; 1] {
+    [format!(
+        "SELECT e.ts FROM events e INDEXED BY events_work_last_message WHERE {TEXT_CHUNK} AND {ROOT_UPDATE}
+         ORDER BY e.event_id DESC LIMIT 1"
+    )]
+}
+
 impl Roots {
     pub(crate) fn load(conn: &Connection, owner: &str, session: &str) -> Result<Self> {
         let mut stmt = conn.prepare_cached(
