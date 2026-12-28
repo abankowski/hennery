@@ -124,3 +124,15 @@ fn unreported_background_cannot_inhibit_parking_without_prior_membership() {
         );
     }
 }
+
+#[test]
+fn a_listed_subagent_blocks_parking_until_the_list_drops_it() {
+    let mut activity = Activity::default();
+    activity.observe(&json!({"update":{"sessionUpdate":"state_update","state":"idle","background":[{"type":"subagent","sessionId":"child"}]}}));
+    assert!(activity.blocks_parking(), "a subagent in the background is work");
+    // The child's own end does not end the root's listing of it.
+    activity.observe(&json!({"update":{"sessionUpdate":"subagent_update","sessionId":"child","state":{"state":"idle","stopReason":"end_turn"}}}));
+    assert!(activity.blocks_parking());
+    activity.observe(&json!({"update":{"sessionUpdate":"state_update","state":"idle","background":[]}}));
+    assert!(!activity.blocks_parking());
+}
