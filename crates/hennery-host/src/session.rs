@@ -84,6 +84,8 @@ pub const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 /// Update kinds a `session/load` replays as history: dropped while the load
 /// is outstanding (ACP core §4.5).
 const HISTORY_KINDS: &[&str] = &[
+    // A past model call's count (ACP v2) belongs to a turn already counted.
+    "token_usage",
     "user_message_chunk",
     "agent_message_chunk",
     "agent_thought_chunk",
@@ -3767,6 +3769,8 @@ mod tests {
     fn v2_resume_preserves_current_state_and_live_updates_after_replay_boundary() {
         let mut replay = super::Replay::default();
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"agent_message","messageId":"old","content":[]}}));
+        // A past model call's count is history too, not an unknown kind.
+        replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"token_usage","usage":{"totalTokens":5,"inputTokens":2,"outputTokens":3}}}));
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"replay_complete"}}));
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":"idle","background":[{"type":"terminal","terminalId":"active"}]}}));
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","messageId":"new","content":{"type":"text","text":"live"}}}));
@@ -3958,6 +3962,9 @@ mod tests {
     fn form_elicitation_is_advertised_as_an_object() {
         let advertised = serde_json::to_value(client_capabilities()).unwrap();
         assert_eq!(advertised["elicitation"], serde_json::json!({"form": {}}));
+        // Not announced over v1: the adapters then keep `usage` in their
+        // prompt response and send no `token_usage`.
+        assert!(advertised.pointer("/session/tokenUsage").is_none());
     }
 
     /// Read raw: one option of a kind this build does not know must not

@@ -13,6 +13,19 @@ The host captures optional end-of-turn ACP usage in `turn_ended.usage`. The
 standard usage field is enabled explicitly in the pinned Rust ACP schema.
 Bundled Claude/Codex profiles additionally interpret their pinned
 `_meta.quota.model_usage` shape. Custom runtimes get standard counters only.
+An adapter that reports each model call as a `token_usage` update over ACP
+v2 (codex-acp 2.18.0, claude-agent-acp 0.120.1) leaves `usage` out of the
+turn's idle; a bundled profile then reads the turn's count from
+`_meta.quota.token_count`, which the adapter builds from the same numbers,
+so the turn counts as it did before. The source is known by the response's
+shape, not by the adapter's version. `token_usage` updates themselves are
+kept as events but make no transcript item and are not summed: Codex's
+count is the root thread's total over the turn, not the sum of its calls,
+and a subagent's calls are reported on the subagent's session. A running
+total (`cumulativeUsage` on `usage_update`) is never added. No `usage` and
+no count is unknown, not zero; a `usage` that is there but invalid is
+unknown as before, whatever the quota says, and a steered turn whose
+segments do not all count is unknown as a whole, not its last segment.
 Counters must be nonnegative integers representable exactly by JavaScript,
 with bounded model names and at most 32 model rows. Model names are redacted
 like other host-owned text. Accumulation saturates at the wire limit and marks
