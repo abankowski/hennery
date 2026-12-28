@@ -1286,6 +1286,11 @@
           "type": "string"
         },
         {
+          "const": "notice",
+          "description": "The adapter's own words to the operator (ACP v2 `notice`), such as\nwhy a turn stopped at a usage limit. `reason`: the severity, `info`,\n`warning` or `error`; `text`: the title, then the description on the\nnext line. Plain text from outside.",
+          "type": "string"
+        },
+        {
           "const": "conflict",
           "description": "`reason`: the seq; `text`: the body received, as JSON text.",
           "type": "string"

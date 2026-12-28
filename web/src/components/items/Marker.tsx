@@ -6,11 +6,13 @@ import { messageOf } from '../../api/errors'
 // behind a disclosure, as text.
 import type { MarkerKind } from '../../generated/view'
 import { clockTime } from '../../lib/time'
+import Notice from './Notice'
 import type { ItemEnv, ItemOf } from './types'
 
 type MarkerItem = ItemOf<'marker'>
 
-export const MARKER_LABEL: Record<MarkerKind, string> = {
+/** Every kind but `notice`, which is no divider (Notice.tsx). */
+export const MARKER_LABEL: Record<Exclude<MarkerKind, 'notice'>, string> = {
   parked: 'Parked',
   resumed: 'Resumed',
   closed: 'Closed',
@@ -93,10 +95,11 @@ export function reasonWords(kind: MarkerKind, reason: string): string {
 }
 
 export function markerLabel(kind: string): string {
-  return Object.hasOwn(MARKER_LABEL, kind) ? MARKER_LABEL[kind as MarkerKind] : 'Something happened'
+  return Object.hasOwn(MARKER_LABEL, kind) ? MARKER_LABEL[kind as keyof typeof MARKER_LABEL] : 'Something happened'
 }
 
 export default function Marker({ item, env }: { item: MarkerItem; env: ItemEnv }) {
+  if (item.marker === 'notice') return <Notice item={item} />
   const clock = clockTime(item.ts)
   const known = Object.hasOwn(MARKER_LABEL, item.marker)
   const backgroundSummary = item.marker === 'host_note' && item.reason === 'Background tasks finished'
