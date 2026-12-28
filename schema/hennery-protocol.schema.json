@@ -9267,6 +9267,131 @@
         }
       ]
     },
+    "SubagentCalls": {
+      "description": "Model calls of a turn's native subagents, as the `token_usage` updates\non their own ACP v2 sessions report them (codex-acp 2.18.0,\nclaude-agent-acp 0.120.1). A call without tokens is never reported, so\n`calls` is at least one wherever this appears.",
+      "properties": {
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        }
+      },
+      "required": [
+        "calls",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "SubagentCounted": {
+      "description": "How a turn's subagent calls relate to the turn's own numbers, read from\nthe idle's shape at the turn's end (subagent usage design, 2026-12-26).",
+      "oneOf": [
+        {
+          "const": "apart",
+          "description": "In neither `tokens` nor `models`: the rows add up to the count\nexactly (Codex: one row equal to `token_count`).",
+          "type": "string"
+        },
+        {
+          "const": "within",
+          "description": "Already in the `models` rows, which exceed the count by at least the\ncalls (Claude: `result.modelUsage` counts its subagents).",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The shape does not say: no rows, no count, rows exceeding the count\nby less than the calls, or calls carried from before the turn.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubagentTotals": {
+      "description": "A session's (or family's) subagent calls: everything reported, and by\nhow it relates to the counts. `pending` are the calls reported after\nthe last turn ended, which the next turn to end takes.",
+      "properties": {
+        "apart": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "turns": {
+          "description": "Turns with any subagent call.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "within": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "calls",
+        "turns",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "SubagentUsage": {
+      "description": "A turn's subagent calls and how they relate to its count.",
+      "properties": {
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counted": {
+          "$ref": "#/$defs/SubagentCounted"
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        }
+      },
+      "required": [
+        "calls",
+        "tokens",
+        "counted"
+      ],
+      "type": "object"
+    },
     "TextRole": {
       "enum": [
         "user",
@@ -9380,6 +9505,17 @@
         "source": {
           "description": "Adapter profile, not an asserted billing identity.",
           "type": "string"
+        },
+        "subagents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn's subagent calls, when any were reported (ACP v2)."
         },
         "tokens": {
           "$ref": "#/$defs/TokenUsage"
@@ -9616,11 +9752,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "reports_calls": {
+          "default": false,
+          "description": "The adapter has reported model calls one by one (ACP v2\n`token_usage`, root or subagent). False: no `subagents` means\nunknown, not none.",
+          "type": "boolean"
+        },
         "since": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "subagents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentTotals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Subagent calls, when any were reported; not in `tokens` or `models`\nwhen `apart`."
         },
         "tokens": {
           "anyOf": [

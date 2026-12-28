@@ -24,6 +24,7 @@ fn usage() -> Box<TurnUsage> {
             cache_write_tokens: Some(5),
         },
         models: vec![],
+        subagents: None,
     })
 }
 

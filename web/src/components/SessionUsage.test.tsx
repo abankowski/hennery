@@ -1,13 +1,13 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import UsagePanel, { UsageMeter } from './SessionUsage'
-import type { SessionUsage } from '../generated/protocol'
+import UsagePanel, { UsageMeter, subagentLine, subagentTotalsLine } from './SessionUsage'
+import type { SessionUsage, SubagentCalls, SubagentTotals } from '../generated/protocol'
 import type { SessionUsageState } from '../hooks/useSessionUsage'
 
 function fixture(): SessionUsage {
   const tokens = { input_tokens: 10, output_tokens: 5, cache_read_tokens: 80, cache_write_tokens: 5, total_tokens: 100 }
-  const total = { tokens, models: [{ model: 'claude-test', tokens }], turns: 2, reported_turns: 1, since: '2026-11-02T10:00:00Z', cost: { amount: 2.31, currency: 'USD', observed_at: '2026-11-02T10:00:00Z', partial: true }, partial: true }
+  const total = { tokens, models: [{ model: 'claude-test', tokens }], turns: 2, reported_turns: 1, since: '2026-11-02T10:00:00Z', cost: { amount: 2.31, currency: 'USD', observed_at: '2026-11-02T10:00:00Z', partial: true }, partial: true, reports_calls: false }
   return {
     session_id: 's', source: 'claude', context: { used: 124000, size: 200000, observed_at: new Date().toISOString() },
     last_turn: { turn_id: 't', outcome: 'completed', observed_at: new Date().toISOString(), usage: { source: 'claude', tokens, models: [] } },
@@ -55,6 +55,44 @@ describe('observed session usage', () => {
     expect(screen.getByText(/^Requested 1 hour for the main conversation/)).toHaveTextContent('Claude does not confirm the effective TTL.')
     await userEvent.click(screen.getByRole('radio', { name: '5 min' }))
     expect(s.setRetention).toHaveBeenCalledWith('5m')
+  })
+  // Subagent calls (ACP v2 `token_usage` on the subagents' own sessions):
+  // one line under the number, saying whether the calls are outside the
+  // counts (Codex), inside the model rows (Claude) or of unknown relation.
+  const calls = (calls: number, total: number): SubagentCalls => ({ calls, tokens: { input_tokens: total - 100, output_tokens: 100, total_tokens: total, cache_read_tokens: 0, cache_write_tokens: 0 } })
+  const totals = (over: Partial<SubagentTotals>): SubagentTotals => ({ calls: 7, turns: 3, tokens: calls(7, 12300).tokens, ...over })
+  it('names subagent usage apart from, within or without relation to the counts', () => {
+    expect(subagentLine({ ...calls(2, 5000), counted: 'apart' })).toBe('Subagents 5K in 2 calls, not in the counts above')
+    expect(subagentLine({ ...calls(1, 5000), counted: 'within' })).toBe('Subagents 5K in 1 call, within the model rows')
+    expect(subagentLine({ ...calls(2, 5000), counted: 'unknown' })).toBe('Subagents 5K in 2 calls')
+    expect(subagentLine(null)).toBeNull()
+    expect(subagentTotalsLine(totals({ apart: calls(7, 12300) }))).toBe('Subagents 12.3K in 7 calls over 3 turns, not included above')
+    expect(subagentTotalsLine(totals({ within: calls(7, 12300) }))).toBe('Subagents 12.3K in 7 calls over 3 turns, within the model rows')
+    expect(subagentTotalsLine(totals({ apart: calls(4, 8100), unknown: calls(3, 4200) }))).toBe('Subagents 12.3K in 7 calls over 3 turns, 8.1K not included above')
+    expect(subagentTotalsLine(totals({ unknown: calls(7, 12300) }))).toBe('Subagents 12.3K in 7 calls over 3 turns')
+    expect(subagentTotalsLine(totals({ calls: 8, tokens: calls(8, 13500).tokens, apart: calls(7, 12300), pending: calls(1, 1200) }))).toBe('Subagents 13.5K in 8 calls over 3 turns, not included above, 1.2K pending')
+    expect(subagentTotalsLine(totals({ calls: 1, turns: 0, tokens: calls(1, 1200).tokens, pending: calls(1, 1200) }))).toBe('Subagents 1.2K in 1 call, 1.2K pending')
+    expect(subagentTotalsLine(null)).toBeNull()
+    const u = fixture()
+    u.source = 'codex'
+    u.last_turn!.usage!.subagents = { ...calls(2, 5000), counted: 'apart' }
+    u.session = { ...u.session, reports_calls: true, subagents: totals({ apart: calls(7, 12300) }) }
+    u.family.totals = { ...u.family.totals, subagents: totals({ calls: 9, turns: 4, tokens: calls(9, 17300).tokens, apart: calls(7, 12300), within: calls(2, 5000) }) }
+    render(<UsagePanel state={state(u)} away={false} />)
+    expect(within(screen.getByRole('region', { name: 'Last turn' })).getByText('Subagents 5K in 2 calls, not in the counts above')).toHaveClass('usage-note')
+    expect(within(screen.getByRole('region', { name: 'This session' })).getByText('Subagents 12.3K in 7 calls over 3 turns, not included above')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Family' })).getByText('Subagents 17.3K in 9 calls over 4 turns, 12.3K not included above')).toBeInTheDocument()
+    // The counts themselves are what they were.
+    expect(within(screen.getByRole('region', { name: 'This session' })).getByText('≥ 100')).toBeInTheDocument()
+  })
+  it('shows no subagent line for a runtime that reports no calls, nor for none', () => {
+    const { unmount } = render(<UsagePanel state={state(fixture())} away={false} />)
+    expect(document.querySelector('.usage-subagents')).toBeNull()
+    unmount()
+    const u = fixture(); u.session = { ...u.session, reports_calls: true }
+    render(<UsagePanel state={state(u)} away={false} />)
+    expect(document.querySelector('.usage-subagents')).toBeNull()
+    expect(screen.queryByText(/^Subagent calls are not reported/)).not.toBeInTheDocument()
   })
   it('meter opens usage and does not infer cache expiry from context age', async () => {
     const open = vi.fn()

@@ -27,7 +27,43 @@ no count is unknown, not zero; a `usage` that is there but invalid is
 unknown as before, whatever the quota says, and a steered turn whose
 segments do not all count is unknown as a whole, not its last segment.
 Counters must be nonnegative integers representable exactly by JavaScript,
-with bounded model names and at most 32 model rows. Model names are redacted
+with bounded model names and at most 32 model rows.
+
+### Subagent calls
+
+A native subagent's `token_usage` (a `sessionId` other than the root's,
+`sessions.agent_session_id`) is a call of this session's turn, named apart
+from the turn's count: `TurnUsage.subagents` (`calls`, `tokens`, `counted`)
+and `UsageTotals.subagents` (`calls`, `turns`, `tokens`, and the calls by
+`apart`, `within`, `unknown` and `pending`). The collector stages a child's
+call for the turn the host stamped on it (`indexed.turn_id`), or as pending
+between turns, in the `usage_totals` row itself, so a restart loses nothing
+and a duplicate frame adds nothing; a replayed call (`early`) is history.
+Both adapters count the cache inside `inputTokens`, so the call's input is
+`inputTokens` less the two cache counts; a call that does not fit is dropped,
+never zero. `UsageTotals.reports_calls` is set by the first `token_usage`
+of the session, root or child: without it a missing `subagents` is unknown,
+with it none.
+
+At `turn_ended` the turn takes its staged calls and, when it is the turn that
+ends now, the pending ones (as carried), and `counted` is read from the
+idle's shape with `E` = the model rows' total less the count: no rows or no
+count → `unknown`; `E ≥` the calls → `within` (Claude's rows are the
+increment of `result.modelUsage`, which counts its subagents); `0 < E <` the
+calls → `unknown` (a background subagent's calls straddle a result); `E = 0`
+→ `apart` when every call arrived during the turn (Codex: one row equal to
+`token_count`, the root thread only), `unknown` when any was carried. A
+turn without a count keeps its calls in the session as `unknown`. `apart`
+never enters `tokens`, `models` or `reported_turns`, of the session or the
+family; the family sums its members' `subagents` with the token totals'
+boundaries, and a Hennery child session is a member, not a subagent.
+
+The panel shows one line under the number: the turn's `Subagents 5K in 2
+calls, not in the counts above` / `…, within the model rows` / `Subagents 5K
+in 2 calls`; the session's and family's `Subagents 12.3K in 7 calls over 3
+turns` with `, not included above`, `, within the model rows` or `, 8.1K not
+included above`, and `, 1.2K pending` for calls no ended turn has taken. No
+line for none, and none when the runtime reports no calls. Model names are redacted
 like other host-owned text. Accumulation saturates at the wire limit and marks
 the result partial.
 

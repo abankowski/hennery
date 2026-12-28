@@ -1,6 +1,7 @@
 //! Bounded, normalized runtime observations. These are not billing receipts.
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use ts_rs::TS;
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
@@ -83,17 +84,190 @@ pub struct ModelUsage {
     pub tokens: TokenUsage,
 }
 
+/// Model calls of a turn's native subagents, as the `token_usage` updates
+/// on their own ACP v2 sessions report them (codex-acp 2.18.0,
+/// claude-agent-acp 0.120.1). A call without tokens is never reported, so
+/// `calls` is at least one wherever this appears.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SubagentCalls {
+    #[ts(type = "number")]
+    pub calls: u64,
+    pub tokens: TokenUsage,
+}
+impl SubagentCalls {
+    /// One more call. False when the sum passed the wire limit. The first
+    /// call's cache counts are kept as they are, known or not.
+    pub fn add(&mut self, tokens: &TokenUsage) -> bool {
+        let exact = if self.calls == 0 {
+            self.tokens = tokens.clone();
+            true
+        } else {
+            self.tokens.add(tokens)
+        };
+        self.calls = self.calls.saturating_add(1).min(TokenUsage::MAX);
+        exact
+    }
+    pub fn add_all(&mut self, other: &Self) -> bool {
+        if other.calls == 0 {
+            return true;
+        }
+        let exact = if self.calls == 0 {
+            self.tokens = other.tokens.clone();
+            true
+        } else {
+            self.tokens.add(&other.tokens)
+        };
+        self.calls = self.calls.saturating_add(other.calls).min(TokenUsage::MAX);
+        exact
+    }
+    pub fn valid(&self) -> bool {
+        (1..=TokenUsage::MAX).contains(&self.calls) && self.tokens.valid()
+    }
+}
+
+/// How a turn's subagent calls relate to the turn's own numbers, read from
+/// the idle's shape at the turn's end (subagent usage design, 2026-12-26).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum SubagentCounted {
+    /// In neither `tokens` nor `models`: the rows add up to the count
+    /// exactly (Codex: one row equal to `token_count`).
+    Apart,
+    /// Already in the `models` rows, which exceed the count by at least the
+    /// calls (Claude: `result.modelUsage` counts its subagents).
+    Within,
+    /// The shape does not say: no rows, no count, rows exceeding the count
+    /// by less than the calls, or calls carried from before the turn.
+    Unknown,
+}
+
+/// A turn's subagent calls and how they relate to its count.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SubagentUsage {
+    #[ts(type = "number")]
+    pub calls: u64,
+    pub tokens: TokenUsage,
+    pub counted: SubagentCounted,
+}
+impl SubagentUsage {
+    pub fn valid(&self) -> bool {
+        (1..=TokenUsage::MAX).contains(&self.calls) && self.tokens.valid()
+    }
+}
+
+/// A session's (or family's) subagent calls: everything reported, and by
+/// how it relates to the counts. `pending` are the calls reported after
+/// the last turn ended, which the next turn to end takes.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct SubagentTotals {
+    #[ts(type = "number")]
+    pub calls: u64,
+    /// Turns with any subagent call.
+    #[ts(type = "number")]
+    pub turns: u64,
+    pub tokens: TokenUsage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub apart: Option<SubagentCalls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub within: Option<SubagentCalls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub unknown: Option<SubagentCalls>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub pending: Option<SubagentCalls>,
+}
+impl SubagentTotals {
+    /// A turn's calls under `counted`, or none of a turn (pending).
+    pub fn of(sum: &SubagentCalls, counted: Option<SubagentCounted>) -> Self {
+        let mut totals = Self {
+            calls: sum.calls,
+            turns: u64::from(counted.is_some()),
+            tokens: sum.tokens.clone(),
+            ..Default::default()
+        };
+        *match counted {
+            Some(SubagentCounted::Apart) => &mut totals.apart,
+            Some(SubagentCounted::Within) => &mut totals.within,
+            Some(SubagentCounted::Unknown) => &mut totals.unknown,
+            None => &mut totals.pending,
+        } = Some(sum.clone());
+        totals
+    }
+    /// Another session's, or another turn's, calls into this total.
+    pub fn add_all(&mut self, other: &Self) {
+        if other.calls == 0 {
+            return;
+        }
+        if self.calls == 0 {
+            self.tokens = other.tokens.clone();
+        } else {
+            self.tokens.add(&other.tokens);
+        }
+        self.calls = self.calls.saturating_add(other.calls).min(TokenUsage::MAX);
+        self.turns = self.turns.saturating_add(other.turns).min(TokenUsage::MAX);
+        for (into, from) in [
+            (&mut self.apart, &other.apart),
+            (&mut self.within, &other.within),
+            (&mut self.unknown, &other.unknown),
+            (&mut self.pending, &other.pending),
+        ] {
+            if let Some(from) = from {
+                into.get_or_insert_with(Default::default).add_all(from);
+            }
+        }
+    }
+}
+
+/// An ACP v2 `token_usage.usage` as a `TokenUsage`. Both adapters count the
+/// cache inside `inputTokens` (claude-agent-acp `acpUsage` adds the two
+/// cache counts to it; codex-acp `toAcpUsage` requires `totalTokens ==
+/// inputTokens + outputTokens`), so the cache is taken out of the input.
+/// None for a shape that does not fit: never zero. `model` and
+/// `thoughtTokens` are not read.
+pub fn subagent_call(usage: &Value) -> Option<TokenUsage> {
+    let count = |key: &str| usage.get(key)?.as_u64().filter(|n| *n <= TokenUsage::MAX);
+    let cache = |key: &str| match usage.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(_) => count(key).map(Some),
+    };
+    let total = count("totalTokens")?;
+    let input = count("inputTokens")?;
+    let output = count("outputTokens")?;
+    if total == 0 || input.checked_add(output)? != total {
+        return None;
+    }
+    let cache_read = cache("cachedReadTokens")?;
+    let cache_write = cache("cachedWriteTokens")?;
+    let cached = cache_read.unwrap_or(0).checked_add(cache_write.unwrap_or(0))?;
+    let tokens = TokenUsage {
+        input_tokens: input.checked_sub(cached)?,
+        output_tokens: output,
+        total_tokens: total,
+        cache_read_tokens: cache_read,
+        cache_write_tokens: cache_write,
+    };
+    tokens.valid().then_some(tokens)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TurnUsage {
     /// Adapter profile, not an asserted billing identity.
     pub source: String,
     pub tokens: TokenUsage,
     pub models: Vec<ModelUsage>,
+    /// The turn's subagent calls, when any were reported (ACP v2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subagents: Option<SubagentUsage>,
 }
 impl TurnUsage {
     pub fn valid(&self) -> bool {
         matches!(self.source.as_str(), "claude" | "codex" | "acp")
             && self.tokens.valid()
+            && self.subagents.as_ref().is_none_or(SubagentUsage::valid)
             && self.models.len() <= 32
             && self
                 .models
@@ -143,6 +317,16 @@ pub struct UsageTotals {
     pub since: Option<String>,
     pub cost: Option<ReportedCost>,
     pub partial: bool,
+    /// Subagent calls, when any were reported; not in `tokens` or `models`
+    /// when `apart`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subagents: Option<SubagentTotals>,
+    /// The adapter has reported model calls one by one (ACP v2
+    /// `token_usage`, root or subagent). False: no `subagents` means
+    /// unknown, not none.
+    #[serde(default)]
+    pub reports_calls: bool,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct FamilyUsage {
@@ -439,6 +623,7 @@ pub struct UsageAccounts {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     #[test]
     fn aggregation_preserves_unknown_categories_and_marks_wire_limit_overflow() {
@@ -478,8 +663,52 @@ mod tests {
             source: "claude".into(),
             tokens: TokenUsage::default(),
             models: vec![row.clone(), row],
+            subagents: None,
         };
         assert!(!report.valid());
+    }
+
+    /// codex-acp 2.18.0 and claude-agent-acp 0.120.1 both count the cache
+    /// inside a `token_usage`'s `inputTokens`; the call fits `TokenUsage`
+    /// once it is taken out. A shape that does not fit is none, not zero.
+    #[test]
+    fn a_token_usage_call_takes_the_cache_out_of_its_input() {
+        let codex = json!({"totalTokens":5000,"inputTokens":4900,"cachedReadTokens":4000,"cachedWriteTokens":0,"outputTokens":100,"thoughtTokens":0});
+        assert_eq!(
+            subagent_call(&codex),
+            Some(TokenUsage {
+                input_tokens: 900,
+                output_tokens: 100,
+                total_tokens: 5000,
+                cache_read_tokens: Some(4000),
+                cache_write_tokens: Some(0),
+            })
+        );
+        let claude = json!({"totalTokens":1500,"inputTokens":1400,"outputTokens":100,"cachedReadTokens":1000,"cachedWriteTokens":200,"thoughtTokens":10});
+        let call = subagent_call(&claude).unwrap();
+        assert_eq!((call.input_tokens, call.cache_write_tokens), (200, Some(200)));
+        let bare = subagent_call(&json!({"totalTokens":5000,"inputTokens":4900,"outputTokens":100})).unwrap();
+        assert_eq!(
+            (bare.input_tokens, bare.cache_read_tokens, bare.cache_write_tokens),
+            (4900, None, None)
+        );
+        for shape in [
+            json!({"totalTokens":5001,"inputTokens":4900,"outputTokens":100}),
+            json!({"totalTokens":5000,"inputTokens":4900,"cachedReadTokens":4901,"outputTokens":100}),
+            json!({"totalTokens":0,"inputTokens":0,"outputTokens":0}),
+            json!({"totalTokens":5000,"inputTokens":4900,"cachedReadTokens":"many","outputTokens":100}),
+            json!({"totalTokens":5000,"inputTokens":-4900,"outputTokens":100}),
+            json!({}),
+        ] {
+            assert_eq!(subagent_call(&shape), None, "{shape}");
+        }
+        let mut sum = SubagentCalls::default();
+        assert!(sum.add(&call) && sum.add(&bare));
+        assert_eq!(
+            (sum.calls, sum.tokens.total_tokens, sum.tokens.cache_read_tokens),
+            (2, 6500, None)
+        );
+        assert!(sum.valid() && !SubagentCalls::default().valid());
     }
 
     #[test]

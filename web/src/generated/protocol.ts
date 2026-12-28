@@ -10,11 +10,45 @@ export type TokenUsage = { input_tokens: number, output_tokens: number, total_to
 
 export type ModelUsage = { model: string, tokens: TokenUsage, };
 
+/**
+ * Model calls of a turn's native subagents, as the `token_usage` updates
+ * on their own ACP v2 sessions report them (codex-acp 2.18.0,
+ * claude-agent-acp 0.120.1). A call without tokens is never reported, so
+ * `calls` is at least one wherever this appears.
+ */
+export type SubagentCalls = { calls: number, tokens: TokenUsage, };
+
+/**
+ * How a turn's subagent calls relate to the turn's own numbers, read from
+ * the idle's shape at the turn's end (subagent usage design, 2026-12-26).
+ */
+export type SubagentCounted = "apart" | "within" | "unknown";
+
+/**
+ * A turn's subagent calls and how they relate to its count.
+ */
+export type SubagentUsage = { calls: number, tokens: TokenUsage, counted: SubagentCounted, };
+
+/**
+ * A session's (or family's) subagent calls: everything reported, and by
+ * how it relates to the counts. `pending` are the calls reported after
+ * the last turn ended, which the next turn to end takes.
+ */
+export type SubagentTotals = { calls: number,
+/**
+ * Turns with any subagent call.
+ */
+turns: number, tokens: TokenUsage, apart?: SubagentCalls, within?: SubagentCalls, unknown?: SubagentCalls, pending?: SubagentCalls, };
+
 export type TurnUsage = {
 /**
  * Adapter profile, not an asserted billing identity.
  */
-source: string, tokens: TokenUsage, models: Array<ModelUsage>, };
+source: string, tokens: TokenUsage, models: Array<ModelUsage>,
+/**
+ * The turn's subagent calls, when any were reported (ACP v2).
+ */
+subagents?: SubagentUsage, };
 
 export type ContextUsage = { used: number, size: number, observed_at: string, };
 
@@ -26,7 +60,18 @@ partial: boolean, };
 
 export type UsageTurn = { turn_id: string, outcome: string, observed_at: string, usage: TurnUsage | null, };
 
-export type UsageTotals = { tokens: TokenUsage | null, models: Array<ModelUsage>, turns: number, reported_turns: number, since: string | null, cost: ReportedCost | null, partial: boolean, };
+export type UsageTotals = { tokens: TokenUsage | null, models: Array<ModelUsage>, turns: number, reported_turns: number, since: string | null, cost: ReportedCost | null, partial: boolean,
+/**
+ * Subagent calls, when any were reported; not in `tokens` or `models`
+ * when `apart`.
+ */
+subagents?: SubagentTotals,
+/**
+ * The adapter has reported model calls one by one (ACP v2
+ * `token_usage`, root or subagent). False: no `subagents` means
+ * unknown, not none.
+ */
+reports_calls: boolean, };
 
 export type FamilyUsage = { totals: UsageTotals, sessions: number, reporting_sessions: number, cost_reporting_sessions: number, truncated: boolean, };
 
