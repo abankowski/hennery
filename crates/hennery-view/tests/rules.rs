@@ -2103,5 +2103,5 @@ fn compaction_chunks_and_status_update_the_same_item() {
 
 #[test]
 fn old_view_indexes_are_invalidated() {
-    assert_eq!(hennery_view::FOLD_VERSION, 13);
+    assert_eq!(hennery_view::FOLD_VERSION, 14);
 }

@@ -497,7 +497,7 @@ mod tests {
             event(
                 &store,
                 "acp_update",
-                json!({"payload":{"sessionId":"root","update":update}}),
+                json!({"payload":{"sessionId":"native","update":update}}),
                 timestamp,
                 true,
             )

@@ -2088,7 +2088,7 @@ mod tests {
         let next = write(&conn, &store, "user_turn", json!({"turn_id":"t2","content":[]}));
         store.catch_up("s").unwrap();
         conn.execute(
-            "UPDATE view_index_state SET fold_version = 12 WHERE session_id = 's'",
+            "UPDATE view_index_state SET fold_version = 13 WHERE session_id = 's'",
             [],
         )
         .unwrap();
@@ -2104,7 +2104,7 @@ mod tests {
         );
         assert!(store.catch_up("s").unwrap().done);
         let index = store.index_state("s").unwrap().unwrap();
-        assert_eq!((index.fold_version, index.generation), (13, 2));
+        assert_eq!((index.fold_version, index.generation), (14, 2));
         let entries = store.entries_before("s", None, 10).unwrap();
         assert!(entries.iter().any(|entry| entry.item.turn_id.as_deref() == Some("t1")
             && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.len() == 1)));
@@ -2121,7 +2121,7 @@ mod tests {
         ));
 
         let mut stream = ItemStream::new(store.clone(), "s".into());
-        let anchor = anchor_now(next.event_id - 1);
+        let anchor = item_anchor_now(&store, next.event_id - 1);
         let burst = stream.resume(Some(&anchor), RESUME_MAX_BYTES).unwrap().unwrap();
         let response = Sse::new(futures::stream::iter(
             burst
