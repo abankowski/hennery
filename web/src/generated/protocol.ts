@@ -11,6 +11,35 @@ export type TokenUsage = { input_tokens: number, output_tokens: number, total_to
 export type ModelUsage = { model: string, tokens: TokenUsage, };
 
 /**
+ * How far a turn's count can be trusted (usage marks, 2026-12-27).
+ */
+export type Precision = "exact" | "approximate" | "incomplete";
+
+/**
+ * Turns under one precision mark, and what they add to the total.
+ */
+export type TurnsSubtotal = { turns: number, tokens: TokenUsage, };
+
+/**
+ * What the runtime priced one turn or run at (Grok's `costUsdTicks`): its
+ * own valuation, not a bill. `partial` is the runtime's own word that the
+ * price covers only part of the work.
+ */
+export type TurnCost = { amount: number, currency: string, partial: boolean, };
+
+/**
+ * One run of a Grok session reported outside a prompt's response: a
+ * subagent's turn or the root's wake after one (`turn_completed.usage`,
+ * Grok usage design 2026-12-27). Carried in a `grok_background_tasks` row
+ * as `usage`; the collector takes the numbers, never the row's text.
+ */
+export type RunUsage = { tokens: TokenUsage, models: Array<ModelUsage>,
+/**
+ * Model calls in the run, at least one.
+ */
+calls: number, cost?: TurnCost, precision?: Precision, };
+
+/**
  * Model calls of a turn's native subagents, as the `token_usage` updates
  * on their own ACP v2 sessions report them (codex-acp 2.18.0,
  * claude-agent-acp 0.120.1). A call without tokens is never reported, so
@@ -42,13 +71,23 @@ turns: number, tokens: TokenUsage, apart?: SubagentCalls, within?: SubagentCalls
 
 export type TurnUsage = {
 /**
- * Adapter profile, not an asserted billing identity.
+ * Adapter profile, not an asserted billing identity; `grok` when the
+ * adapter advertised `grokShell` and the count is its `_meta.usage`.
  */
 source: string, tokens: TokenUsage, models: Array<ModelUsage>,
 /**
  * The turn's subagent calls, when any were reported (ACP v2).
  */
-subagents?: SubagentUsage, };
+subagents?: SubagentUsage,
+/**
+ * How far the count can be trusted; exact unless the adapter said
+ * otherwise.
+ */
+precision?: Precision,
+/**
+ * The runtime's own price for the turn, when it gave one.
+ */
+cost?: TurnCost, };
 
 export type ContextUsage = { used: number, size: number, observed_at: string, };
 
@@ -71,7 +110,21 @@ subagents?: SubagentTotals,
  * `token_usage`, root or subagent). False: no `subagents` means
  * unknown, not none.
  */
-reports_calls: boolean, };
+reports_calls: boolean,
+/**
+ * Turns in `tokens` whose count was summed from per-call reports.
+ */
+approximate?: TurnsSubtotal,
+/**
+ * Turns in `tokens` whose adapter said the count covers only part of
+ * the turn.
+ */
+incomplete?: TurnsSubtotal,
+/**
+ * Runs the agent made on its own after a subagent woke it (Grok),
+ * counted in `tokens` and `models` but in no turn.
+ */
+wakes: number, };
 
 export type FamilyUsage = { totals: UsageTotals, sessions: number, reporting_sessions: number, cost_reporting_sessions: number, truncated: boolean, };
 

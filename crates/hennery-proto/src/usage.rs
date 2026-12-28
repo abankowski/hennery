@@ -84,6 +84,112 @@ pub struct ModelUsage {
     pub tokens: TokenUsage,
 }
 
+/// How far a turn's count can be trusted (usage marks, 2026-12-27).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum Precision {
+    /// The adapter's summary of the whole turn.
+    #[default]
+    Exact,
+    /// Summed from the adapter's per-call reports; the turn had no summary.
+    Approximate,
+    /// The adapter's own summary, which it says covers only part of the turn.
+    Incomplete,
+}
+impl Precision {
+    pub fn is_exact(&self) -> bool {
+        *self == Self::Exact
+    }
+}
+
+/// Turns under one precision mark, and what they add to the total.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TurnsSubtotal {
+    #[ts(type = "number")]
+    pub turns: u64,
+    pub tokens: TokenUsage,
+}
+impl TurnsSubtotal {
+    /// One more turn under this mark.
+    pub fn add(&mut self, tokens: &TokenUsage) {
+        if self.turns == 0 {
+            self.tokens = tokens.clone();
+        } else {
+            self.tokens.add(tokens);
+        }
+        self.turns = self.turns.saturating_add(1).min(TokenUsage::MAX);
+    }
+    pub fn add_all(&mut self, other: &Self) {
+        if other.turns == 0 {
+            return;
+        }
+        if self.turns == 0 {
+            self.tokens = other.tokens.clone();
+        } else {
+            self.tokens.add(&other.tokens);
+        }
+        self.turns = self.turns.saturating_add(other.turns).min(TokenUsage::MAX);
+    }
+}
+
+/// What the runtime priced one turn or run at (Grok's `costUsdTicks`): its
+/// own valuation, not a bill. `partial` is the runtime's own word that the
+/// price covers only part of the work.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct TurnCost {
+    pub amount: f64,
+    pub currency: String,
+    pub partial: bool,
+}
+impl TurnCost {
+    pub fn valid(&self) -> bool {
+        self.amount.is_finite()
+            && (0.0..=1e12).contains(&self.amount)
+            && self.currency.len() == 3
+            && self.currency.bytes().all(|b| b.is_ascii_uppercase())
+    }
+}
+
+fn models_valid(models: &[ModelUsage]) -> bool {
+    models.len() <= 32
+        && models
+            .iter()
+            .all(|m| !m.model.is_empty() && m.model.len() <= 128 && m.tokens.valid())
+        && models
+            .iter()
+            .map(|m| &m.model)
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == models.len()
+}
+
+/// One run of a Grok session reported outside a prompt's response: a
+/// subagent's turn or the root's wake after one (`turn_completed.usage`,
+/// Grok usage design 2026-12-27). Carried in a `grok_background_tasks` row
+/// as `usage`; the collector takes the numbers, never the row's text.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct RunUsage {
+    pub tokens: TokenUsage,
+    #[serde(default)]
+    pub models: Vec<ModelUsage>,
+    /// Model calls in the run, at least one.
+    #[ts(type = "number")]
+    pub calls: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost: Option<TurnCost>,
+    #[serde(default, skip_serializing_if = "Precision::is_exact")]
+    pub precision: Precision,
+}
+impl RunUsage {
+    pub fn valid(&self) -> bool {
+        self.tokens.valid()
+            && models_valid(&self.models)
+            && (1..=TokenUsage::MAX).contains(&self.calls)
+            && self.cost.as_ref().is_none_or(TurnCost::valid)
+    }
+}
+
 /// Model calls of a turn's native subagents, as the `token_usage` updates
 /// on their own ACP v2 sessions report them (codex-acp 2.18.0,
 /// claude-agent-acp 0.120.1). A call without tokens is never reported, so
@@ -252,9 +358,10 @@ pub fn subagent_call(usage: &Value) -> Option<TokenUsage> {
     tokens.valid().then_some(tokens)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct TurnUsage {
-    /// Adapter profile, not an asserted billing identity.
+    /// Adapter profile, not an asserted billing identity; `grok` when the
+    /// adapter advertised `grokShell` and the count is its `_meta.usage`.
     pub source: String,
     pub tokens: TokenUsage,
     pub models: Vec<ModelUsage>,
@@ -262,24 +369,22 @@ pub struct TurnUsage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub subagents: Option<SubagentUsage>,
+    /// How far the count can be trusted; exact unless the adapter said
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "Precision::is_exact")]
+    pub precision: Precision,
+    /// The runtime's own price for the turn, when it gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub cost: Option<TurnCost>,
 }
 impl TurnUsage {
     pub fn valid(&self) -> bool {
-        matches!(self.source.as_str(), "claude" | "codex" | "acp")
+        matches!(self.source.as_str(), "claude" | "codex" | "acp" | "grok")
             && self.tokens.valid()
             && self.subagents.as_ref().is_none_or(SubagentUsage::valid)
-            && self.models.len() <= 32
-            && self
-                .models
-                .iter()
-                .all(|m| !m.model.is_empty() && m.model.len() <= 128 && m.tokens.valid())
-            && self
-                .models
-                .iter()
-                .map(|m| &m.model)
-                .collect::<std::collections::BTreeSet<_>>()
-                .len()
-                == self.models.len()
+            && self.cost.as_ref().is_none_or(TurnCost::valid)
+            && models_valid(&self.models)
     }
 }
 
@@ -327,6 +432,20 @@ pub struct UsageTotals {
     /// unknown, not none.
     #[serde(default)]
     pub reports_calls: bool,
+    /// Turns in `tokens` whose count was summed from per-call reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub approximate: Option<TurnsSubtotal>,
+    /// Turns in `tokens` whose adapter said the count covers only part of
+    /// the turn.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub incomplete: Option<TurnsSubtotal>,
+    /// Runs the agent made on its own after a subagent woke it (Grok),
+    /// counted in `tokens` and `models` but in no turn.
+    #[serde(default)]
+    #[ts(type = "number")]
+    pub wakes: u64,
 }
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct FamilyUsage {
@@ -664,6 +783,8 @@ mod tests {
             tokens: TokenUsage::default(),
             models: vec![row.clone(), row],
             subagents: None,
+            precision: Default::default(),
+            cost: None,
         };
         assert!(!report.valid());
     }
@@ -766,5 +887,111 @@ mod tests {
             ..report
         };
         assert!(!many.valid());
+    }
+
+    /// A Grok turn is a valid source with its runtime's price; the price
+    /// and the mark are bounded like the counts.
+    #[test]
+    fn a_grok_turn_is_a_valid_source_with_a_cost() {
+        let mut turn = TurnUsage {
+            source: "grok".into(),
+            tokens: TokenUsage {
+                input_tokens: 10_802,
+                output_tokens: 406,
+                total_tokens: 72_136,
+                cache_read_tokens: Some(60_928),
+                cache_write_tokens: Some(0),
+            },
+            models: vec![],
+            subagents: None,
+            precision: Precision::Incomplete,
+            cost: Some(TurnCost {
+                amount: 0.054_504,
+                currency: "USD".into(),
+                partial: false,
+            }),
+        };
+        assert!(turn.valid());
+        let wire = serde_json::to_value(&turn).unwrap();
+        assert_eq!(wire["precision"], "incomplete");
+        assert_eq!(wire["cost"]["amount"], 0.054_504);
+        turn.precision = Precision::Exact;
+        let wire = serde_json::to_value(&turn).unwrap();
+        assert!(
+            wire.get("precision").is_none(),
+            "exact is the default and stays off the wire"
+        );
+        let old: TurnUsage =
+            serde_json::from_value(json!({"source":"codex","tokens":turn.tokens,"models":[]})).unwrap();
+        assert_eq!(old.precision, Precision::Exact);
+        assert!(old.cost.is_none());
+        turn.cost = Some(TurnCost {
+            amount: -1.0,
+            currency: "USD".into(),
+            partial: false,
+        });
+        assert!(!turn.valid());
+        turn.cost = Some(TurnCost {
+            amount: 1.0,
+            currency: "usd".into(),
+            partial: false,
+        });
+        assert!(!turn.valid());
+        turn.cost = None;
+        turn.source = "gemini".into();
+        assert!(!turn.valid());
+    }
+
+    #[test]
+    fn a_run_usage_needs_a_call_and_a_bounded_cost() {
+        let tokens = TokenUsage {
+            input_tokens: 10_016,
+            output_tokens: 93,
+            total_tokens: 23_421,
+            cache_read_tokens: Some(13_312),
+            cache_write_tokens: Some(0),
+        };
+        let run = RunUsage {
+            tokens: tokens.clone(),
+            models: vec![ModelUsage {
+                model: "grok-4.7-build".into(),
+                tokens: tokens.clone(),
+            }],
+            calls: 2,
+            cost: None,
+            precision: Precision::Exact,
+        };
+        assert!(run.valid());
+        let wire = serde_json::to_value(&run).unwrap();
+        assert!(wire.get("cost").is_none() && wire.get("precision").is_none());
+        let back: RunUsage = serde_json::from_value(json!({"tokens":tokens,"calls":1})).unwrap();
+        assert!(back.valid() && back.models.is_empty());
+        assert!(
+            !RunUsage {
+                calls: 0,
+                ..run.clone()
+            }
+            .valid()
+        );
+        assert!(
+            !RunUsage {
+                cost: Some(TurnCost {
+                    amount: f64::NAN,
+                    currency: "USD".into(),
+                    partial: true
+                }),
+                ..run.clone()
+            }
+            .valid()
+        );
+        let mut subtotal = TurnsSubtotal::default();
+        subtotal.add(&tokens);
+        subtotal.add(&tokens);
+        assert_eq!((subtotal.turns, subtotal.tokens.total_tokens), (2, 46_842));
+        let totals: UsageTotals = serde_json::from_value(
+            json!({"tokens":null,"models":[],"turns":0,"reported_turns":0,"since":null,"cost":null,"partial":false}),
+        )
+        .unwrap();
+        assert!(totals.incomplete.is_none() && totals.approximate.is_none() && totals.wakes == 0);
     }
 }

@@ -1,13 +1,13 @@
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
-import UsagePanel, { UsageMeter, subagentLine, subagentTotalsLine } from './SessionUsage'
+import UsagePanel, { UsageMeter, costNote, incompleteLine, precisionNote, subagentLine, subagentTotalsLine } from './SessionUsage'
 import type { SessionUsage, SubagentCalls, SubagentTotals } from '../generated/protocol'
 import type { SessionUsageState } from '../hooks/useSessionUsage'
 
 function fixture(): SessionUsage {
   const tokens = { input_tokens: 10, output_tokens: 5, cache_read_tokens: 80, cache_write_tokens: 5, total_tokens: 100 }
-  const total = { tokens, models: [{ model: 'claude-test', tokens }], turns: 2, reported_turns: 1, since: '2026-11-02T10:00:00Z', cost: { amount: 2.31, currency: 'USD', observed_at: '2026-11-02T10:00:00Z', partial: true }, partial: true, reports_calls: false }
+  const total = { tokens, models: [{ model: 'claude-test', tokens }], turns: 2, reported_turns: 1, since: '2026-11-02T10:00:00Z', cost: { amount: 2.31, currency: 'USD', observed_at: '2026-11-02T10:00:00Z', partial: true }, partial: true, reports_calls: false, wakes: 0 }
   return {
     session_id: 's', source: 'claude', context: { used: 124000, size: 200000, observed_at: new Date().toISOString() },
     last_turn: { turn_id: 't', outcome: 'completed', observed_at: new Date().toISOString(), usage: { source: 'claude', tokens, models: [] } },
@@ -84,6 +84,46 @@ describe('observed session usage', () => {
     expect(within(screen.getByRole('region', { name: 'Family' })).getByText('Subagents 17.3K in 9 calls over 4 turns, 12.3K not included above')).toBeInTheDocument()
     // The counts themselves are what they were.
     expect(within(screen.getByRole('region', { name: 'This session' })).getByText('≥ 100')).toBeInTheDocument()
+  })
+  // Grok (ACP v1): its count holds the subagents that ended in the turn, its
+  // own price is a valuation on a plan, it marks a count it could not finish,
+  // and it runs on after a subagent wakes it (Grok usage design 2026-12-27).
+  it('names Grok\'s relation, incomplete counts, price and continuations', () => {
+    expect(subagentLine({ ...calls(2, 23700), counted: 'within' }, true)).toBe('Subagents 23.7K in 2 calls, included in the counts above')
+    expect(subagentLine({ ...calls(2, 23700), counted: 'apart' }, true)).toBe('Subagents 23.7K in 2 calls, not in the counts above')
+    expect(subagentTotalsLine(totals({ within: calls(7, 12300) }), true)).toBe('Subagents 12.3K in 7 calls over 3 turns, included in the counts above')
+    expect(subagentTotalsLine(totals({ within: calls(7, 12300) }))).toBe('Subagents 12.3K in 7 calls over 3 turns, within the model rows')
+    const tokens = { input_tokens: 10, output_tokens: 5, cache_read_tokens: 80, cache_write_tokens: 5, total_tokens: 100 }
+    expect(precisionNote({ source: 'grok', tokens, models: [], precision: 'incomplete' }, 'Grok')).toBe('Grok reported this count as incomplete.')
+    expect(precisionNote({ source: 'grok', tokens, models: [] }, 'Grok')).toBeNull()
+    expect(precisionNote({ source: 'grok', tokens, models: [], precision: 'exact' }, 'Grok')).toBeNull()
+    const u = fixture()
+    u.source = 'grok'; u.retention.supported = false
+    u.last_turn!.usage = { source: 'grok', tokens, models: [{ model: 'grok-4.7-build', tokens }], precision: 'incomplete', cost: { amount: 0.054504, currency: 'USD', partial: false }, subagents: { ...calls(2, 23700), counted: 'within' } }
+    u.session = { ...u.session, partial: false, wakes: 1, cost: { amount: 0.068668, currency: 'USD', observed_at: '2026-12-27T01:00:00Z', partial: false }, incomplete: { turns: 2, tokens: { ...tokens, total_tokens: 1200000 } }, subagents: totals({ within: calls(7, 12300) }) }
+    expect(incompleteLine(u.session, 'Grok')).toBe('1.2M of it from 2 turns Grok reported as incomplete')
+    expect(incompleteLine({ ...u.session, incomplete: { turns: 1, tokens } }, 'Grok')).toBe('100 of it from 1 turn Grok reported as incomplete')
+    expect(incompleteLine({ ...u.session, incomplete: undefined }, 'Grok')).toBeNull()
+    // The sum of prices holds subagents the count above leaves out.
+    expect(costNote(u.session, 'Grok', false, true)).toBe('Priced by Grok, not your bill.')
+    expect(costNote({ ...u.session, subagents: totals({ apart: calls(2, 23700) }) }, 'Grok', false, true)).toBe('Priced by Grok, subagents included, not your bill.')
+    expect(costNote({ ...u.session, subagents: totals({ apart: calls(2, 23700) }) }, 'Grok', true, true)).toBe('Reported by runtimes, not your bill. Coverage unconfirmed.')
+    expect(costNote({ ...u.session, cost: null }, 'Grok', false, true)).toBe('Grok has not reported cost.')
+    u.family.totals = { ...u.family.totals, wakes: 3 }
+    render(<UsagePanel state={state(u)} away={false} />)
+    const last = screen.getByRole('region', { name: 'Last turn' })
+    expect(within(last).getByText('Grok reported this count as incomplete.')).toBeInTheDocument()
+    expect(within(last).getByText('Subagents 23.7K in 2 calls, included in the counts above')).toBeInTheDocument()
+    const session = screen.getByRole('region', { name: 'This session' })
+    expect(within(session).getByText('Main loop · 1 of 2 completed turns · 1 continuation after a subagent')).toBeInTheDocument()
+    expect(within(session).getByText('Priced by Grok, not your bill.')).toBeInTheDocument()
+    expect(within(session).getByText('$0.07')).toBeInTheDocument()
+    expect(within(session).getByText('1.2M of it from 2 turns Grok reported as incomplete')).toBeInTheDocument()
+    expect(within(session).getByText('Subagents 12.3K in 7 calls over 3 turns, included in the counts above')).toBeInTheDocument()
+    const family = screen.getByRole('region', { name: 'Family' })
+    expect(within(family).getByText('Main loop · 1 of 2 completed turns · 3 continuations after subagents')).toBeInTheDocument()
+    expect(within(family).getByText('Reported by runtimes, not your bill. Coverage unconfirmed.')).toBeInTheDocument()
+    expect(within(family).queryByText(/reported as incomplete$/)).not.toBeInTheDocument()
   })
   it('shows no subagent line for a runtime that reports no calls, nor for none', () => {
     const { unmount } = render(<UsagePanel state={state(fixture())} away={false} />)

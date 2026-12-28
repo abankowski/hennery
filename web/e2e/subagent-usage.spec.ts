@@ -22,13 +22,14 @@ const rows: SessionSummary[] = [
   base,
   { ...base, session_id: 'claude-sub', title: 'Review the parser with a scout', agent: 'claude', model: 'claude-opus-4-5-20251101' },
   { ...base, session_id: 'grok-plain', title: 'Grok reads the logs', agent: 'grok', model: 'grok-4-fast' },
+  { ...base, session_id: 'grok-probe', title: 'Grok maps the callers with three subagents', agent: 'grok', model: 'grok-4.7-build' },
 ]
 
 const tokens = (total: number, input: number, read: number | null, write: number | null, output: number): TokenUsage => ({ input_tokens: input, output_tokens: output, total_tokens: total, cache_read_tokens: read, cache_write_tokens: write })
 const calls = (calls: number, total: number): SubagentCalls => ({ calls, tokens: tokens(total, Math.round(total * 0.3), Math.round(total * 0.6), 0, total - Math.round(total * 0.3) - Math.round(total * 0.6)) })
 const codexTurn = tokens(43093, 316, 42752, 0, 25)
 const claudeTurn = tokens(1500, 200, 1000, 200, 100)
-const totals = (tokens: TokenUsage, turns: number, over: Partial<SessionUsage['session']>): SessionUsage['session'] => ({ tokens, models: [], turns, reported_turns: turns, since: ts, cost: null, partial: false, reports_calls: false, ...over })
+const totals = (tokens: TokenUsage, turns: number, over: Partial<SessionUsage['session']>): SessionUsage['session'] => ({ tokens, models: [], turns, reported_turns: turns, since: ts, cost: null, partial: false, reports_calls: false, wakes: 0, ...over })
 const USAGE: Record<string, SessionUsage> = {
   'codex-sub': {
     session_id: 'codex-sub', source: 'codex', context: { used: 43093, size: 258400, observed_at: '2026-12-26T20:58:00Z' },
@@ -43,6 +44,16 @@ const USAGE: Record<string, SessionUsage> = {
     session: totals(tokens(3000, 400, 2000, 400, 200), 2, { models: [{ model: 'claude-opus-4-5-20251101', tokens: tokens(8000, 5400, 2000, 400, 200) }], cost: { amount: 0.42, currency: 'USD', observed_at: '2026-12-26T20:58:00Z', partial: true }, reports_calls: true, subagents: { ...calls(1, 5000), turns: 1, within: calls(1, 5000) } }),
     family: { totals: totals(tokens(3000, 400, 2000, 400, 200), 2, { reports_calls: true, subagents: { ...calls(1, 5000), turns: 1, within: calls(1, 5000) } }), sessions: 1, reporting_sessions: 1, cost_reporting_sessions: 1, truncated: false },
     retention: { supported: true, requested: 'inherit', attached_request: 'inherit' },
+  },
+  // The second live Grok probe (2026-12-27): three prompts (two that started
+  // background subagents, incomplete and unpriced), three wake turns, three
+  // subagents that ended between turns.
+  'grok-probe': {
+    session_id: 'grok-probe', source: 'grok', context: null,
+    last_turn: { turn_id: 'P3', outcome: 'completed', observed_at: '2026-12-26T20:58:00Z', usage: { source: 'grok', tokens: tokens(21990, 8452, 13312, 0, 226), models: [{ model: 'grok-4.7-build', tokens: tokens(21990, 8452, 13312, 0, 226) }], cost: { amount: 0.02199, currency: 'USD', partial: false } } },
+    session: totals(tokens(169429, 127861, 39936, 0, 1632), 3, { models: [{ model: 'grok-4.7-build', tokens: tokens(169429, 127861, 39936, 0, 1632) }], wakes: 3, incomplete: { turns: 2, tokens: tokens(83391, 52791, 30000, 0, 600) }, cost: { amount: 0.15309, currency: 'USD', observed_at: '2026-12-26T20:58:00Z', partial: true }, subagents: { ...calls(6, 67052), turns: 0, apart: calls(6, 67052) } }),
+    family: { totals: totals(tokens(169429, 127861, 39936, 0, 1632), 3, { wakes: 3, subagents: { ...calls(6, 67052), turns: 0, apart: calls(6, 67052) } }), sessions: 1, reporting_sessions: 1, cost_reporting_sessions: 1, truncated: false },
+    retention: { supported: false, requested: 'inherit', attached_request: null },
   },
   'grok-plain': {
     session_id: 'grok-plain', source: 'grok', context: null,
@@ -105,6 +116,7 @@ const LINES: Record<string, { turn: string | null; session: string | null; famil
   'codex-sub': { turn: 'Subagents 5K in 2 calls, not in the counts above', session: 'Subagents 13.5K in 8 calls over 3 turns, not included above, 1.2K pending', family: 'Subagents 15.8K in 9 calls over 4 turns, not included above, 1.2K pending' },
   'claude-sub': { turn: 'Subagents 5K in 1 call, within the model rows', session: 'Subagents 5K in 1 call over 1 turn, within the model rows', family: 'Subagents 5K in 1 call over 1 turn, within the model rows' },
   'grok-plain': { turn: null, session: null, family: null },
+  'grok-probe': { turn: null, session: 'Subagents 67.05K in 6 calls, not included above', family: 'Subagents 67.05K in 6 calls, not included above' },
 }
 
 for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1280, 'dark']] as const) for (const id of Object.keys(LINES)) test(`${id}: the subagent line at ${width}px ${theme}`, async ({ browser }) => {
@@ -121,7 +133,13 @@ for (const [width, theme] of [[390, 'light'], [390, 'dark'], [1280, 'light'], [1
     if (expected.session) await expect(panel.getByRole('region', { name: 'This session' }).locator('.usage-subagents')).toHaveText(expected.session)
     if (expected.family) await expect(panel.getByRole('region', { name: 'Family' }).locator('.usage-subagents')).toHaveText(expected.family)
     // The counts above the line are what they were.
-    await expect(panel.getByRole('region', { name: 'This session' }).locator('.usage-number').first()).toHaveText(id === 'codex-sub' ? '129.28K' : id === 'claude-sub' ? '3K' : '700')
+    await expect(panel.getByRole('region', { name: 'This session' }).locator('.usage-number').first()).toHaveText(id === 'codex-sub' ? '129.28K' : id === 'claude-sub' ? '3K' : id === 'grok-probe' ? '169.43K' : '700')
+    if (id === 'grok-probe') {
+      const session = panel.getByRole('region', { name: 'This session' })
+      await expect(session).toContainText('Main loop · 3 of 3 completed turns · 3 continuations after subagents')
+      await expect(session).toContainText('83.39K of it from 2 turns Grok reported as incomplete')
+      await expect(session).toContainText('Priced by Grok, subagents included, not your bill.')
+    }
     if (id !== 'grok-plain') await panel.getByRole('region', { name: 'This session' }).scrollIntoViewIfNeeded()
     await capture(page, `usage-${id}-${width}-${theme}`)
   } finally { for (const stream of streams) await stream.abort().catch(() => {}); await ctx.close() }
