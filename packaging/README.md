@@ -117,6 +117,22 @@ live, with logged-in agents, and the operator's to run before it merges:
   add the version to the list in the same PR, then mark it ready. The host
   test `managed_claude_pin_has_a_native_v2_steering_strategy` says the same
   thing, late in the `rust` job;
+- **The pinned adapters send no ACP update kind Hennery does not know.**
+  `python3 -I packaging/update_kinds.py check` reads the pinned adapter
+  packages as text (the adapter only, never the CLI; each tarball checked
+  against the manifest's size and digest, nothing executed or kept) and lists
+  every `sessionUpdate` kind they can send, then compares the list with
+  `crates/hennery-view/update-kinds.json`: the kinds the fold handles, silences
+  on purpose, or knows and leaves unhandled, each with its reason. The pins
+  workflow runs it right after the steering check, and `pins-watch` opens a
+  bump as a draft when the scan finds a new kind or produces no usable report.
+  A kind outside the list reaches users as "Unsupported update": teach the
+  fold the kind, or list it with a status and reason, in the same PR. The fold
+  test `crates/hennery-view/tests/update_kinds.rs` keeps the list true to the
+  fold. The check sees new kinds only: a field that vanished or changed its
+  meaning inside a known kind is for the golden recordings and the live checks
+  below. `update_kinds.py scan --package <tgz>` lists one package's kinds;
+  `--packages <dir>` runs the check from tarballs already on disk;
 - all four parent/child delegation matrix rows and the required lifecycle
   scenarios (D4), after the no-inference schema discovery probe;
 - **Codex's `thread/delete` still removes everything** (plan 9d

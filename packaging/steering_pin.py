@@ -81,9 +81,12 @@ def annotation(verdict):
             f'{consequence(verdict)} To fix: {todo}.')
 
 
-def pr_body(update, verdict):
-    """The pin-bump PR description; a draft notice first when steering is unverified."""
+def pr_body(update, verdict, notice=''):
+    """The pin-bump PR description. Draft notices first: `notice` (the update kinds,
+    from `update_kinds.py pr-notice`), then steering when it is unverified."""
     parts = []
+    if notice.strip():
+        parts.append(notice.rstrip('\n') + '\n')
     if not verdict['verified']:
         parts.append(f'> **Draft: Claude adapter {verdict["version"]} is untested under ACP v2.**\n'
                      f'> {consequence(verdict)} Before marking this PR ready:\n'
@@ -108,6 +111,8 @@ def main(argv=None):
     pr = commands.add_parser('pr-body', help='write the pin-bump PR description; print draft=true|false')
     pr.add_argument('--output', type=Path, required=True)
     pr.add_argument('--pin-update', default=None, help='the pins-watch update JSON (default: $PIN_UPDATE)')
+    pr.add_argument('--notice', type=Path, default=None,
+                    help='a notice to put first (update_kinds.py pr-notice); an empty or missing file adds nothing')
     args = parser.parse_args(argv)
     try:
         verdict = assess(args.manifest, args.verified)
@@ -121,7 +126,8 @@ def main(argv=None):
         update = json.loads(raw)
         if not isinstance(update, dict) or 'pins' not in update or not isinstance(update.get('npm_before'), str):
             raise ValueError('pin update needs pins and npm_before')
-        args.output.write_text(pr_body(update, verdict))
+        notice = args.notice.read_text() if args.notice is not None and args.notice.is_file() else ''
+        args.output.write_text(pr_body(update, verdict, notice))
         print(f'draft={str(not verdict["verified"]).lower()}')
         return 0
     except (KeyError, ValueError) as error:
