@@ -204,15 +204,15 @@ pub(crate) fn uri_path(path: &Path) -> String {
 }
 
 pub fn recount(conn: &mut Connection, options: &RecountOptions, progress: &mut dyn FnMut(Progress)) -> Result<Report> {
-    let owners: Vec<String> = conn
-        .prepare("SELECT DISTINCT owner_id FROM sessions ORDER BY owner_id")?
-        .query_map([], |r| r.get(0))?
-        .collect::<rusqlite::Result<_>>()?;
+    // The database's owner, found as every store finds it when it opens
+    // (`kernel_owner`, without the migration): the sessions are that
+    // owner's, as `session_usage` reads them.
+    let owner = hennery_kernel::db::stored_owner(conn)?;
     let mut report = Report {
         written: options.write,
         ..Report::default()
     };
-    for owner in owners {
+    {
         let sessions: Vec<(String, String)> = conn
             .prepare(
                 "SELECT id, agent FROM sessions WHERE owner_id = ?1 AND lifecycle <> 'deleted'

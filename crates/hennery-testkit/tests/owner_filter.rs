@@ -211,6 +211,11 @@ const SOURCES: &[(&str, &str, usize)] = &[
         14,
     ),
     (
+        "hennery-sessions/src/usage_recount.rs",
+        include_str!("../../hennery-sessions/src/usage_recount.rs"),
+        4,
+    ),
+    (
         "hennery-sessions/src/work.rs",
         include_str!("../../hennery-sessions/src/work.rs"),
         8,

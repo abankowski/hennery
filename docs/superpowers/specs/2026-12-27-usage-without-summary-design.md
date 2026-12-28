@@ -161,7 +161,8 @@ beside `collector healthcheck`. The data directory is resolved as `admin`
 resolves it (`--data-dir`, else the installed collector's or `up`'s, else the
 platform default; `up`'s directory stands for its `collector/`). The logic is
 `hennery_sessions::usage_recount::recount(conn, options, progress) -> Report`
-over every owner; `usage_recount::open_database(path, write)` opens the
+for the database's owner (`hennery_kernel::db::stored_owner`, the row every
+  store binds to, read without migrating); `usage_recount::open_database(path, write)` opens the
 database and checks its version; the binary refuses a running collector and
 prints.
 
