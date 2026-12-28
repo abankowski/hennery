@@ -450,6 +450,7 @@ impl Store {
                 steering_turn=(SELECT open_turn_id FROM sessions WHERE owner_id = ?1 AND id=?3 AND lifecycle='active' AND steering_supported=1 AND ?4='auto')
                 WHERE owner_id = ?1 AND id=?2",params![self.owner_id(),id,session,args["delivery"].as_str().unwrap_or("auto")])?;
             crate::external_attachments::bind_in(&tx, self.owner_id(), client, &session, &id, args)?;
+            self.supersede_for_external_in(&tx, &session)?;
         }
         let receipt = self.external_receipt_in(&tx, identity, &id)?;
         tx.commit()?;
@@ -647,12 +648,18 @@ impl Store {
         code: Option<&str>,
         result: Option<&Value>,
     ) -> Result<()> {
-        let conn = self.conn();
-        conn.execute("UPDATE external_operations SET state=?3,code=?4,result=CASE
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let changed = tx.execute("UPDATE external_operations SET state=?3,code=?4,result=CASE
             WHEN ?5 IS NOT NULL AND tool='session_prompt' AND json_extract(result,'$.delivery')='turn'
             THEN json_patch(?5,json_object('delivery','turn','turn_id',turn_id))
             WHEN ?5 IS NOT NULL AND tool IN ('session_create','session_clone') AND result IS NOT NULL
             THEN json_patch(result,?5) ELSE COALESCE(?5,result) END,args=CASE WHEN ?3='queued' THEN args ELSE json_object() END WHERE owner_id = ?1 AND id=?2 AND state IN ('queued','running','uncertain')",params![self.owner_id(),command.operation_id,state,code,result.map(serde_json::to_string).transpose()?])?;
+        if changed > 0 && state == "queued" && command.tool == "session_prompt" {
+            // A continuation scheduled while this prompt was `running` saw none waiting.
+            self.supersede_for_external_in(&tx, &command.session_id)?;
+        }
+        tx.commit()?;
         Ok(())
     }
     pub(crate) fn external_recover_operations(&self) -> Result<()> {

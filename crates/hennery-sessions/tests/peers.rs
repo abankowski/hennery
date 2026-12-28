@@ -916,3 +916,50 @@ async fn operator_edited_input_survives_deletion_of_its_original_peer_sender() {
         .unwrap();
     assert_eq!(serde_json::from_str::<Value>(&raw).unwrap()["kind"], "operator");
 }
+
+#[tokio::test]
+async fn a_peer_message_waits_behind_a_scheduled_continuation() {
+    let w = World::new();
+    w.gateway
+        .runtime
+        .store
+        .set_peer_policy(&w.hat, PeerAccess::ReadWrite)
+        .unwrap();
+    let token = w.start("sender", "host", &w.hat, true);
+    w.start("target", "host2", &w.hat, true);
+    let content = [json!({"type":"text","text":"work"})];
+    assert!(w.app.store.open_turn("target", "limited", &content).unwrap());
+    for (seq, fact) in [
+        (
+            101,
+            SessionBody::TurnStarted {
+                request_id: "limited".into(),
+                turn_id: "limited".into(),
+            },
+        ),
+        (
+            102,
+            SessionBody::TurnEnded {
+                turn_id: "limited".into(),
+                outcome: hennery_proto::frames::TurnOutcome::Failed,
+                usage: None,
+                stop_reason: None,
+                error: None,
+            },
+        ),
+    ] {
+        w.app.store.ingest("target", seq, &fact).unwrap();
+    }
+    let events = w.app.store.events("target", 0, 100).unwrap();
+    let event = events.iter().find(|e| e.kind == "turn_ended").unwrap().event_id;
+    w.app
+        .store
+        .schedule_continuation("target", event, (unix_now() + 3600) * 1000)
+        .unwrap();
+    let args = json!({"session_id":"target","request_key":"wait","text":"from a peer"});
+    assert_eq!(w.tool(&token, "session_send", args).await["isError"], false);
+    let queue = w.app.store.operator_prompt_queue("target").unwrap();
+    assert_eq!(queue.len(), 2);
+    assert!(queue[0].reason.as_ref().unwrap().starts_with("Scheduled for"));
+    assert!(!w.app.store.operator_dispatch_ready("target").unwrap());
+}

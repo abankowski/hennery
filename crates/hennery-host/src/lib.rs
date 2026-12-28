@@ -14,6 +14,7 @@ pub mod forget_codex;
 pub mod git;
 pub mod hook_sets;
 pub mod identity;
+mod limit_stop;
 pub mod logging;
 pub mod outbox;
 pub mod pairing;

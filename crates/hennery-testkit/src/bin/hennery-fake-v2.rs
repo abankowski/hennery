@@ -18,6 +18,41 @@ fn update(out: &Arc<Mutex<io::Stdout>>, value: Value) {
         json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"fixture","update":value}}),
     );
 }
+/// A Fable limit met just after a steered message, as claude-agent-acp 0.119.2
+/// sent it on 27 December 2026 (ids and texts replaced): the turn ends with a
+/// plain `end_turn`, and only the rejected window and the notice tell why.
+fn steered_into_a_limit(out: &Arc<Mutex<io::Stdout>>, resets_at: i64) {
+    let window = |status: &str| {
+        json!({"sessionUpdate":"usage_update","used":120000,"size":200000,"_meta":{"_claude/rateLimit":{
+            "status":status,"rateLimitType":"seven_day_overage_included","resetsAt":resets_at}}})
+    };
+    for value in [
+        json!({"sessionUpdate":"user_message","messageId":"steered","content":[{"type":"text","text":"change"}]}),
+        json!({"sessionUpdate":"cursor_update","cursorId":"before:steered"}),
+        window("rejected"),
+        json!({"sessionUpdate":"notice","severity":"error","title":"You've hit your limit"}),
+        json!({"sessionUpdate":"cursor_update","cursorId":"after:steered"}),
+        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[],
+            "usage":{"inputTokens":0,"outputTokens":0,"totalTokens":0}}),
+    ] {
+        update(out, value);
+    }
+}
+/// The work of the turn before that message.
+fn work_near_a_limit(out: &Arc<Mutex<io::Stdout>>, resets_at: i64) {
+    for value in [
+        json!({"sessionUpdate":"agent_message_chunk","messageId":"a","content":{"type":"text","text":"working"}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"t","title":"ls","status":"in_progress"}),
+        json!({"sessionUpdate":"usage_update","used":110000,"size":200000}),
+        json!({"sessionUpdate":"usage_update","used":120000,"size":200000,"_meta":{"_claude/rateLimit":{
+            "status":"allowed_warning","rateLimitType":"seven_day_overage_included","resetsAt":resets_at}}}),
+        json!({"sessionUpdate":"terminal_update","terminalId":"t","command":"ls"}),
+        json!({"sessionUpdate":"terminal_update","terminalId":"t","exitStatus":{"exitCode":0}}),
+        json!({"sessionUpdate":"tool_call_update","toolCallId":"t","status":"completed"}),
+    ] {
+        update(out, value);
+    }
+}
 fn main() {
     let out = Arc::new(Mutex::new(io::stdout()));
     let selected = std::env::var("FAKE_ACP_SELECTED")
@@ -25,6 +60,9 @@ fn main() {
         .and_then(|v| v.parse::<u16>().ok())
         .unwrap_or(2);
     let native = std::env::var("FAKE_ACP_NATIVE").as_deref() == Ok("1");
+    let limit: Option<i64> = std::env::var("FAKE_ACP_LIMIT_RESET").ok().and_then(|v| v.parse().ok());
+    // The prompt's text is the turn: a list of updates after `running`.
+    let scripted = std::env::var("FAKE_ACP_SCRIPTED").as_deref() == Ok("1");
     let mut native_prompts = 0;
     let mut wire_version = selected;
     for line in io::stdin().lock().lines() {
@@ -77,7 +115,18 @@ fn main() {
             }
             "session/new" | "session/resume" | "session/load" => json!({"sessionId":"fixture","configOptions":[]}),
             "session/prompt" => {
-                if native {
+                if scripted {
+                    send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"m"}}));
+                    update(
+                        &out,
+                        json!({"sessionUpdate":"state_update","state":"running","background":[]}),
+                    );
+                    let text = message["params"]["prompt"][0]["text"].as_str().unwrap();
+                    for value in serde_json::from_str::<Vec<Value>>(text).unwrap() {
+                        update(&out, value);
+                    }
+                    continue;
+                } else if native {
                     native_prompts += 1;
                     if native_prompts == 1 {
                         send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"first"}}));
@@ -85,6 +134,9 @@ fn main() {
                             &out,
                             json!({"sessionUpdate":"state_update","state":"running","background":[]}),
                         );
+                        if let Some(resets_at) = limit {
+                            work_near_a_limit(&out, resets_at);
+                        }
                     } else {
                         assert!(
                             message["params"]["idempotencyKey"]
@@ -92,6 +144,11 @@ fn main() {
                                 .unwrap()
                                 .starts_with("hennery-steer:")
                         );
+                        if let Some(resets_at) = limit {
+                            send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"steered"}}));
+                            steered_into_a_limit(&out, resets_at);
+                            continue;
+                        }
                         update(
                             &out,
                             json!({"sessionUpdate":"state_update","state":"idle","background":[]}),
