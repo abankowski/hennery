@@ -1019,6 +1019,13 @@
         "id": {
           "type": "string"
         },
+        "subagent": {
+          "description": "The native session id of the subagent whose update made the item,\nwhen it was a subagent's and not the root's (the collector marks a\nchild's update by the session's roots; `subagent` items, the\nroot's announcements of a child, are the root's). Absent for the\nroot's items: a client shows the item as the subagent's, labelled\nfrom the `subagent` item with this `session_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "ts": {
           "description": "When the item's first event was stored (RFC 3339, UTC): a merged\nmessage keeps its first chunk's.",
           "type": "string"

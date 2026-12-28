@@ -68,17 +68,7 @@ pub(crate) fn snapshot_in(
             |r| r.get(0),
         )
         .optional()?;
-    let last_message_at: Option<String> = conn
-        .query_row(
-            "SELECT e.ts FROM events e WHERE e.owner_id = ?1 AND e.session_id=?2 AND e.applied=1
-         AND e.kind='acp_update' AND json_extract(e.body,'$.payload.update.sessionUpdate')='agent_message_chunk'
-         AND json_extract(e.body,'$.payload.update.content.type')='text'
-         AND length(json_extract(e.body,'$.payload.update.content.text'))>0
-         ORDER BY e.event_id DESC LIMIT 1",
-            params![owner, session],
-            |r| r.get(0),
-        )
-        .optional()?;
+    let last_message_at = last_message_at(conn, owner, session)?;
     let last_turn = conn
         .query_row(
             "SELECT json_extract(e.body,'$.turn_id'),json_extract(e.body,'$.outcome'),e.ts
@@ -157,6 +147,20 @@ pub(crate) fn snapshot_in(
     }))
 }
 
+/// When the root's last words were said: a subagent's text is not the
+/// session's reply. One query walks the partial index
+/// `events_work_last_message` newest first and reads a row only until the
+/// root's chunk: one row when the root spoke last, and the subagent's
+/// stream since the root last spoke otherwise, however long (the user
+/// sees the root's last message with the time it was said, never a
+/// subagent's time and never none; a list row pays the longer read in that
+/// case alone). No schema change: a column or an index on the payload's
+/// session id would be a migration.
+fn last_message_at(conn: &Connection, owner: &str, session: &str) -> Result<Option<String>> {
+    let [sql] = crate::acp_view::last_message_queries();
+    Ok(conn.query_row(&sql, params![owner, session], |r| r.get(0)).optional()?)
+}
+
 /// The canonical transcript fold supplies message boundaries and plan parsing.
 /// Both the input window and the output are bounded, even for hostile payloads.
 fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkContent> {
@@ -195,6 +199,7 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
         });
     }
     events.reverse();
+    crate::acp_view::enrich_all(conn, owner, session, &mut events)?;
     let mut times = HashMap::new();
     let mut fold = hennery_view::Fold::new();
     for event in &events {
@@ -204,6 +209,10 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
     let mut last_message = None;
     let mut plan = None;
     for item in fold.take() {
+        // A subagent's message or plan is its own, never the session's.
+        if item.subagent.is_some() {
+            continue;
+        }
         let updated_at = times.get(&item.version).cloned().unwrap_or(item.ts);
         // A window that begins mid-turn lacks the original boundary and may
         // begin mid-message. Never present that prefix as a complete response.
@@ -568,5 +577,177 @@ mod tests {
             )
             .unwrap();
         assert!(store.session_work("session").unwrap().is_none());
+    }
+
+    /// A subagent's text and plan (Grok streams them under the child's
+    /// session id) are not the session's last message, its time, or its
+    /// plan: Work and `session_get` read the root alone.
+    #[test]
+    fn the_last_message_and_plan_are_the_roots() {
+        let store = store();
+        let child = |update: Value, ts: &str| {
+            event(
+                &store,
+                "acp_update",
+                json!({"payload":{"sessionId":"sub","update":update}}),
+                ts,
+                true,
+            )
+        };
+        turn(&store, "first");
+        update(
+            &store,
+            json!({"sessionUpdate":"plan","entries":[{"content":"root step","priority":"high","status":"pending"}]}),
+            "root-plan",
+        );
+        message(&store, "Root ", "message-1");
+        child(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child words"}}),
+            "child-message",
+        );
+        message(&store, "reply", "message-2");
+        child(
+            json!({"sessionUpdate":"plan","entries":[{"content":"child step","priority":"high","status":"pending"}]}),
+            "child-plan",
+        );
+        child(
+            json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child ends"}}),
+            "child-last",
+        );
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("message-2"));
+        let content = work.content.unwrap();
+        let last = content.last_message.unwrap();
+        assert_eq!(last.text, "Root reply");
+        assert_eq!(last.updated_at, "message-2");
+        let plan = content.plan.unwrap();
+        assert_eq!(plan.entries[0].content, "root step");
+        assert_eq!(plan.updated_at, "root-plan");
+    }
+
+    /// A `session_started` the collector did not apply (the session was
+    /// active) makes no root: an update under its id is a subagent's, so
+    /// the last message and its time stay the root's.
+    #[test]
+    fn a_rejected_starts_id_is_not_the_roots() {
+        let store = store();
+        turn(&store, "first");
+        message(&store, "Root", "root-last");
+        assert!(
+            store
+                .ingest("session", 2, &SessionBody::session_started("again", "b"))
+                .unwrap()
+                .is_empty()
+        );
+        event(
+            &store,
+            "acp_update",
+            json!({"payload":{"sessionId":"b","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":" and B"}}}}),
+            "b-last",
+            true,
+        );
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("root-last"));
+        assert_eq!(work.content.unwrap().last_message.unwrap().text, "Root");
+    }
+
+    /// The root's last words are found however long a subagent's stream
+    /// since: it never makes the root's time vanish nor puts a subagent's
+    /// in its place. The user sees the root's last message with the time
+    /// it was said; a list row pays for the longer read in that case alone.
+    #[test]
+    fn a_long_subagent_stream_still_yields_the_roots_last_words() {
+        let store = store();
+        turn(&store, "first");
+        message(&store, "Root", "root-last");
+        for n in 1..2500 {
+            event(
+                &store,
+                "acp_update",
+                json!({"payload":{"sessionId":"sub","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}),
+                &format!("child-{n}"),
+                true,
+            );
+        }
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("root-last"));
+        event(
+            &store,
+            "acp_update",
+            json!({"payload":{"sessionId":"sub","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}),
+            "child-beyond",
+            true,
+        );
+        let work = store.session_work("session").unwrap().unwrap();
+        assert_eq!(work.last_message_at.as_deref(), Some("root-last"));
+    }
+
+    /// How long the root's last words take to find behind a subagent's
+    /// stream of 0, 5 000 and 50 000 chunks: a measurement for the report.
+    #[test]
+    #[ignore = "a measurement, about half a minute: run with --ignored --nocapture"]
+    fn the_roots_last_words_behind_a_long_tail_are_measured() {
+        let store = store();
+        turn(&store, "first");
+        message(&store, "Root", "root-last");
+        let time = |label: &str| {
+            let start = std::time::Instant::now();
+            let mut at = None;
+            for _ in 0..20 {
+                at = last_message_at(&store.conn(), store.owner_id(), "session").unwrap();
+            }
+            assert_eq!(at.as_deref(), Some("root-last"));
+            eprintln!("{label}: {:?} per read", start.elapsed() / 20);
+        };
+        time("no tail");
+        let mut written = 0;
+        for (upto, label) in [(5_000, "5 000 chunks"), (50_000, "50 000 chunks")] {
+            while written < upto {
+                event(
+                    &store,
+                    "acp_update",
+                    json!({"payload":{"sessionId":"sub","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"c"}}}}),
+                    &format!("child-{written}"),
+                    true,
+                );
+                written += 1;
+            }
+            time(label);
+        }
+    }
+
+    /// Every query behind `last_message_at` walks the partial index
+    /// `events_work_last_message` newest first, never another index or
+    /// the table: the planner's choice is pinned, with or without
+    /// statistics (the review measured 103 ms when it chose `events_by_kind`).
+    #[test]
+    fn the_roots_last_words_are_read_by_the_partial_index() {
+        let store = store();
+        let conn = store.conn();
+        for sql in crate::acp_view::last_message_queries() {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            let owner = store.owner_id().to_string();
+            let all: [&dyn rusqlite::ToSql; 3] = [&owner, &"session", &0i64];
+            let bound = stmt.parameter_count();
+            let plan: Vec<String> = stmt
+                .query_map(&all[..bound], |r| r.get::<_, String>(3))
+                .unwrap()
+                .map(Result::unwrap)
+                .collect();
+            // The session's events are `e`; the roots subqueries read
+            // `events` by other indexes, which is theirs to choose.
+            let events_rows: Vec<_> = plan
+                .iter()
+                .filter(|line| line.starts_with("SEARCH e ") || line.starts_with("SCAN e"))
+                .collect();
+            assert!(!events_rows.is_empty(), "{sql}\n{plan:#?}");
+            for line in events_rows {
+                assert!(
+                    line.contains("USING INDEX events_work_last_message")
+                        || line.contains("USING COVERING INDEX events_work_last_message"),
+                    "{sql}\n{plan:#?}"
+                );
+            }
+        }
     }
 }

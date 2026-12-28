@@ -540,6 +540,36 @@ fn clear_entries(tx: &Connection, owner: &str, session: &str) -> Result<()> {
     Ok(())
 }
 
+/// Forget the session's index and start it over under the next
+/// generation, in the caller's transaction (`Store::reset_index`; the
+/// collector, when a root learnt late changes how stored updates read).
+/// Its generation is read on its own, so a state whose fold state does
+/// not parse still moves on.
+pub(crate) fn reset_index_in(tx: &Connection, owner: &str, session: &str) -> Result<()> {
+    let generation: i64 = tx
+        .query_row(
+            "SELECT generation FROM view_index_state WHERE owner_id = ?1 AND session_id = ?2",
+            params![owner, session],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0);
+    clear_entries(tx, owner, session)?;
+    write_state(
+        tx,
+        owner,
+        session,
+        &IndexState {
+            fold_version: i64::from(FOLD_VERSION),
+            generation: generation + 1,
+            indexed_to: 0,
+            admitted_to: 0,
+            next_entry: 1,
+            fold_state: FoldState::default(),
+        },
+    )
+}
+
 /// The session's greatest applied event id, 0 for none.
 fn revision_in(tx: &Connection, owner: &str, session: &str) -> Result<i64> {
     Ok(tx
@@ -607,33 +637,42 @@ impl Store {
     /// Its generation is read on its own, so a state whose fold state
     /// does not parse still moves on.
     pub fn reset_index(&self, session_id: &str) -> Result<()> {
-        let owner = self.owner_id();
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-        let generation: i64 = tx
-            .query_row(
-                "SELECT generation FROM view_index_state WHERE owner_id = ?1 AND session_id = ?2",
-                params![owner, session_id],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
-        clear_entries(&tx, owner, session_id)?;
-        write_state(
-            &tx,
-            owner,
-            session_id,
-            &IndexState {
-                fold_version: i64::from(FOLD_VERSION),
-                generation: generation + 1,
-                indexed_to: 0,
-                admitted_to: 0,
-                next_entry: 1,
-                fold_state: FoldState::default(),
-            },
-        )?;
+        reset_index_in(&tx, self.owner_id(), session_id)?;
         tx.commit()?;
         Ok(())
+    }
+
+    /// The generation of the session's index, for an item page's and the
+    /// item stream's epoch: a session with no index yet gets its state
+    /// row here, at generation 1 with nothing folded, so the first build
+    /// is no change of generation and a root learnt late before it
+    /// (`reset_index_in`) is one.
+    pub fn index_generation(&self, session_id: &str) -> Result<i64> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let generation = match state_in(&tx, self.owner_id(), session_id)? {
+            Some(state) => state.generation,
+            None => {
+                write_state(
+                    &tx,
+                    self.owner_id(),
+                    session_id,
+                    &IndexState {
+                        fold_version: i64::from(FOLD_VERSION),
+                        generation: 1,
+                        indexed_to: 0,
+                        admitted_to: 0,
+                        next_entry: 1,
+                        fold_state: FoldState::default(),
+                    },
+                )?;
+                1
+            }
+        };
+        tx.commit()?;
+        Ok(generation)
     }
 
     /// Where the session's index stands; `None` before its first batch.
@@ -1487,17 +1526,16 @@ impl Store {
         let mut out = Vec::new();
         for row in rows {
             let (event_id, host_seq, kind, body, ts) = row?;
-            let mut event = EventDto {
+            out.push(EventDto {
                 event_id,
                 session_id: session.to_string(),
                 host_seq: host_seq.map(|s| s as u64),
                 kind,
                 body: serde_json::from_str(&body)?,
                 ts,
-            };
-            crate::acp_view::enrich(tx, self.owner_id(), &mut event)?;
-            out.push(event);
+            });
         }
+        crate::acp_view::enrich_all(tx, self.owner_id(), session, &mut out)?;
         Ok(out)
     }
 }
@@ -1505,6 +1543,7 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use hennery_proto::frames::SessionBody;
     use hennery_view::fold;
     use rusqlite::Connection;
     use serde_json::{Value, json};
@@ -1705,6 +1744,94 @@ mod tests {
         for (a, b) in at_once.iter().zip(&entries) {
             assert_eq!((a.entry, &a.item.id, &a.item.body), (b.entry, &b.item.id, &b.item.body));
         }
+    }
+
+    fn labels(entries: &[Entry]) -> Vec<Option<String>> {
+        entries.iter().map(|e| e.item.subagent.clone()).collect()
+    }
+
+    fn start(db: &Db, session: &str, seq: u64, root: &str) {
+        db.conn()
+            .execute("UPDATE sessions SET lifecycle='starting' WHERE id=?1", [session])
+            .unwrap();
+        let applied = db
+            .store
+            .ingest(session, seq, &SessionBody::session_started("r", root))
+            .unwrap();
+        assert!(!applied.is_empty(), "the start applied");
+    }
+
+    /// Text indexed before the session's first known root, under another
+    /// id: once the root is known that text is a subagent's, so the index
+    /// is built again, once, under a new generation, and reads as a page's
+    /// fold does (the review's P1: the reading changed, the index did not).
+    #[test]
+    fn a_root_learnt_late_refolds_the_session_once() {
+        let db = Db::open();
+        db.session("s");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write(
+            "s",
+            "acp_update",
+            &json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "x",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "early"}}}}),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert_eq!(db.state("s").generation, 1);
+        assert_eq!(labels(&db.entries("s")), [None, None]);
+        start(&db, "s", 1, "a");
+        let progress = db.store.catch_up("s").unwrap();
+        assert!(progress.done);
+        assert_eq!(progress.generation, 2, "built again under a new generation");
+        let after = db.entries("s");
+        same("after", &after, &db.whole("s"));
+        assert_eq!(labels(&after), [None, Some("x".into())]);
+        // The next start that changes nothing leaves the index standing.
+        db.conn()
+            .execute("UPDATE sessions SET lifecycle='starting' WHERE id='s'", [])
+            .unwrap();
+        db.store
+            .ingest("s", 2, &SessionBody::session_started("r", "a"))
+            .unwrap();
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert_eq!(db.state("s").generation, 2);
+    }
+
+    /// A resume under a new id adds a root; nothing indexed under the old
+    /// one reads differently, so the index stands, and the stream, the
+    /// index and a page agree on both ids' text.
+    #[test]
+    fn a_resume_under_a_new_id_leaves_the_index_standing() {
+        let db = Db::open();
+        db.session("s");
+        start(&db, "s", 1, "a");
+        db.write("s", "user_turn", &turn("t1"));
+        db.write(
+            "s",
+            "acp_update",
+            &acp(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "from a"}})),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert_eq!(db.state("s").generation, 1);
+        start(&db, "s", 2, "b");
+        db.write("s", "user_turn", &turn("t2"));
+        db.write(
+            "s",
+            "acp_update",
+            &json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "b",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "from b"}}}}),
+        );
+        db.write(
+            "s",
+            "acp_update",
+            &json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "sub",
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "child"}}}}),
+        );
+        assert!(db.store.catch_up("s").unwrap().done);
+        assert_eq!(db.state("s").generation, 1, "the index stands");
+        let entries = db.entries("s");
+        same("resumed", &entries, &db.whole("s"));
+        assert_eq!(labels(&entries), [None, None, None, None, Some("sub".into())]);
     }
 
     #[test]
@@ -2128,6 +2255,71 @@ mod tests {
         assert_eq!(after, before);
         assert_eq!(db.state("s").generation, 2);
         assert_eq!(db.state("s").fold_version, i64::from(FOLD_VERSION));
+    }
+
+    /// What a fold version's change costs a stored session: the index of a
+    /// synthetic session of 200 turns, each a prompt, a plan, twelve tool
+    /// calls with their updates and forty message chunks (about 11 000
+    /// events), built again under the new version. Printed for the
+    /// record (27 December 2026, on 16 cores: 13 401 events into 3 200
+    /// entries, the rebuild 0.83 s, the same as the first build); bounded
+    /// loosely, this is a measurement, not a gate, and writing the events
+    /// one by one takes most of a minute, so it runs on request:
+    /// `cargo test -p hennery-sessions --lib a_rebuild_of_a_long -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement, about a minute: run with --ignored --nocapture"]
+    fn a_rebuild_of_a_long_synthetic_session_is_measured() {
+        let db = Db::open();
+        db.session("s");
+        db.write(
+            "s",
+            "session_started",
+            &json!({"kind": "session_started", "request_id": "r", "agent_session_id": "a"}),
+        );
+        let acp = |session: &str, update: Value| json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session, "update": update}});
+        let mut events = 1;
+        for t in 0..200 {
+            db.write("s", "user_turn", &turn(&format!("t{t}")));
+            db.write(
+                "s",
+                "acp_update",
+                &acp("a", json!({"sessionUpdate": "plan", "entries": [{"content": "step", "priority": "high", "status": "pending"}]})),
+            );
+            events += 2;
+            for c in 0..12 {
+                let session = if c % 4 == 3 { "sub" } else { "a" };
+                db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "tool_call", "toolCallId": format!("c{c}"), "title": "Read a file", "status": "pending", "rawInput": {"path": "/src/lib.rs"}})));
+                db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "tool_call_update", "toolCallId": format!("c{c}"), "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "fn main() {}\n".repeat(20)}}]})));
+                events += 2;
+            }
+            for m in 0..40 {
+                let session = if m % 5 == 4 { "sub" } else { "a" };
+                db.write("s", "acp_update", &acp(session, json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "The parser keeps the path separator as the platform has it. "}})));
+                events += 1;
+            }
+            db.write(
+                "s",
+                "turn_ended",
+                &json!({"kind": "turn_ended", "turn_id": format!("t{t}"), "outcome": "completed"}),
+            );
+            events += 1;
+        }
+        let started = Instant::now();
+        assert!(db.store.catch_up("s").unwrap().done);
+        let first = started.elapsed();
+        let entries = db.store.entry_count("s").unwrap();
+        db.conn()
+            .execute(
+                "UPDATE view_index_state SET fold_version = 0 WHERE session_id = 's'",
+                [],
+            )
+            .unwrap();
+        let started = Instant::now();
+        assert!(db.store.catch_up("s").unwrap().done);
+        let rebuild = started.elapsed();
+        assert_eq!(db.state("s").generation, 2);
+        eprintln!("rebuild of {events} events into {entries} entries: first build {first:?}, rebuild {rebuild:?}");
+        assert!(rebuild < Duration::from_secs(60), "the rebuild took {rebuild:?}");
     }
 
     #[test]

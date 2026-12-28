@@ -144,8 +144,11 @@ fn merge_outcome(previous: &mut Option<String>, next: &str) {
     *previous = Some(next.into());
 }
 
-pub(crate) fn root_payload(tx: &Transaction<'_>, owner: &str, id: &str, payload: &Value) -> Result<bool> {
-    let root: Option<String> = tx.query_row(
+/// Whether an update's payload is the root's: its `sessionId` is the one
+/// the session holds, or it has none. (At ingest the current root is the
+/// right one: a child's update arrives under the root in use.)
+pub(crate) fn root_payload(conn: &Connection, owner: &str, id: &str, payload: &Value) -> Result<bool> {
+    let root: Option<String> = conn.query_row(
         "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id=?2",
         params![owner, id],
         |r| r.get(0),

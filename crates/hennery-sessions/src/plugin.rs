@@ -237,6 +237,12 @@ impl Store {
                 ])?;
                 let mut count = 0;
                 let mut gaps = false;
+                // Row by row, each read as the view reads it: a subagent's
+                // update marked (its words are its own, never the turn's
+                // reply) and a v2 entity's prefix, but no snapshot: what
+                // an entity held before the turn stays out, it may be
+                // from before the grant.
+                let roots = crate::acp_view::Roots::load(core, self.owner_id(), &candidate.session_id)?;
                 while let Some(row) = rows.next()? {
                     if count == MAX_EVENTS {
                         gaps = true;
@@ -244,7 +250,7 @@ impl Store {
                     }
                     count += 1;
                     let raw: String = row.get(3)?;
-                    let event = EventDto {
+                    let mut event = EventDto {
                         event_id: row.get(0)?,
                         session_id: candidate.session_id.clone(),
                         host_seq: row.get::<_, Option<i64>>(1)?.map(|n| n as u64),
@@ -252,9 +258,15 @@ impl Store {
                         body: serde_json::from_str(&raw)?,
                         ts: row.get(4)?,
                     };
+                    roots.mark(&mut event);
+                    crate::acp_view::enrich_unseeded(core, self.owner_id(), &mut event)?;
                     fold.apply(&event, &|_: &str| false);
                 }
+                drop(rows);
                 for item in fold.take() {
+                    if item.subagent.is_some() {
+                        continue;
+                    }
                     match item.body {
                         Body::Message(text) => {
                             assistant.push(&text.text);

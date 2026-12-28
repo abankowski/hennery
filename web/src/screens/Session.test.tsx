@@ -561,6 +561,18 @@ describe('SessionView', () => {
     expect(within(header).queryByText('old step')).toBeNull()
   })
 
+  it('keeps the root’s plan in the Plan panel when a subagent’s plan is newer', async () => {
+    const plan = (id: string, step: string, subagent?: string) =>
+      ({ id, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries: [{ content: step, status: 'in_progress' }], subagent }) as Item
+    const s = server({ pages: [() => json(page([plan('p1', 'root step'), plan('p2', 'scout step', 'sub')]))] })
+    const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
+    await screen.findAllByText('scout step')
+    await showDetailsTab('Plan')
+    const header = container.querySelector('.session-details .steps') as HTMLElement
+    expect(within(header).getAllByText('root step').length).toBeGreaterThan(0)
+    expect(within(header).queryByText('scout step')).toBeNull()
+  })
+
   it('names the hats of a reassignment from the hat list', async () => {
     const moved = { id: 'mv', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
     const s = server({

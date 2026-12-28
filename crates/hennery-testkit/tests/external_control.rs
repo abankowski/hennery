@@ -2231,6 +2231,13 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
         let owner = h.state.store.owner_id().to_owned();
         let mut conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
         let tx = conn.transaction().unwrap();
+        // Under the root's own id: an update under any other id is a
+        // subagent's, whose calls are keyed apart from the turn's.
+        let root: String = tx
+            .query_row("SELECT agent_session_id FROM sessions WHERE id = ?1", [&session], |r| {
+                r.get(0)
+            })
+            .unwrap();
         let write = |kind: &str, body: Value| {
             tx.execute(
                 "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
@@ -2246,7 +2253,7 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
         for n in 0..count {
             write(
                 "acp_update",
-                json!({"kind":"acp_update","indexed":{},"payload":{"sessionId":"a",
+                json!({"kind":"acp_update","indexed":{},"payload":{"sessionId":root,
                     "update":{"sessionUpdate":"tool_call","toolCallId":format!("c{n}"),"title":"Run","status":"completed"}}}),
             );
         }

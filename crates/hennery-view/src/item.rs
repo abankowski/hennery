@@ -36,6 +36,15 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number", optional)]
     pub entry: Option<i64>,
+    /// The native session id of the subagent whose update made the item,
+    /// when it was a subagent's and not the root's (the collector marks a
+    /// child's update by the session's roots; `subagent` items, the
+    /// root's announcements of a child, are the root's). Absent for the
+    /// root's items: a client shows the item as the subagent's, labelled
+    /// from the `subagent` item with this `session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subagent: Option<String>,
     #[serde(flatten)]
     pub body: Body,
 }
@@ -450,6 +459,7 @@ mod tests {
             turn_id: Some("t1".into()),
             ts: "2026-10-02T08:00:00.000Z".into(),
             entry: None,
+            subagent: None,
             body: Body::ToolCall(ToolCall {
                 tool_call_id: "c1".into(),
                 tool_kind: Some("edit".into()),

@@ -1636,24 +1636,302 @@ fn native_streamed_text_does_not_spend_one_block_per_fragment() {
     assert_eq!(value["truncated"], true);
 }
 
+/// A stored entity seed from before items named their subagent: read
+/// back by a child's event, the item is the child's all the same. Whose
+/// an item is comes from the event that reads it back, never from the
+/// snapshot (the review's P1: the snapshot made a child's text the
+/// root's again after a turn boundary).
+#[test]
+fn a_seed_without_a_subagent_is_the_childs_when_a_childs_event_reads_it_back() {
+    let mut first = child(
+        acp(
+            2,
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"child "}}),
+        ),
+        "sub",
+    );
+    first.body["indexed"]["acp_protocol"] = json!(2);
+    first.body["_view_entity_prefix"] = json!("lineage");
+    let mut a = Fold::new();
+    a.apply(&turn(1, "A"), &none);
+    a.apply(&first, &none);
+    let (mut seed, _) = a.entity_state(&first).unwrap();
+    assert_eq!(subagent_of(&seed), Some("sub"));
+    // Stored before `Item.subagent` existed.
+    seed.subagent = None;
+    let mut more = child(
+        acp(
+            4,
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"more"}}),
+        ),
+        "sub",
+    );
+    more.body["indexed"]["acp_protocol"] = json!(2);
+    more.body["_view_entity_prefix"] = json!("lineage");
+    more.body["_view_seed"] = serde_json::to_value(&seed).unwrap();
+    let mut b = Fold::new();
+    b.apply(&turn(3, "B"), &none);
+    b.apply(&more, &none);
+    let items = b.take();
+    let item = items.iter().find(|i| i.id == seed.id).unwrap();
+    assert_eq!(subagent_of(item), Some("sub"));
+    assert_eq!(text(item), "child more");
+}
+
+/// Two terminals with the same id, the root's and a child's, neither
+/// enriched with an entity prefix: the child's is keyed under its
+/// lineage, as its enriched events would be, and the root's keeps the
+/// id events without a session id always had.
+#[test]
+fn a_childs_terminal_without_a_prefix_does_not_overwrite_the_roots() {
+    let root = acp(
+        2,
+        json!({"sessionUpdate":"terminal_update","terminalId":"1","command":"root cmd"}),
+    );
+    let sub = child(
+        acp(
+            3,
+            json!({"sessionUpdate":"terminal_update","terminalId":"1","command":"child cmd"}),
+        ),
+        "sub",
+    );
+    let items = fold(&[turn(1, "t1"), root, sub], &none);
+    let terminals: Vec<_> = items
+        .iter()
+        .filter_map(|i| match &i.body {
+            Body::Terminal { command, .. } => Some((i.id.as_str(), subagent_of(i), command.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(terminals.len(), 2, "{terminals:?}");
+    assert_eq!(terminals[0], ("acp:v2:terminal:1", None, Some("root cmd")));
+    assert_eq!(terminals[1].1, Some("sub"));
+    assert_eq!(terminals[1].2, Some("child cmd"));
+    assert_ne!(terminals[0].0, terminals[1].0);
+}
+
+/// A subagent's update: under the child's session id, marked by the
+/// collector as a child's (`_view_child`), as `acp_view::Roots` marks it.
+fn child(mut event: EventDto, id: &str) -> EventDto {
+    event.body["payload"]["sessionId"] = json!(id);
+    event.body["_view_child"] = json!(id);
+    event
+}
+
+fn subagent_of(item: &Item) -> Option<&str> {
+    item.subagent.as_deref()
+}
+
 /// Grok Build 1.0.116 streams a background subagent's text as
 /// `agent_message_chunk` under the subagent's session id, without a
-/// `messageId` and over ACP v1. The fold reads a chunk by its update alone,
-/// so the child's text joins the root's reply in one message. This test
-/// pins that behaviour for the record (Grok usage design 2026-12-27); a
-/// fix is a separate change, with the ruling on what the view should show.
+/// `messageId` and over ACP v1. Marked as a child's, the chunk starts the
+/// child's own run: the root's message stays whole, with the child's
+/// entry after it (the order items first appeared), and the child's items
+/// name the subagent they are of.
 #[test]
-fn a_child_chunk_without_message_id_joins_the_root_text() {
-    let mut child = chunk(2, "agent_message_chunk", "[child] ");
-    child.body["payload"]["sessionId"] = json!("sub");
+fn a_marked_childs_chunk_makes_its_own_message_and_leaves_the_roots_whole() {
     let items = fold(
         &[
             chunk(1, "agent_message_chunk", "root "),
-            child,
+            child(chunk(2, "agent_message_chunk", "[child] "), "sub"),
+            chunk(3, "agent_message_chunk", "goes on"),
+            child(chunk(4, "agent_message_chunk", "more"), "sub"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "message"]);
+    assert_eq!(text(&items[0]), "root goes on");
+    assert_eq!(text(&items[1]), "[child] more");
+    assert_eq!(subagent_of(&items[0]), None);
+    assert_eq!(subagent_of(&items[1]), Some("sub"));
+    assert_eq!(items[1].first_event_id, 2);
+}
+
+/// The collector marks a child by the session's roots; an update it did
+/// not mark is the root's, whatever its session id: nothing of the root's
+/// is ever hidden by a missing root.
+#[test]
+fn an_unmarked_update_under_another_session_id_is_the_roots() {
+    let mut other = chunk(2, "agent_message_chunk", "[child] ");
+    other.body["payload"]["sessionId"] = json!("sub");
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            other,
             chunk(3, "agent_message_chunk", "goes on"),
         ],
         &none,
     );
     assert_eq!(kinds(&items), ["message"]);
     assert_eq!(text(&items[0]), "root [child] goes on");
+    assert_eq!(subagent_of(&items[0]), None);
+}
+
+/// Two subagents at once: each has its own run, and each run is whole.
+#[test]
+fn two_children_keep_their_own_runs() {
+    let items = fold(
+        &[
+            child(chunk(1, "agent_message_chunk", "a1 "), "sub-a"),
+            child(chunk(2, "agent_message_chunk", "b1 "), "sub-b"),
+            child(chunk(3, "agent_message_chunk", "a2"), "sub-a"),
+            child(chunk(4, "agent_thought_chunk", "b thinks"), "sub-b"),
+            child(chunk(5, "agent_message_chunk", "b2"), "sub-b"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "message", "thinking", "message"]);
+    assert_eq!(text(&items[0]), "a1 a2");
+    assert_eq!(text(&items[1]), "b1 ");
+    assert_eq!(text(&items[3]), "b2");
+    assert_eq!(subagent_of(&items[2]), Some("sub-b"));
+}
+
+/// An update breaks the run of its own lineage alone: a child's tool call
+/// between the child's chunks splits the child's text, as the root's
+/// tool call splits the root's, and neither splits the other's. A
+/// collector event (a turn's end) breaks every run.
+#[test]
+fn an_update_breaks_its_own_lineages_run_alone() {
+    let call = |id: i64, call: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Read", "status": "pending"}),
+        )
+    };
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            child(chunk(2, "agent_message_chunk", "c1 "), "sub"),
+            child(call(3, "c-call"), "sub"),
+            child(chunk(4, "agent_message_chunk", "c2"), "sub"),
+            chunk(5, "agent_message_chunk", "goes on"),
+            call(6, "r-call"),
+            chunk(7, "agent_message_chunk", "root again"),
+            child(chunk(8, "agent_message_chunk", " c3"), "sub"),
+            ev(
+                9,
+                "turn_ended",
+                json!({"kind": "turn_ended", "turn_id": "t", "outcome": "cancelled"}),
+            ),
+            chunk(10, "agent_message_chunk", "after"),
+            child(chunk(11, "agent_message_chunk", "c4"), "sub"),
+        ],
+        &none,
+    );
+    assert_eq!(
+        kinds(&items),
+        [
+            "message",
+            "message",
+            "tool_call",
+            "message",
+            "tool_call",
+            "message",
+            "marker",
+            "message",
+            "message"
+        ]
+    );
+    assert_eq!(text(&items[0]), "root goes on");
+    assert_eq!(text(&items[1]), "c1 ");
+    assert_eq!(text(&items[3]), "c2 c3");
+    assert_eq!(text(&items[5]), "root again");
+    assert_eq!(text(&items[7]), "after");
+    assert_eq!(text(&items[8]), "c4");
+    assert_eq!(subagent_of(&items[2]), Some("sub"));
+    assert_eq!(subagent_of(&items[4]), None);
+}
+
+/// A child's tool call with the root's `toolCallId` (ACP v1, where the id
+/// has no session in it) is its own item, and its updates stay its own.
+#[test]
+fn a_childs_tool_call_does_not_overwrite_the_roots_in_v1() {
+    let call = |id: i64, title: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": title, "status": "pending"}),
+        )
+    };
+    let done = |id: i64| {
+        acp(
+            id,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        )
+    };
+    let items = fold(
+        &[
+            call(1, "root call"),
+            child(call(2, "child call"), "sub"),
+            child(done(3), "sub"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["tool_call", "tool_call"]);
+    let calls: Vec<&hennery_view::ToolCall> = items
+        .iter()
+        .map(|i| match &i.body {
+            Body::ToolCall(c) => c,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(calls[0].title.as_deref(), Some("root call"));
+    assert_eq!(calls[0].status.as_deref(), Some("pending"));
+    assert_eq!(calls[1].title.as_deref(), Some("child call"));
+    assert_eq!(calls[1].status.as_deref(), Some("completed"));
+    assert_ne!(items[0].id, items[1].id);
+    assert_eq!(subagent_of(&items[1]), Some("sub"));
+}
+
+/// A child's plan is its own item: the root's plan is not replaced.
+#[test]
+fn a_childs_plan_does_not_replace_the_roots() {
+    let plan = |id: i64, step: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "plan", "entries": [{"content": step, "priority": "high", "status": "pending"}]}),
+        )
+    };
+    let items = fold(
+        &[
+            turn(1, "t1"),
+            plan(2, "root step"),
+            child(plan(3, "child step"), "sub"),
+            plan(4, "root step 2"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["user_turn", "plan", "plan"]);
+    let steps = |item: &Item| match &item.body {
+        Body::Plan { entries, .. } => entries.iter().map(|e| e.content.clone()).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(steps(&items[1]), ["root step 2"]);
+    assert_eq!(steps(&items[2]), ["child step"]);
+    assert_eq!(subagent_of(&items[1]), None);
+    assert_eq!(subagent_of(&items[2]), Some("sub"));
+}
+
+/// A permission a child's tool call asks for is a `pending_opened` of the
+/// collector's: a question, shown as today, the root's to answer.
+#[test]
+fn a_childs_question_is_shown_as_today() {
+    let items = fold(
+        &[
+            turn(1, "t1"),
+            child(
+                acp(
+                    2,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Write", "status": "pending"}),
+                ),
+                "sub",
+            ),
+            opened(3, "p1", "permission"),
+        ],
+        &|id: &str| id == "p1",
+    );
+    assert_eq!(kinds(&items), ["user_turn", "tool_call", "question"]);
+    assert_eq!(question(&items[2]).pending_id, "p1");
+    assert_eq!(subagent_of(&items[2]), None);
+    assert_eq!(subagent_of(&items[1]), Some("sub"));
 }

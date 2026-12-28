@@ -91,14 +91,15 @@ const Row = memo(function Row({ item, env }: { item: Item; env: ItemEnv }) {
   )
 })
 
-/** Runs of adjacent tool calls and terminal evidence from the same turn;
- *  everything else stays its own group of one. A turn-less item (no
- *  `turn_id`) never joins a run — there is nothing to confirm it belongs. */
+/** Runs of adjacent tool calls and terminal evidence from the same turn
+ *  and the same speaker (the root's, or one subagent's); everything else
+ *  stays its own group of one. A turn-less item (no `turn_id`) never joins
+ *  a run — there is nothing to confirm it belongs. */
 export function groupToolCallRuns(items: Item[]): Item[][] {
   const groups: Item[][] = []
   for (const item of items) {
     const head = groups[groups.length - 1]?.[0]
-    if ((item.kind === 'tool_call' || item.kind === 'terminal') && (head?.kind === 'tool_call' || head?.kind === 'terminal') && item.turn_id !== undefined && item.turn_id === head.turn_id) {
+    if ((item.kind === 'tool_call' || item.kind === 'terminal') && (head?.kind === 'tool_call' || head?.kind === 'terminal') && item.turn_id !== undefined && item.turn_id === head.turn_id && item.subagent === head.subagent) {
       groups[groups.length - 1].push(item)
     } else {
       groups.push([item])
@@ -125,9 +126,78 @@ function ToolCallGroup({ items, env }: { items: Array<ItemOf<'tool_call'> | Item
   )
 }
 
+/** What a subagent's entries are labelled: the title of its `subagent`
+ *  item among the loaded items, else "Subagent"; two subagents with one
+ *  title are numbered in the order they first appeared ("Scout 1",
+ *  "Scout 2"), so that several at once can be told apart. Keyed by the
+ *  child's native session id. */
+/** Each subagent's title from its entry, by the child's session id. */
+export function subagentTitles(items: Item[]): Map<string, string> {
+  const titles = new Map<string, string>()
+  for (const item of items) {
+    if (item.kind === 'subagent' && typeof item.session_id === 'string' && !titles.has(item.session_id)) {
+      titles.set(item.session_id, typeof item.title === 'string' && item.title.trim() ? item.title.trim() : 'Subagent')
+    }
+  }
+  return titles
+}
+
+export function subagentLabels(items: Item[]): Map<string, string> {
+  const titles = subagentTitles(items)
+  const ids: string[] = []
+  for (const item of items) {
+    if (typeof item.subagent === 'string' && !ids.includes(item.subagent)) ids.push(item.subagent)
+    if (item.kind === 'subagent' && typeof item.session_id === 'string' && !ids.includes(item.session_id)) ids.push(item.session_id)
+  }
+  const count = new Map<string, number>()
+  for (const id of ids) {
+    const title = titles.get(id) ?? 'Subagent'
+    count.set(title, (count.get(title) ?? 0) + 1)
+  }
+  // A title two children share is numbered in the order they first
+  // appeared; a number another child's title already reads as is skipped,
+  // so no two labels are ever the same.
+  const taken = new Set<string>()
+  for (const id of ids) {
+    const title = titles.get(id) ?? 'Subagent'
+    if ((count.get(title) ?? 0) === 1) taken.add(title)
+  }
+  const seen = new Map<string, number>()
+  const labels = new Map<string, string>()
+  for (const id of ids) {
+    const title = titles.get(id) ?? 'Subagent'
+    if ((count.get(title) ?? 0) > 1) {
+      let n = seen.get(title) ?? 0
+      do n += 1
+      while (taken.has(`${title} ${n}`))
+      seen.set(title, n)
+      taken.add(`${title} ${n}`)
+      labels.set(id, `${title} ${n}`)
+    } else {
+      labels.set(id, title)
+    }
+  }
+  return labels
+}
+
+/** A label's title and its number apart: the number keeps its place when
+ *  the title is cut short. */
+export function splitLabel(label: string, title: string): { title: string; n?: string } {
+  const m = /^(.*) (\d+)$/.exec(label)
+  if (m && m[1] === title) return { title: m[1], n: m[2] }
+  return { title: label }
+}
+
+function SubagentTag({ label, title }: { label: string; title: string }) {
+  const parts = splitLabel(label, title)
+  return <div className="subagent-tag"><Icon.Branch size={12} /><span className="subagent-tag-title">{parts.title}</span>{parts.n && <span className="subagent-tag-n">{parts.n}</span>}</div>
+}
+
 export default function Transcript({ items, env, turnEnds, waiting = false, review }: { items: Item[]; env: ItemEnv; turnEnds?: ReadonlyMap<string, string>; waiting?: boolean; review?: ReviewResult }) {
   if (items.length === 0) return <p className="transcript-empty">Nothing in this session yet.</p>
   const groups = groupToolCallRuns(items)
+  const labels = subagentLabels(items)
+  const titles = subagentTitles(items)
   return (
     <>
       {groups.map((group, index) => {
@@ -136,8 +206,10 @@ export default function Transcript({ items, env, turnEnds, waiting = false, revi
         const next = groups[index + 1]?.[0]
         const end = last.turn_id && last.turn_id !== next?.turn_id ? turnEnds?.get(last.turn_id) : undefined
         const reviewEnd = review && last.turn_id === review.turn_id && last.turn_id !== next?.turn_id
+        const subagent = typeof first.subagent === 'string' ? first.subagent : undefined
         return <Fragment key={first.id}>
-          <div className="entry" data-item-id={first.id} data-items={group.length > 1 ? group.map(item => item.id).join(' ') : undefined}>
+          <div className={subagent ? 'entry entry-subagent' : 'entry'} data-item-id={first.id} data-items={group.length > 1 ? group.map(item => item.id).join(' ') : undefined} data-subagent={subagent}>
+            {subagent && <SubagentTag label={labels.get(subagent) ?? 'Subagent'} title={titles.get(subagent) ?? 'Subagent'} />}
             {group.length > 1 ? <ToolCallGroup items={group as Array<ItemOf<'tool_call'> | ItemOf<'terminal'>>} env={env} /> : <Row item={first} env={env} />}
           </div>
           {end && <div className="divider turn-complete"><span>Turn complete{waiting && index === groups.length - 1 ? ' — waiting for input' : ''} · <time dateTime={end}>{clockTime(end)}</time></span></div>}
