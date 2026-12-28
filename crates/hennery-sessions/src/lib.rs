@@ -56,6 +56,7 @@ pub mod prompt_queue;
 pub mod prompt_receipts;
 mod steering;
 pub mod usage;
+pub mod usage_recount;
 
 #[cfg(test)]
 mod prompt_queue_head_tests {

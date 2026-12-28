@@ -160,6 +160,81 @@ partial. The query is bounded to 256 members (one additional member detects
 truncation); currencies are not mixed. Native subagent model rows are not
 counted again as independent Hennery family sessions.
 
+### Turns without a summary
+
+A turn whose idle carries neither `usage` nor `_meta.quota.token_count`
+(interrupted, a steered turn whose last idle has no count, a cancellation)
+gets the sum of the root session's `token_usage` updates stamped with that
+turn, marked `precision: approximate` on the turn and added to
+`UsageTotals.approximate` (`turns`, `tokens`) of the session and the family.
+The sum is used only when the idle gave no number: an idle with a count
+discards it, and an idle whose `usage` is there but invalid leaves the turn
+unknown, as before. A root call between turns counts nowhere. An update
+that names no `sessionId`, or one before the session announced its agent
+session id, is neither the root's nor a child's: skipped, never guessed
+(the same rule as the recount's). A turn whose
+exact count arrives late replaces its approximate one, never the reverse.
+A subagent's calls stay in `subagents`. An approximate count can be low: an
+interrupted turn's model call in flight may never report, so the UI keeps
+the `~` and the note. `precision` is omitted on the wire when exact;
+`incomplete` is the adapter's own mark (Grok), rebuilt the same way.
+
+Rebuilding a session's totals from its turn rows (a late replacement, the
+command below) never writes a decrease: a rebuilt sum below the stored one,
+for any reason other than the approximate count it replaces, is refused and
+the stored totals stand, as they do when the rebuild would miss a model
+row the stored totals have (the totals keep the first 32 model rows the
+live path saw; a rebuild sums the rows in `usage_at` order, and a late
+replacement keeps its row's `usage_at` so that order does not move);
+`subagents`, `reports_calls`, `partial` and the staged calls are carried
+over, not recomputed.
+
+`hennery collector recount-usage [--data-dir <dir>] [--write] [--session
+<id>]` fills the ended turns of Codex and Claude sessions over ACP v2 that
+were stored without a count by a collector of 0.18.1 to 0.19.0, from the
+`acp_update` events it kept: the idle's `token_count` first, the approximate
+sum only without it, with the same mark; child sessions are not created.
+The root's idles are the turn's segments, summed as the host sums them; an
+idle that follows an idle with no other state between is the same turn end
+sent again and replaces it (the same `usage`, quota `token_count` and
+`model_usage`; the rest of the idle may differ), and two such idles with
+different counts leave the turn unknown with that reason.
+The host trusts a Claude idle's `_meta.quota` only for the profile that
+runs claude-agent-acp's own CLI, not for a Claude session run through the
+user's own CLI, whose counts it stores with source `acp`; the stored data
+does not name the profile, so the command (and the live path, for the
+source of an approximation) reads it from the session's exact counts
+only, never from an approximation, which carries the source read this
+way (any exact count with source `acp` and none with `claude` means the
+user's CLI: the quota is not trusted and the turn stays without a count,
+as it did live, with that reason) and, for a Claude session with no
+counted turn at all, trusts the quota as for the agent's own CLI: a
+limitation, since such a session's quota may be another account's. A
+preview unless `--write`: the database is opened read-only, no migration
+runs, no byte of the database or its WAL changes; beside a WAL, SQLite's
+`-shm` index may be created or rewritten, as by any reader, and without
+one the database is opened as immutable and no file appears. The command
+refuses a data directory whose collector answers on its admin socket and a
+database at another `user_version`; `--write` also holds the database's
+writer lock (`hennery.db.writer.lock`, the collector's own) from before
+the first read to the end, so a collector without a socket, or one started
+meanwhile, cannot write beside it, and a socket it cannot reach for any
+reason but "not there" or "nothing listens" stops it. A second run adds
+nothing (it reads only turns with `usage IS NULL`); a
+session's subagent calls are filled only when the collector never counted
+them live (`reports_calls`), so nothing counts twice. The report names each
+session's recovered exact and approximate turns, the turns left without a
+count and why (an invalid count, replayed history only, no root id, no model
+calls, no events), and the sessions skipped because their stored totals do
+not match what their turn rows add up to (a turn lost before; checked before
+anything is added, so a recovered count never stands in for it) or whose
+rebuild would refuse (a model row the recovered turns would push past the
+32-row cap), foreseen by the preview with the recovered counts in the
+places the write would give them. Events are
+read once in order with constant
+memory; progress goes to stderr every 10 000 events (200 400 synthetic
+events in about 3 s).
+
 ## API and presentation
 
 - `GET /api/sessions/{id}/usage` returns the typed `SessionUsage` projection.

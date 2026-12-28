@@ -1180,6 +1180,9 @@ fn synthesize_turn_end(
          WHERE id = ?1 AND open_turn_id = ?2 AND owner_id = ?3",
         params![session_id, turn_id, owner],
     )?;
+    // No count from the host: the root's staged calls, if any, are the
+    // turn's approximate count (turns without a summary, 2026-12-27).
+    crate::usage::record_turn_in(tx, owner, session_id, turn_id, None, true, ts)?;
     collector_event(
         tx,
         owner,
@@ -2319,6 +2322,12 @@ impl Store {
 
     pub fn owner_id(&self) -> &str {
         &self.owner
+    }
+
+    /// The `user_version` this binary's store migrations reach: a database
+    /// behind it has not been opened by a collector of this version yet.
+    pub fn schema_version() -> i64 {
+        MIGRATIONS.len() as i64
     }
 
     /// `create_session_with_mcp` for a host that takes no MCP servers: what
@@ -4994,7 +5003,7 @@ impl Store {
                     mark_unapplied(&tx, &self.owner, fact_id)?;
                 } else {
                     // A model call's count, the root's or a subagent's.
-                    crate::usage::observe_call_in(&tx, &self.owner, session_id, indexed, payload, &ts)?;
+                    crate::usage::observe_update_in(&tx, &self.owner, session_id, indexed, payload, &ts)?;
                     if crate::background::root_payload(&tx, &self.owner, session_id, payload)? {
                         // A live `config_option_update` (the agent changed its
                         // own config); the host never sends a replayed one

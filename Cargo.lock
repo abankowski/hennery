@@ -1513,6 +1513,7 @@ dependencies = [
  "hennery-gateway",
  "hennery-host",
  "hennery-kernel",
+ "hennery-proto",
  "hennery-sessions",
  "hennery-testkit",
  "libc",
