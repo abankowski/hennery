@@ -87,10 +87,25 @@ pub enum Body {
         exit_code: Option<i64>,
         signal: Option<String>,
     },
-    /// The agent's plan, as its latest update in the group left it.
+    /// A plan as it stood at the end of this turn, or an empty snapshot clearing it.
     Plan {
         entries: Vec<PlanEntry>,
+        /// Session-scoped identity shared by snapshots of the same ACP plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        plan_key: Option<String>,
         /// Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        truncated: bool,
+    },
+    /// One context compaction, with its bounded, optionally streamed summary.
+    Compaction {
+        status: CompactionStatus,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        error: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(optional, as = "Option<bool>")]
         truncated: bool,
@@ -102,6 +117,15 @@ pub enum Body {
     /// An update the fold does not know, or could not read: never dropped
     /// (client view spec D3). Shown collapsed, its JSON as text.
     Unrecognised(Unrecognised),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionStatus {
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
 }
 
 /// Merged text, cut at `TEXT_MAX_BYTES`.

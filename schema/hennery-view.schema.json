@@ -180,6 +180,15 @@
       ],
       "type": "object"
     },
+    "CompactionStatus": {
+      "enum": [
+        "in_progress",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
     "ContextEntry": {
       "additionalProperties": false,
       "properties": {
@@ -935,7 +944,7 @@
           "type": "object"
         },
         {
-          "description": "The agent's plan, as its latest update in the group left it.",
+          "description": "A plan as it stood at the end of this turn, or an empty snapshot clearing it.",
           "properties": {
             "entries": {
               "items": {
@@ -947,6 +956,13 @@
               "const": "plan",
               "type": "string"
             },
+            "plan_key": {
+              "description": "Session-scoped identity shared by snapshots of the same ACP plan.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "truncated": {
               "description": "Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.",
               "type": "boolean"
@@ -955,6 +971,36 @@
           "required": [
             "kind",
             "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One context compaction, with its bounded, optionally streamed summary.",
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "compaction",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/CompactionStatus"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "summary"
           ],
           "type": "object"
         },

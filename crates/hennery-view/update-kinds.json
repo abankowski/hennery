@@ -2,7 +2,7 @@
   "schema": 1,
   "about": [
     "Every ACP `sessionUpdate` kind Hennery knows, and what the fold (crates/hennery-view/src/fold.rs) makes of it.",
-    "`handled`: a transcript item. `silent`: no item, by design. `unhandled`: kept as an `unrecognised` item,",
+    "`handled`: folds to an item, including hidden plan state. `silent`: creates no item of its own. `unhandled`: kept as an `unrecognised` item,",
     "shown as 'Unsupported update'; `reason` says why that is acceptable for now.",
     "`sample` is the update's body without `sessionUpdate`; tests/update_kinds.rs folds each sample under ACP v2",
     "and checks the status. packaging/update_kinds.py compares this list with the kinds the pinned adapters can",
@@ -52,13 +52,12 @@
       "sample": {"availableCommands": []}
     },
     "compaction_summary_chunk": {
-      "status": "unhandled",
-      "reason": "Only to clients announcing `session.compaction`, which Hennery does not; the completed `compaction_update` carries the whole summary.",
+      "status": "silent",
+      "reason": "Claude streams these under v2 without a capability. A chunk appends to the matching compaction and never creates an entry.",
       "sample": {"compactionId": "c1", "content": {"type": "text", "text": "summary"}}
     },
     "compaction_update": {
-      "status": "unhandled",
-      "reason": "Only to clients announcing `session.compaction`, which Hennery does not. The web client labels the raw item as a compaction and shows its summary.",
+      "status": "handled",
       "sample": {"compactionId": "c1", "status": "completed", "summary": [{"type": "text", "text": "summary"}]}
     },
     "config_option_update": {
@@ -90,8 +89,7 @@
       "sample": {"entries": [{"content": "step", "status": "pending", "priority": "high"}]}
     },
     "plan_removed": {
-      "status": "unhandled",
-      "reason": "Only to clients announcing plan operations (`session.plan`, Codex `planUpdates`), which Hennery does not; an emptied plan arrives as an empty `plan` instead.",
+      "status": "handled",
       "sample": {"planId": "plan"}
     },
     "plan_update": {

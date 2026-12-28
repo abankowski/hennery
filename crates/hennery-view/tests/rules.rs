@@ -471,7 +471,7 @@ fn a_plan_keeps_every_step_and_says_when_it_was_cut() {
     let plan = |entries: Vec<Value>| {
         let items = fold(&[acp(1, json!({"sessionUpdate": "plan", "entries": entries}))], &none);
         match &items[0].body {
-            Body::Plan { entries, truncated } => (entries.clone(), *truncated),
+            Body::Plan { entries, truncated, .. } => (entries.clone(), *truncated),
             other => panic!("{other:?}"),
         }
     };
@@ -2007,4 +2007,101 @@ fn a_childs_question_is_shown_as_today() {
     assert_eq!(question(&items[2]).pending_id, "p1");
     assert_eq!(subagent_of(&items[2]), None);
     assert_eq!(subagent_of(&items[1]), Some("sub"));
+}
+
+#[test]
+fn v2_plan_removal_adds_only_scoped_empty_snapshots_in_its_turn() {
+    let v2 = |id, session, update| {
+        let mut event = acp(id, update);
+        event.body["payload"]["sessionId"] = json!(session);
+        event.body["indexed"]["acp_protocol"] = json!(2);
+        event
+    };
+    let plan = v2(
+        2,
+        "root",
+        json!({
+            "sessionUpdate": "plan_update", "plan": {"planId": "p", "entries": [{"content": "step"}]}
+        }),
+    );
+    let remove = |id, session, key| v2(id, session, json!({"sessionUpdate":"plan_removed","planId":key}));
+    let mut f = Fold::new();
+    for event in [turn(1, "t1"), plan, turn(3, "t2")] {
+        f.apply(&event, &none);
+    }
+    let before = f.take();
+    assert!(f.apply(&remove(4, "root", "unknown"), &none));
+    assert!(f.apply(&remove(5, "child", "p"), &none));
+    assert!(f.apply(&remove(6, "root", "p"), &none));
+    assert!(!f.apply(&remove(7, "root", "p"), &none));
+    let after = f.take();
+    assert_eq!(after.len(), 3);
+    let Body::Plan { plan_key: root, .. } = &before[1].body else {
+        panic!("root plan")
+    };
+    for (index, item) in after.iter().enumerate() {
+        assert_eq!(item.turn_id.as_deref(), Some("t2"));
+        let Body::Plan { plan_key, entries, .. } = &item.body else {
+            panic!("plan snapshot")
+        };
+        assert!(entries.is_empty());
+        assert_eq!(plan_key == root, index == 2);
+    }
+}
+
+#[test]
+fn compaction_chunks_and_status_update_the_same_item() {
+    let events = [
+        acp(
+            1,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"orphan","content":{"type":"text","text":"ignored"}}),
+        ),
+        acp(
+            2,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress"}),
+        ),
+        acp(
+            3,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"first "}}),
+        ),
+        acp(
+            4,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"second"}}),
+        ),
+        acp(
+            5,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed"}),
+        ),
+    ];
+    let items = fold(&events, &none);
+    assert_eq!(kinds(&items), ["compaction"]);
+    let item = serde_json::to_value(&items[0]).unwrap();
+    assert_eq!(item["first_event_id"], 2);
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "first second");
+
+    let replacement = acp(
+        6,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":[{"type":"text","text":"final"}]}),
+    );
+    let clear = acp(
+        7,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":null}),
+    );
+    let mut f = Fold::new();
+    for event in &events {
+        f.apply(event, &none);
+    }
+    f.take();
+    f.apply(&replacement, &none);
+    let item = serde_json::to_value(&f.take()[0]).unwrap();
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "final");
+    f.apply(&clear, &none);
+    assert_eq!(serde_json::to_value(&f.take()[0]).unwrap()["summary"], "");
+}
+
+#[test]
+fn old_view_indexes_are_invalidated() {
+    assert_eq!(hennery_view::FOLD_VERSION, 13);
 }

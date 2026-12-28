@@ -154,15 +154,21 @@ interface Props {
   onRemoved?: (id: string) => void
 }
 
-/** The newest plan among the loaded items. */
-/** The root's newest plan: a subagent's plan is its own, never the session's. */
+/** The root's most recently updated plan that is still active among the
+ *  loaded items: a subagent's plan is its own, never the session's. */
 function latestPlan(items: Item[]): Extract<Item, { kind: 'plan' }> | undefined {
-  for (let i = items.length - 1; i >= 0; i--) {
-    const item = items[i]
+  const snapshots = new Map<string | undefined, Extract<Item, { kind: 'plan' }>>()
+  for (const item of items) {
     if (item.subagent) continue
-    if (item.kind === 'plan') return item
+    if (item.kind !== 'plan' || !Array.isArray(item.entries)) continue
+    const previous = snapshots.get(item.plan_key)
+    if (!previous || item.version >= previous.version) snapshots.set(item.plan_key, item)
   }
-  return undefined
+  let latest: Extract<Item, { kind: 'plan' }> | undefined
+  for (const item of snapshots.values()) {
+    if (item.entries.length && (!latest || item.version >= latest.version)) latest = item
+  }
+  return latest
 }
 
 /** The summary owns the header while present. Delivery's detail read is

@@ -207,7 +207,7 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
         fold.apply(event, &|_: &str| false);
     }
     let mut last_message = None;
-    let mut plan = None;
+    let mut plans = HashMap::new();
     for item in fold.take() {
         // A subagent's message or plan is its own, never the session's.
         if item.subagent.is_some() {
@@ -228,7 +228,14 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
                     truncated: partial || cut || truncated,
                 });
             }
-            hennery_view::Body::Plan { mut entries, truncated } => {
+            hennery_view::Body::Plan {
+                mut entries,
+                plan_key,
+                truncated,
+            } => {
+                if plans.get(&plan_key).is_some_and(|(version, _)| *version > item.version) {
+                    continue;
+                }
                 let mut cut = truncated || entries.len() > PLAN_ENTRIES;
                 entries.truncate(PLAN_ENTRIES);
                 for entry in &mut entries {
@@ -241,16 +248,27 @@ fn content_in(conn: &Connection, owner: &str, session: &str) -> Result<WorkConte
                         cut |= shortened;
                     }
                 }
-                plan = Some(WorkPlan {
-                    turn_id: item.turn_id,
-                    entries,
-                    updated_at,
-                    truncated: cut,
-                });
+                plans.insert(
+                    plan_key,
+                    (
+                        item.version,
+                        WorkPlan {
+                            turn_id: item.turn_id,
+                            entries,
+                            updated_at,
+                            truncated: cut,
+                        },
+                    ),
+                );
             }
             _ => {}
         }
     }
+    let plan = plans
+        .into_values()
+        .filter(|(_, plan)| !plan.entries.is_empty())
+        .max_by_key(|(version, _)| *version)
+        .map(|(_, plan)| plan);
     Ok(WorkContent {
         last_message,
         plan,
@@ -470,6 +488,41 @@ mod tests {
         assert_eq!(plan.entries[0].status.as_deref(), Some("in_progress"));
         assert_eq!(plan.turn_id.as_deref(), Some("turn"));
         assert_eq!(plan.updated_at, "plan");
+    }
+
+    #[test]
+    fn work_plan_ignores_removed_plan_snapshots() {
+        let store = store();
+        let update = |update, timestamp| {
+            event(
+                &store,
+                "acp_update",
+                json!({"payload":{"sessionId":"root","update":update}}),
+                timestamp,
+                true,
+            )
+        };
+        let plan = |id, step| {
+            update(
+                json!({
+                    "sessionUpdate":"plan_update","plan":{"planId":id,"entries":[{"content":step}]}
+                }),
+                step,
+            )
+        };
+        let remove = |id| update(json!({"sessionUpdate":"plan_removed","planId":id}), "clear");
+        let current = || store.session_work("session").unwrap().unwrap().content.unwrap().plan;
+        turn(&store, "first");
+        plan("keep", "keep step");
+        plan("clear", "clear step");
+        turn(&store, "second");
+        remove("clear");
+        assert_eq!(current().unwrap().entries[0].content, "keep step");
+        remove("unknown");
+        assert_eq!(current().unwrap().entries[0].content, "keep step");
+        turn(&store, "third");
+        remove("keep");
+        assert!(current().is_none());
     }
 
     #[test]
