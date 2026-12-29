@@ -3054,4 +3054,53 @@ mod tests {
         drop(rx);
         task.await.unwrap().unwrap();
     }
+
+    /// A session indexed up to its last event, and the stream's anchor
+    /// at its first, with a second connection holding the write lock.
+    fn indexed_under_a_held_write_lock() -> (tempfile::TempDir, Arc<Store>, rusqlite::Connection, String) {
+        let (dir, store, conn) = store();
+        let start = write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        write(&conn, &store, "acp_update", tool("c0"));
+        assert!(store.catch_up("s").unwrap().done);
+        let anchor = item_anchor_now(&store, start.event_id);
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        (dir, store, conn, anchor)
+    }
+
+    /// Reading a session whose index stands takes no write lock: with one
+    /// held for the whole read by another connection (a waiting read would
+    /// end in `database is locked`), a page by turns is served.
+    #[test]
+    fn a_page_by_turns_is_read_while_another_connection_writes() {
+        let (_dir, store, _writer, _) = indexed_under_a_held_write_lock();
+        let page = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        assert!(page.contains("t1:tool:c0"), "{page}");
+    }
+
+    /// As above, for a page by entries: with nothing to fold, catching the
+    /// index up writes nothing and takes no lock.
+    #[test]
+    fn a_page_by_entries_is_read_while_another_connection_writes() {
+        let (_dir, store, _writer, _) = indexed_under_a_held_write_lock();
+        match read_entry_page(&store, "s", EntryAt::Last, 10, usize::MAX, Duration::from_secs(1)) {
+            EntryRead::Page(page) => assert!(page.contains("t1:tool:c0"), "{page}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// As above, for a stream that resumes.
+    #[test]
+    fn a_stream_resumes_while_another_connection_writes() {
+        let (_dir, store, _writer, anchor) = indexed_under_a_held_write_lock();
+        let sent = ItemStream::new(store.clone(), "s".into())
+            .resume(Some(&anchor), usize::MAX)
+            .unwrap()
+            .expect("the anchor resumes");
+        assert!(texts(&sent).iter().any(|m| m.contains("t1:tool:c0")));
+    }
 }
