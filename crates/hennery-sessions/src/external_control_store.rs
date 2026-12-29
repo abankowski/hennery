@@ -732,6 +732,8 @@ impl Store {
         if changed > 0 && state == "queued" && command.tool == "session_prompt" {
             // A continuation scheduled while this prompt was `running` saw none waiting.
             self.supersede_for_external_in(&tx, &command.session_id)?;
+        } else if changed > 0 && command.tool == "session_prompt" {
+            self.announce_schedule_in(&tx, &command.session_id)?;
         }
         tx.commit()?;
         Ok(())
