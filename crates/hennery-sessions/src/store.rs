@@ -3222,6 +3222,9 @@ impl Store {
             params![session_id, turn_id, self.owner],
         )?;
         if changed == 1 {
+            // Sent straight away, it was never queued and replaces it here.
+            let scope = crate::external_continuation::Scope::Session(session_id);
+            crate::external_continuation::cancel_in(&tx, &self.owner, scope, "superseded")?;
             crate::startup::prepare_in(self, &tx, session_id, turn_id, startup)?;
             let mut content = content.to_vec();
             if let Some(startup) = startup {
@@ -3269,7 +3272,9 @@ impl Store {
             // prompt was sent. Only the final synchronous handoff sets it.
             if let Some(command) = external {
                 tx.execute(
-                    "UPDATE external_operations SET request_id=NULL,turn_id=?3,steering_turn=NULL,result=json_object('delivery','turn','turn_id',?3) WHERE owner_id = ?1 AND id=?2",
+                    "UPDATE external_operations SET request_id=NULL,turn_id=?3,steering_turn=NULL,
+                     result=json_patch(json_object('delivery','turn','turn_id',?3),
+                         json_object('continues',json(json_extract(result,'$.continues')))) WHERE owner_id = ?1 AND id=?2",
                     params![self.owner_id(), command.operation_id,turn_id],
                 )?;
             }

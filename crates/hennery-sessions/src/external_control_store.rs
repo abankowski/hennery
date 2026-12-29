@@ -1,6 +1,7 @@
 //! External command admission is durable, scoped and separate from operator identity.
 use crate::{
     external_clients::{self, ClientRecord, ExternalIdentity},
+    external_continuation::announce_in,
     external_control::{Command, Receipt},
     store::Store,
 };
@@ -98,7 +99,7 @@ fn ensure_capacity_in(conn: &Connection, owner: &str, client: &ClientRecord) -> 
 }
 
 /// The client's ledger takes one more operation of `bytes` arguments.
-fn ensure_operation_room_in(conn: &Connection, owner: &str, client_id: &str, bytes: usize) -> Result<()> {
+pub(crate) fn ensure_operation_room_in(conn: &Connection, owner: &str, client_id: &str, bytes: usize) -> Result<()> {
     let (pending, used, total): (i64, i64, i64) = conn.query_row(
         "SELECT COALESCE(SUM(state IN ('queued','running','uncertain')),0),COALESCE(SUM(length(CAST(args AS BLOB))),0),count(*)
          FROM external_operations WHERE owner_id = ?1 AND client_id=?2",
@@ -202,7 +203,7 @@ pub(crate) fn session_scope(
         Ok(())
     }
 }
-fn current_client(conn: &Connection, owner: &str, id: &str, revision: i64) -> Result<ClientRecord> {
+pub(crate) fn current_client(conn: &Connection, owner: &str, id: &str, revision: i64) -> Result<ClientRecord> {
     ensure!(
         external_clients::active_grant(conn, owner, id)?,
         "external_unauthenticated"
@@ -309,6 +310,7 @@ impl Store {
         create: Option<(&str, &str, &str)>,
     ) -> Result<()> {
         let client = current_client(conn, self.owner_id(), &command.client_id, command.revision)?;
+        self.ensure_continuation_in(conn, command)?;
         let known:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND id=?2 AND client_id=?3 AND revision=?4 AND session_id=?5 AND state IN ('running','uncertain','queued'))",params![self.owner_id(),command.operation_id,command.client_id,command.revision,command.session_id],|r|r.get(0))?;
         ensure!(known, "external_unauthenticated");
         let source: Option<String> = conn.query_row(
@@ -466,6 +468,17 @@ impl Store {
         Ok(receipt)
     }
     fn external_receipt_in(&self, conn: &Connection, identity: &ExternalIdentity, id: &str) -> Result<Receipt> {
+        let mut receipt = self.external_own_receipt_in(conn, identity, id)?;
+        self.link_continuation_in(conn, identity, &mut receipt)?;
+        Ok(receipt)
+    }
+    /// The operation alone, without the continuation of the turn it ran in.
+    pub(crate) fn external_own_receipt_in(
+        &self,
+        conn: &Connection,
+        identity: &ExternalIdentity,
+        id: &str,
+    ) -> Result<Receipt> {
         ensure!(
             external_clients::live(conn, self.owner_id(), identity)?,
             "external_unauthenticated"
@@ -631,7 +644,10 @@ impl Store {
     }
     pub(crate) fn external_pending(&self) -> Result<Vec<(Command, Value)>> {
         let conn = self.conn();
+        // A continuation waits for its reset, and for the operator who parked the session.
         let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id,args FROM external_operations o WHERE o.owner_id = ?1 AND o.state='queued'
+            AND (o.digest<>'continuation' OR (json_extract(o.result,'$.continues.at_ms')<=unixepoch('subsec')*1000
+                AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.prompt_queue_held=0)))
             AND (o.tool<>'session_prompt' OR (
                 EXISTS(SELECT 1 FROM external_prompt_heads head WHERE head.owner_id = ?1 AND head.id=o.id)
                 AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.lifecycle IN ('active','parked') AND ((s.lifecycle='active' AND s.open_turn_id=o.steering_turn AND s.activity IN ('running','blocked')) OR (s.open_turn_id IS NULL AND COALESCE(s.activity,'')<>'blocked'
@@ -645,10 +661,14 @@ impl Store {
     }
     pub(crate) fn external_begin(&self, command: &Command) -> Result<bool> {
         let conn = self.conn();
-        Ok(conn.execute(
+        let begun = conn.execute(
             "UPDATE external_operations SET state='running' WHERE owner_id = ?1 AND id=?2 AND state='queued'",
             params![self.owner_id(), command.operation_id],
-        )? == 1)
+        )? == 1;
+        if begun {
+            announce_in(&conn, self.owner_id(), &command.operation_id)?;
+        }
+        Ok(begun)
     }
     pub(crate) fn external_finish(
         &self,
@@ -659,6 +679,10 @@ impl Store {
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if self.finish_continuation_in(&tx, command, state, code, result)? {
+            tx.commit()?;
+            return Ok(());
+        }
         let changed = tx.execute("UPDATE external_operations SET state=?3,code=?4,result=CASE
             WHEN ?5 IS NOT NULL AND tool='session_prompt' AND json_extract(result,'$.delivery')='turn'
             THEN json_patch(?5,json_object('delivery','turn','turn_id',turn_id))
@@ -714,11 +738,12 @@ impl Store {
         Ok(())
     }
     pub(crate) fn external_settle_operations(&self) -> Result<()> {
+        self.settle_external_continuations()?;
         let conn = self.conn();
         // An idle worker must not contend for a SQLite writer or block the
         // collector's runtime on the busy timeout, including when its ledger
-        // contains only terminal receipts.
-        let pending:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND state IN ('queued','running','uncertain'))",[self.owner_id()],|r|r.get(0))?;
+        // contains only terminal receipts, or a continuation that waits for hours.
+        let pending:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND state IN ('queued','running','uncertain') AND NOT (state='queued' AND digest='continuation'))",[self.owner_id()],|r|r.get(0))?;
         if !pending {
             return Ok(());
         }

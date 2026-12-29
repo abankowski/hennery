@@ -1213,7 +1213,12 @@ state: string, reason: string | null,
 /**
  * The collector can safely requeue this failed item after the session is ready.
  */
-retryable?: boolean, };
+retryable?: boolean,
+/**
+ * The external client whose own continuation this is, after a usage limit
+ * ended its turn. The operator can remove it, not edit or steer it.
+ */
+external_client?: string, };
 
 /**
  * Replace a queued item's text while retaining its stored images.

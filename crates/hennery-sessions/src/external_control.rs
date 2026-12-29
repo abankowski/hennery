@@ -309,7 +309,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
             ),
             (
                 "session_prompt",
-                "Send text or sealed image uploads. Default auto can steer the current attached turn. Queue waits for a new turn. Parked sessions resume with current grant and source-policy checks. Poll operation_get for the actual turn_id and result.delivery (steering or turn). Confirmed steering admission stays running until the target turn ends.",
+                "Send text or sealed image uploads. Default auto can steer the current attached turn. Queue waits for a new turn. Parked sessions resume with current grant and source-policy checks. Poll operation_get for the actual turn_id and result.delivery (steering or turn). Confirmed steering admission stays running until the target turn ends. If a usage limit ends the turn, the hat may continue it after the reset: result.continuation then has the scheduled operation, so do not send another prompt to continue. A new prompt replaces it.",
                 json!({"request_key":id,"session_id":id,"delivery":{"type":"string","enum":["auto","queue"],"default":"auto"},"text":{"type":"string","maxLength":32768},"attachments":{"type":"array","items":id,"maxItems":20}}),
                 vec!["request_key", "session_id"],
                 false,
@@ -351,7 +351,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
             ),
             (
                 "operation_get",
-                "Recover this client's operation by operation_id or request_key (exactly one). Returns current delivery/turn status without executing again.",
+                "Recover this client's operation by operation_id or request_key (exactly one). Returns current delivery/turn status without executing again. result.continuation names the operation that continues this turn after a usage limit, with its scheduled_at, state and code.",
                 json!({"operation_id":id,"request_key":id}),
                 vec![],
                 true,
@@ -811,7 +811,8 @@ pub(crate) async fn response_value(response: Response) -> Result<(bool, Value)> 
     let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"code":"operation_failed"}));
     Ok((success, value))
 }
-async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result<()> {
+pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result<()> {
+    let continuation = state.store.is_external_continuation(command)?;
     if command.tool == "session_prompt" {
         let s = state
             .store
@@ -839,8 +840,16 @@ async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result
         if s.lifecycle == "active" && state.store.prompt_must_queue(&s.id)? {
             return Ok(());
         }
+        // Its reset is hours after the turn: a host that is away by then is
+        // waited for. A prompt the client just sent is answered instead.
+        if continuation && !state.hub.is_ready(&s.host_id) {
+            return Ok(());
+        }
     }
-    preflight(state, command, &args).await?;
+    match preflight(state, command, &args).await {
+        Err(error) if continuation && error.to_string() == "resolve_unavailable" => return Ok(()),
+        checked => checked?,
+    }
     if command.tool == "session_prompt"
         && state
             .store
@@ -852,7 +861,7 @@ async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result
         )
         .await?;
         if !success {
-            if value["code"] == "delivery_unknown" {
+            if value["code"] == "delivery_unknown" || (continuation && value["code"] == "host_offline") {
                 return Ok(());
             }
             anyhow::bail!("resume_failed");

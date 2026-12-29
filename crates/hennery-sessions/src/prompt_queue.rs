@@ -2,6 +2,7 @@
 use crate::{
     content::{Checked, MAX_TEXT_TOTAL},
     delegation_queue::{MAX_QUEUE, MAX_QUEUE_BYTES},
+    external_continuation::{self, Scope},
     hub::Hub,
     store::{Store, now},
 };
@@ -30,6 +31,8 @@ fn retryable_failure(code: Option<&str>) -> bool {
     )
 }
 
+/// What a continuation says, whoever's it is.
+pub(crate) const CONTINUE_TEXT: &str = "Continue the interrupted task from where you left off.";
 /// `session_operations.digest` of a generated continuation, and of one the
 /// operator edited or retried, which is their own message from then on. An
 /// ordinary operator prompt has none.
@@ -223,13 +226,19 @@ impl Store {
                 },
                 params![self.owner_id(), hat],
             )?;
+            if !enabled {
+                // The operator's queue keeps its messages. A client's
+                // continuation runs on this switch alone, so it ends with it.
+                external_continuation::cancel_in(&tx, self.owner_id(), Scope::Hat(hat), "auto_continue_off")?;
+            }
         }
         tx.commit()?;
         Ok(Some(change.unwrap_or(current)))
     }
 
     // Only applied failures reach this path. Never convert peer, work or
-    // external input into operator authority, or release an explicit park.
+    // external input into operator authority, or release an explicit park. A
+    // turn of an external client is continued by that client, in its ledger.
     pub(crate) fn auto_continue_in(
         &self,
         tx: &Transaction<'_>,
@@ -239,18 +248,28 @@ impl Store {
         error: &str,
         ts: &str,
     ) -> Result<()> {
-        let enabled: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions s
-             JOIN hat_auto_continue a ON a.owner_id=s.owner_id AND a.hat_id=s.hat_id
-             JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id
-             WHERE s.owner_id=?1 AND s.id=?2 AND t.turn_id=?3 AND s.prompt_queue_held=0
-             AND json_extract(t.input_origin,'$.kind')='operator')",
-            params![self.owner_id(), session, turn],
-            |r| r.get(0),
-        )?;
-        if enabled && let Some(at) = hennery_view::limit::reset_at_ms(error, ts) {
-            match self.insert_followup_in(tx, session, &Self::continuation_prompt()?, Some((event, at))) {
-                Ok(_) => (),
+        let origin: Option<String> = tx
+            .query_row(
+                "SELECT json_extract(t.input_origin,'$.kind') FROM sessions s
+                 JOIN hat_auto_continue a ON a.owner_id=s.owner_id AND a.hat_id=s.hat_id
+                 JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id
+                 WHERE s.owner_id=?1 AND s.id=?2 AND t.turn_id=?3 AND s.prompt_queue_held=0
+                 AND json_extract(t.input_origin,'$.kind') IN ('operator','external_client')",
+                params![self.owner_id(), session, turn],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(origin) = origin
+            && let Some(at) = hennery_view::limit::reset_at_ms(error, ts)
+        {
+            let scheduled = if origin == "operator" {
+                self.insert_followup_in(tx, session, &Self::continuation_prompt()?, Some((event, at)))
+                    .map(|_| ())
+            } else {
+                self.schedule_external_continuation_in(tx, session, turn, event, at)
+            };
+            match scheduled {
+                Ok(()) => (),
                 Err(err)
                     if matches!(
                         err.to_string().as_str(),
@@ -268,6 +287,7 @@ impl Store {
     /// Returns the configuration a deleted one was held for, by a session that
     /// has not confirmed it since its resume: its replacement is held for it too.
     pub(crate) fn supersede_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+        external_continuation::cancel_in(tx, self.owner_id(), Scope::Session(session), "superseded")?;
         self.mark_continuation_in(tx, session)?;
         let held = tx
             .query_row(
@@ -287,6 +307,7 @@ impl Store {
     /// that gate; once it is confirmed, `dispatch_operator_prompt_with_request`
     /// deletes it instead of sending it.
     pub(crate) fn supersede_for_external_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
+        external_continuation::cancel_in(tx, self.owner_id(), Scope::Session(session), "superseded")?;
         self.mark_continuation_in(tx, session)?;
         self.delete_continuation_in(tx, session, false)
     }
@@ -361,7 +382,7 @@ impl Store {
 
     fn continuation_prompt() -> Result<Checked> {
         crate::content::check(vec![serde_json::json!({
-            "type":"text", "text":"Continue the interrupted task from where you left off."
+            "type":"text", "text":CONTINUE_TEXT
         })])
         .map_err(|_| anyhow::anyhow!("invalid continuation"))
     }
@@ -457,7 +478,12 @@ impl Store {
 
     /// Whether the session takes a follow-up now, and a continuation of the
     /// failed turn of event `continuation.0` at the time beside it.
-    fn ensure_followup_in(&self, tx: &Transaction<'_>, session: &str, continuation: Option<(i64, i64)>) -> Result<()> {
+    pub(crate) fn ensure_followup_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        continuation: Option<(i64, i64)>,
+    ) -> Result<()> {
         let revoked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN hosts h ON h.owner_id=s.owner_id AND h.id=s.host_id WHERE s.owner_id = ?1 AND s.id=?2 AND h.revoked_at IS NOT NULL)",params![self.owner_id(),session],|r|r.get(0))?;
         ensure!(!revoked, "host_revoked");
         let eligible: bool = tx.query_row(
@@ -575,8 +601,14 @@ impl Store {
                     .into(),
                     retryable: (state == "failed" && unsent_operator && retryable_failure(code.as_deref()))
                         .then_some(true),
+                    external_client: None,
                 })
             })
+            .chain(
+                self.queued_external_continuations_in(&conn, session)?
+                    .into_iter()
+                    .map(Ok),
+            )
             .collect()
     }
 
@@ -673,7 +705,10 @@ impl Store {
              AND state IN ('queued','waiting_config','failed','uncertain')",params![self.owner_id(),session,id],
         )?;
         if changed == 0 {
-            return Ok(false);
+            let scope = Scope::Item { session, id };
+            let cancelled = external_continuation::cancel_in(&tx, self.owner_id(), scope, "operator_cancelled")?;
+            tx.commit()?;
+            return Ok(cancelled > 0);
         }
         self.cancel_standalone_prompt_in(&tx, session, id)?;
         tx.execute("DELETE FROM session_operations WHERE owner_id = ?1 AND caller_id=?2 AND operation_id=?3 AND tool='operator_prompt'",params![self.owner_id(),session,id])?;

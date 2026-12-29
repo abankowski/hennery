@@ -241,6 +241,11 @@ const SOURCES: &[(&str, &str, usize)] = &[
         2,
     ),
     (
+        "hennery-sessions/src/external_continuation.rs",
+        include_str!("../../hennery-sessions/src/external_continuation.rs"),
+        11,
+    ),
+    (
         "hennery-sessions/src/external_steering.rs",
         include_str!("../../hennery-sessions/src/external_steering.rs"),
         8,
