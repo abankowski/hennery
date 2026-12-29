@@ -854,7 +854,7 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
         && state
             .store
             .find_session(&command.session_id)?
-            .is_some_and(|s| s.lifecycle == "parked")
+            .is_some_and(|s| s.lifecycle == "parked" || (continuation && s.lifecycle == "failed"))
     {
         let (success, value) = response_value(
             crate::api::resume_authorized(state.clone(), command.session_id.clone(), Some(command.clone())).await,

@@ -281,6 +281,9 @@ impl Store {
             }
             return Ok(());
         }
+        if transition == "resume" && self.unsent_continuation_resume(command)? {
+            return Ok(());
+        }
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         if matches!(transition, "start" | "resume") {
@@ -645,12 +648,13 @@ impl Store {
     pub(crate) fn external_pending(&self) -> Result<Vec<(Command, Value)>> {
         let conn = self.conn();
         // A continuation waits for its reset, and for the operator who parked the session.
+        // It may resume one that failed because the host was away (`UNSTARTED`).
         let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id,args FROM external_operations o WHERE o.owner_id = ?1 AND o.state='queued'
             AND (o.digest<>'continuation' OR (json_extract(o.result,'$.continues.at_ms')<=unixepoch('subsec')*1000
                 AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.prompt_queue_held=0)))
             AND (o.tool<>'session_prompt' OR (
                 EXISTS(SELECT 1 FROM external_prompt_heads head WHERE head.owner_id = ?1 AND head.id=o.id)
-                AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.lifecycle IN ('active','parked') AND ((s.lifecycle='active' AND s.open_turn_id=o.steering_turn AND s.activity IN ('running','blocked')) OR (s.open_turn_id IS NULL AND COALESCE(s.activity,'')<>'blocked'
+                AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND (s.lifecycle IN ('active','parked') OR (o.digest='continuation' AND s.lifecycle='failed' AND s.failure_reason IN ('start_not_delivered','host_offline'))) AND ((s.lifecycle='active' AND s.open_turn_id=o.steering_turn AND s.activity IN ('running','blocked')) OR (s.open_turn_id IS NULL AND COALESCE(s.activity,'')<>'blocked'
                     AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=s.id AND p.state='open')
                     AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=s.id AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering'))))))) ORDER BY position LIMIT 32")?;
         stmt.query_map([self.owner_id()], |r| Ok((command_row(r)?, r.get::<_, String>(6)?)))?
@@ -717,6 +721,9 @@ impl Store {
         };
         for command in unsent_attaches {
             self.external_unsent(&command, "resume")?;
+            if self.is_external_continuation(&command)? {
+                continue;
+            }
             self.external_finish(&command, "failed", Some("not_delivered"), None)?;
         }
         {
@@ -764,7 +771,7 @@ impl Store {
         if !pending {
             return Ok(());
         }
-        conn.execute("UPDATE external_operations SET state='failed',code='not_attached',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state='queued' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=external_operations.session_id AND s.lifecycle IN ('active','parked','starting'))",[self.owner_id()])?;
+        conn.execute("UPDATE external_operations SET state='failed',code='not_attached',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state='queued' AND digest<>'continuation' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=external_operations.session_id AND s.lifecycle IN ('active','parked','starting'))",[self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='failed',code='not_delivered',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state IN ('running','uncertain') AND EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.session_id=external_operations.session_id AND t.turn_id=external_operations.turn_id AND t.state='not_delivered')",[self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued'
             AND NOT EXISTS(SELECT 1 FROM external_clients c WHERE c.owner_id = ?1 AND c.id=external_operations.client_id AND c.revision=external_operations.revision AND c.revoked_at IS NULL AND c.expires_at>?2

@@ -25,6 +25,11 @@ fn key(turn: &str) -> String {
     format!("continuation:{}", sha256_hex(turn.as_bytes()))
 }
 
+/// A failed session `s` whose start the host is not known to have had: it was
+/// away. A continuation may resume it; any other failure is the host's answer.
+const UNSTARTED: &str =
+    "(s.lifecycle='failed' AND COALESCE(s.failure_reason,'') IN ('start_not_delivered','host_offline'))";
+
 /// Whether the answer to a continuation's resume leaves it waiting: the host is
 /// away or busy, or somebody else decides about the session just now.
 pub(crate) fn resume_waits(code: &str) -> bool {
@@ -44,6 +49,7 @@ pub(crate) enum Scope<'a> {
 }
 
 /// Withdraw the continuations that still wait, keeping `code` for the client.
+/// A resume the host refused is a failure, the rest are withdrawals.
 /// One already claimed for sending is refused by `ensure_continuation_in`,
 /// unless what it needs came back since: switching the hat off is final, so
 /// it ends every one that the host does not have.
@@ -68,7 +74,7 @@ pub(crate) fn cancel_in(conn: &Connection, owner: &str, scope: Scope<'_>, code: 
     };
     for id in &ids {
         conn.execute(
-            "UPDATE external_operations SET state='cancelled',code=?3,args=json_object(),turn_id=NULL,
+            "UPDATE external_operations SET state=CASE WHEN ?3='resume_failed' THEN 'failed' ELSE 'cancelled' END,code=?3,args=json_object(),turn_id=NULL,
                  result=json_object('continues',json(json_extract(result,'$.continues'))) WHERE owner_id = ?1 AND id=?2",
             params![owner, id, code],
         )?;
@@ -105,6 +111,33 @@ impl Store {
             params![self.owner_id(), command.operation_id, CONTINUATION],
             |r| r.get(0),
         )?)
+    }
+
+    /// A continuation's resume that the host never had leaves the session as it
+    /// was, parked, and the continuation waiting. `false` for anything else.
+    pub(crate) fn unsent_continuation_resume(&self, command: &Command) -> Result<bool> {
+        let mut conn = self.conn();
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if !self.is_external_continuation_in(&tx, command)? {
+            return Ok(false);
+        }
+        let parked = tx.execute(
+            "UPDATE sessions SET lifecycle='parked',activity=NULL,failure_reason=NULL
+             WHERE owner_id = ?1 AND id=?2 AND lifecycle='starting' AND external_attach_operation=?3",
+            params![self.owner_id(), command.session_id, command.operation_id],
+        )?;
+        tx.execute(
+            "UPDATE external_operations SET request_id=NULL WHERE owner_id = ?1 AND id=?2 AND state='queued'",
+            params![self.owner_id(), command.operation_id],
+        )?;
+        let mcp = self.mcp();
+        let cut = if parked == 1 {
+            mcp.revoke_in(&tx, &command.session_id)?
+        } else {
+            Default::default()
+        };
+        crate::store::commit_then_cut(tx, mcp.as_ref(), cut)?;
+        Ok(true)
     }
 
     /// The client's grant decides at the limit too, but nothing rests on that:
@@ -185,22 +218,26 @@ impl Store {
         if !self.is_external_continuation_in(conn, command)? {
             return Ok(());
         }
-        let row: Option<(bool, bool, bool, bool)> = conn
+        let row: Option<(bool, bool, bool, bool, bool)> = conn
             .query_row(
-                "SELECT s.lifecycle IN ('active','parked','starting') AND s.close_requested=0, s.hat_id IS o.target_hat_id,
+                &format!(
+                    "SELECT (s.lifecycle IN ('active','parked','starting','failed')) AND s.close_requested=0,
+                     s.lifecycle<>'failed' OR {UNSTARTED}, s.hat_id IS o.target_hat_id,
                      EXISTS(SELECT 1 FROM hosts h WHERE h.owner_id = ?1 AND h.id=s.host_id AND h.revoked_at IS NULL),
                      EXISTS(SELECT 1 FROM hat_auto_continue a WHERE a.owner_id = ?1 AND a.hat_id=s.hat_id)
                  FROM external_operations o JOIN sessions s ON s.owner_id = ?1 AND s.id=o.session_id
-                 WHERE o.owner_id = ?1 AND o.id=?2",
+                 WHERE o.owner_id = ?1 AND o.id=?2"
+                ),
                 params![self.owner_id(), command.operation_id],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        let (open, same_hat, host, enabled) = row.unwrap_or_default();
+        let (open, resumable, same_hat, host, enabled) = row.unwrap_or_default();
         ensure!(open, "session_closed");
         ensure!(same_hat, "hat_changed");
         ensure!(host, "host_revoked");
         ensure!(enabled, "auto_continue_off");
+        ensure!(resumable, "resume_failed");
         // Anything the operator or a client said since the limit, in a turn or
         // still waiting for one, is what the session goes on with.
         let superseded: bool = conn.query_row(
@@ -232,9 +269,8 @@ impl Store {
             .and_then(|()| self.external_guard_in(conn, command, None));
         let Err(error) = refused else { return Ok(None) };
         match error.to_string().as_str() {
-            code @ ("session_closed" | "hat_changed" | "host_revoked" | "auto_continue_off" | "superseded") => {
-                Ok(Some(code.into()))
-            }
+            code @ ("session_closed" | "resume_failed" | "hat_changed" | "host_revoked" | "auto_continue_off"
+            | "superseded") => Ok(Some(code.into())),
             "external_unauthenticated" | "external_control_forbidden" | "not_found" => Ok(Some("grant_changed".into())),
             _ => Err(error),
         }
@@ -294,7 +330,8 @@ impl Store {
             None
         };
         let (state, code) = match &refusal {
-            Some(refusal) => ("cancelled", Some(refusal.as_str())),
+            Some(refusal) if refusal != "resume_failed" => ("cancelled", Some(refusal.as_str())),
+            Some(refusal) => (state, Some(refusal.as_str())),
             None if state == "failed" && code == Some("host_offline") => ("queued", None),
             None => (state, code),
         };
@@ -1233,5 +1270,135 @@ mod tests {
 
     fn lifecycle(state: &AppState) -> String {
         state.store.find_session("session").unwrap().unwrap().lifecycle
+    }
+
+    /// What the worker does with an operation it takes from the queue.
+    async fn work(state: &AppState) {
+        let (mut command, args) = state.store.external_pending().unwrap().remove(0);
+        if let Err(error) = crate::external_control::execute(state, &mut command, args).await {
+            let code = error.to_string();
+            state
+                .store
+                .external_finish(&command, "failed", Some(&code), None)
+                .unwrap();
+        }
+    }
+
+    /// What the connected host does with the resume it is asked for.
+    #[derive(Clone, Copy, PartialEq, Debug)]
+    enum Host {
+        LeavesBefore,
+        LeavesAfter,
+        Refuses,
+    }
+
+    fn connect(state: &AppState, host: Host) {
+        use hennery_proto::frames::{AgentIsolation, Capabilities, Capability, CollectorFrame, HostFrame};
+        let (mailbox, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let capabilities = Capabilities(vec![Capability::ResolvePath]);
+        let socket = state
+            .hub
+            .register("host", mailbox, capabilities, AgentIsolation::default())
+            .unwrap();
+        state.hub.mark_ready("host", socket.conn_id);
+        let state = state.clone();
+        tokio::spawn(async move {
+            let mut resolved = 0;
+            while let Some(frame) = frames.recv().await {
+                match frame {
+                    CollectorFrame::ResolvePath { request_id, path } => {
+                        resolved += 1;
+                        // The preflight asks once and the resume once more.
+                        if resolved == 2 && host == Host::LeavesBefore {
+                            frames.close();
+                        }
+                        let answer = HostFrame::ResolvedPath {
+                            request_id,
+                            canonical: path,
+                            exists: true,
+                            is_dir: true,
+                        };
+                        state.hub.probe_reply("host", socket.conn_id, answer);
+                    }
+                    CollectorFrame::ResumeSession { request_id, .. } => {
+                        if host == Host::Refuses {
+                            let failed = SessionBody::StartFailed {
+                                request_id: request_id.clone(),
+                                code: "start_failed".into(),
+                                message: "no".into(),
+                            };
+                            ingest(&state, &failed);
+                            state.hub.reject_start(
+                                socket.conn_id,
+                                "session",
+                                &request_id,
+                                "start_failed".into(),
+                                "no".into(),
+                            );
+                        } else {
+                            state.hub.unregister("host", socket.conn_id);
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        });
+    }
+
+    #[tokio::test]
+    async fn a_host_that_leaves_during_the_resume_is_waited_for_and_a_refusal_is_final() {
+        for host in [Host::LeavesBefore, Host::LeavesAfter, Host::Refuses] {
+            let (_dir, state, ..) = limited();
+            reset_passed(&state);
+            sql(&state, "UPDATE sessions SET lifecycle='parked'");
+            connect(&state, host);
+            work(&state).await;
+            if host == Host::LeavesBefore {
+                assert_eq!(lifecycle(&state), "parked", "the host never had it");
+            }
+            if host == Host::LeavesAfter {
+                // Back without the session: it never started.
+                assert_eq!(lifecycle(&state), "starting");
+                state.store.reconcile_host("host", &[]).unwrap();
+            }
+            state.store.external_settle_operations().unwrap();
+            state.store.settle_external_continuations().unwrap();
+            if host == Host::Refuses {
+                assert_eq!(verdicts(&state), vec![("failed".into(), Some("resume_failed".into()))]);
+            } else {
+                assert_eq!(verdicts(&state), waiting(), "{host:?}");
+                let pending = state.store.external_pending().unwrap();
+                assert_eq!(pending.len(), 1, "{host:?}");
+                assert!(matches!(
+                    resume(&state, &pending[0].0),
+                    crate::store::ResumeRequest::Starting { .. }
+                ));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_resume_withdrawn_before_the_handoff_leaves_the_session_parked() {
+        for crash in [false, true] {
+            let (dir, state, ..) = limited();
+            reset_passed(&state);
+            sql(&state, "UPDATE sessions SET lifecycle='parked'");
+            let (command, _) = state.store.external_pending().unwrap().remove(0);
+            assert!(matches!(
+                resume(&state, &command),
+                crate::store::ResumeRequest::Starting { .. }
+            ));
+            if crash {
+                reopened(&dir);
+                assert_eq!(verdicts(&state), waiting());
+            } else {
+                switch(&state, false);
+                let never = async { panic!("must not be sent") };
+                let sent = crate::external_control::guarded_request(&state, Some(&command), "resume", "request", never);
+                assert!(sent.await.is_err());
+                assert_eq!(verdicts(&state), cancelled("auto_continue_off"));
+            }
+            assert_eq!(lifecycle(&state), "parked", "crash: {crash}");
+        }
     }
 }
