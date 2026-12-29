@@ -108,6 +108,28 @@ impl Store {
         )?)
     }
 
+    /// The turns that continuations of `hat` opened and the host does not have.
+    /// Removed with the switch: once `cancel_in` ended them, nothing else says
+    /// after a crash that the prompt was never sent. Gives the images to remove.
+    pub(crate) fn abandon_unsent_continuations_in(&self, tx: &Transaction<'_>, hat: &str) -> Result<Vec<String>> {
+        let turns = {
+            let mut stmt = tx.prepare(
+                "SELECT o.session_id,o.turn_id FROM external_operations o JOIN sessions s ON s.owner_id = ?1 AND s.id=o.session_id
+                 WHERE o.owner_id = ?1 AND o.digest=?2 AND s.hat_id=?3
+                 AND o.state='running' AND o.request_id IS NULL AND o.turn_id IS NOT NULL",
+            )?;
+            stmt.query_map(params![self.owner_id(), CONTINUATION, hat], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?
+        };
+        let mut dropped = Vec::new();
+        for (session, turn) in turns {
+            dropped.extend(self.abandon_turn_in(tx, &session, &turn)?);
+        }
+        Ok(dropped)
+    }
+
     /// A continuation's resume that the host never had leaves the session as it
     /// was, parked, and the continuation waiting. `false` for anything else.
     pub(crate) fn unsent_continuation_resume(&self, command: &Command) -> Result<bool> {
@@ -1249,6 +1271,33 @@ mod tests {
         store.external_request_in(&store.conn(), &command, "request").unwrap();
         switch(&state, false);
         assert_eq!(verdicts(&state), vec![("running".into(), None)]);
+    }
+
+    /// The collector stops before the worker sees that its handoff was refused.
+    #[test]
+    fn switching_off_leaves_no_open_turn_behind_when_the_collector_stops() {
+        let (dir, state, identity, _) = limited();
+        reset_passed(&state);
+        open(&state, "unsent");
+        switch(&state, false);
+        reopened(&dir);
+        let session = state.store.find_session("session").unwrap().unwrap();
+        assert_eq!(session.open_turn_id, None);
+        let turns = "SELECT count(*) FROM turns WHERE turn_id='unsent'";
+        let turns: i64 = state.store.conn().query_row(turns, [], |r| r.get(0)).unwrap();
+        assert_eq!(turns, 0);
+        // The session takes the next prompt.
+        let next = prompt(&state, &identity, "next");
+        assert_eq!(state.store.external_pending().unwrap()[0].0.operation_id, next);
+        // A turn the host has stays open.
+        let (_dir, state, ..) = limited();
+        reset_passed(&state);
+        let command = open(&state, "sent");
+        let store = &state.store;
+        store.external_request_in(&store.conn(), &command, "request").unwrap();
+        switch(&state, false);
+        let session = store.find_session("session").unwrap().unwrap();
+        assert_eq!(session.open_turn_id.as_deref(), Some("sent"));
     }
 
     #[test]

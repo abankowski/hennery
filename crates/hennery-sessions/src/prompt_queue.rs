@@ -215,6 +215,7 @@ impl Store {
             )
             .optional()?;
         let Some(current) = current else { return Ok(None) };
+        let mut dropped = Vec::new();
         if let Some(enabled) = change
             && enabled != current
         {
@@ -229,10 +230,12 @@ impl Store {
             if !enabled {
                 // The operator's queue keeps its messages. A client's
                 // continuation runs on this switch alone, so it ends with it.
+                dropped = self.abandon_unsent_continuations_in(&tx, hat)?;
                 external_continuation::cancel_in(&tx, self.owner_id(), Scope::Hat(hat), "auto_continue_off")?;
             }
         }
         tx.commit()?;
+        self.remove_files(&conn, &dropped);
         Ok(Some(change.unwrap_or(current)))
     }
 

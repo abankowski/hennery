@@ -3403,13 +3403,27 @@ impl Store {
     pub fn abandon_turn(&self, session_id: &str, turn_id: &str) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
+        let dropped = self.abandon_turn_in(&tx, session_id, turn_id)?;
+        tx.commit()?;
+        self.remove_files(&conn, &dropped);
+        Ok(())
+    }
+
+    /// The rows of `abandon_turn`. The caller gives what this returns to
+    /// `remove_files` once it has committed.
+    pub(crate) fn abandon_turn_in(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<Vec<String>> {
         let unsent: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM turns WHERE owner_id = ?1 AND session_id=?2 AND turn_id=?3 AND state='sent')",
             params![self.owner, session_id, turn_id],
             |r| r.get(0),
         )?;
         if !unsent {
-            return Ok(());
+            return Ok(Vec::new());
         }
         tx.execute(
             "UPDATE sessions SET open_turn_id = NULL WHERE id = ?1 AND open_turn_id = ?2 AND owner_id = ?3",
@@ -3431,10 +3445,7 @@ impl Store {
             "DELETE FROM prompt_receipts WHERE owner_id = ?1 AND session_id=?2 AND receipt_kind='turn' AND receipt_id=?3",
             params![self.owner, session_id, turn_id],
         )?;
-        let dropped = drop_unreferenced(&tx, &self.owner, &hashes)?;
-        tx.commit()?;
-        self.remove_files(&conn, &dropped);
-        Ok(())
+        drop_unreferenced(tx, &self.owner, &hashes)
     }
 
     /// After the commit that dropped their rows, and still under the store's
