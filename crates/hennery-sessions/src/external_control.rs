@@ -88,14 +88,11 @@ impl Default for Runtime {
 }
 /// A connected host that does not answer is asked again after this.
 const HOST_RETRY: Duration = Duration::from_secs(5);
-/// One that went away with a resume may still be starting the session when it
-/// is back, and says so itself; only then is it asked again.
-const RESUME_RETRY: Duration = Duration::from_secs(90);
 
 impl Runtime {
-    fn defer(&self, command: &Command, wait: Duration) {
+    fn defer(&self, command: &Command) {
         let mut deferred = self.deferred.lock().expect("external operations");
-        deferred.insert(command.operation_id.clone(), Instant::now() + wait);
+        deferred.insert(command.operation_id.clone(), Instant::now() + HOST_RETRY);
     }
 }
 /// What the worker may start now. A continuation whose host is away, or was
@@ -883,13 +880,13 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
         // Its reset is hours after the turn: a host that is away by then is
         // waited for. A prompt the client just sent is answered instead.
         if continuation && !state.hub.is_ready(&s.host_id) {
-            state.external_commands.defer(command, HOST_RETRY);
+            state.external_commands.defer(command);
             return Ok(());
         }
     }
     match preflight(state, command, &args).await {
         Err(error) if continuation && error.to_string() == "resolve_unavailable" => {
-            state.external_commands.defer(command, HOST_RETRY);
+            state.external_commands.defer(command);
             return Ok(());
         }
         checked => checked?,
@@ -898,24 +895,23 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
         && state
             .store
             .find_session(&command.session_id)?
-            .is_some_and(|s| s.lifecycle == "parked" || (continuation && s.lifecycle == "failed"))
+            .is_some_and(|s| s.lifecycle == "parked")
     {
         let (success, value) = response_value(
             crate::api::resume_authorized(state.clone(), command.session_id.clone(), Some(command.clone())).await,
         )
         .await?;
         if !success {
-            if value["code"] == "delivery_unknown"
-                || (continuation
-                    && value["code"]
-                        .as_str()
-                        .is_some_and(crate::external_continuation::resume_waits))
+            // Still `starting`: the next handshake says what became of it.
+            if value["code"] == "delivery_unknown" {
+                return Ok(());
+            }
+            if continuation
+                && value["code"]
+                    .as_str()
+                    .is_some_and(crate::external_continuation::resume_waits)
             {
-                if continuation {
-                    let handed = value["code"] == "delivery_unknown";
-                    let wait = if handed { RESUME_RETRY } else { HOST_RETRY };
-                    state.external_commands.defer(command, wait);
-                }
+                state.external_commands.defer(command);
                 return Ok(());
             }
             anyhow::bail!("resume_failed");

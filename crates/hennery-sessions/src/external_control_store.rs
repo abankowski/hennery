@@ -673,7 +673,6 @@ impl Store {
     ) -> Result<Vec<(Command, Value)>> {
         let conn = self.conn();
         // A continuation waits for its reset, and for the operator who parked the session.
-        // It may resume one that failed because the host was away (`UNSTARTED`).
         let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id,args,
             CASE WHEN o.digest='continuation' THEN (SELECT s.host_id FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id) END
             FROM external_operations o WHERE o.owner_id = ?1 AND o.state='queued'
@@ -681,7 +680,7 @@ impl Store {
                 AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.prompt_queue_held=0)))
             AND (o.tool<>'session_prompt' OR (
                 EXISTS(SELECT 1 FROM external_prompt_heads head WHERE head.owner_id = ?1 AND head.id=o.id)
-                AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND (s.lifecycle IN ('active','parked') OR (o.digest='continuation' AND s.lifecycle='failed' AND s.failure_reason IN ('start_not_delivered','host_offline'))) AND ((s.lifecycle='active' AND s.open_turn_id=o.steering_turn AND s.activity IN ('running','blocked')) OR (s.open_turn_id IS NULL AND COALESCE(s.activity,'')<>'blocked'
+                AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.lifecycle IN ('active','parked') AND ((s.lifecycle='active' AND s.open_turn_id=o.steering_turn AND s.activity IN ('running','blocked')) OR (s.open_turn_id IS NULL AND COALESCE(s.activity,'')<>'blocked'
                     AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=s.id AND p.state='open')
                     AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=s.id AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering'))))))) ORDER BY position")?;
         let mut rows = stmt.query([self.owner_id()])?;

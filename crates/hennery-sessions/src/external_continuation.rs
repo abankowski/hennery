@@ -25,11 +25,6 @@ fn key(turn: &str) -> String {
     format!("continuation:{}", sha256_hex(turn.as_bytes()))
 }
 
-/// A failed session `s` whose start the host is not known to have had: it was
-/// away. A continuation may resume it; any other failure is the host's answer.
-const UNSTARTED: &str =
-    "(s.lifecycle='failed' AND COALESCE(s.failure_reason,'') IN ('start_not_delivered','host_offline'))";
-
 /// Whether the answer to a continuation's resume leaves it waiting: the host is
 /// away or busy, or somebody else decides about the session just now.
 pub(crate) fn resume_waits(code: &str) -> bool {
@@ -220,14 +215,12 @@ impl Store {
         }
         let row: Option<(bool, bool, bool, bool, bool)> = conn
             .query_row(
-                &format!(
-                    "SELECT (s.lifecycle IN ('active','parked','starting','failed')) AND s.close_requested=0,
-                     s.lifecycle<>'failed' OR {UNSTARTED}, s.hat_id IS o.target_hat_id,
+                "SELECT (s.lifecycle IN ('active','parked','starting','failed')) AND s.close_requested=0,
+                     s.lifecycle<>'failed', s.hat_id IS o.target_hat_id,
                      EXISTS(SELECT 1 FROM hosts h WHERE h.owner_id = ?1 AND h.id=s.host_id AND h.revoked_at IS NULL),
                      EXISTS(SELECT 1 FROM hat_auto_continue a WHERE a.owner_id = ?1 AND a.hat_id=s.hat_id)
                  FROM external_operations o JOIN sessions s ON s.owner_id = ?1 AND s.id=o.session_id
-                 WHERE o.owner_id = ?1 AND o.id=?2"
-                ),
+                 WHERE o.owner_id = ?1 AND o.id=?2",
                 params![self.owner_id(), command.operation_id],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
@@ -237,6 +230,8 @@ impl Store {
         ensure!(same_hat, "hat_changed");
         ensure!(host, "host_revoked");
         ensure!(enabled, "auto_continue_off");
+        // It resumes a parked session only. A failed one holds no place among
+        // the client's sessions, and the host may still have its last start.
         ensure!(resumable, "resume_failed");
         // Anything the operator or a client said since the limit, in a turn or
         // still waiting for one, is what the session goes on with.
@@ -1354,35 +1349,87 @@ mod tests {
         });
     }
 
+    /// The host had the resume and went away, so nobody knows what became of it.
+    async fn unknown_resume(state: &AppState) -> String {
+        reset_passed(state);
+        sql(state, "UPDATE sessions SET lifecycle='parked'");
+        connect(state, Host::LeavesAfter);
+        work(state).await;
+        assert_eq!(lifecycle(state), "starting");
+        assert_eq!(verdicts(state), waiting());
+        let conn = state.store.conn();
+        let sql = "SELECT request_id FROM external_operations WHERE digest='continuation'";
+        conn.query_row(sql, [], |r| r.get(0)).unwrap()
+    }
+
     #[tokio::test]
-    async fn a_host_that_leaves_during_the_resume_is_waited_for_and_a_refusal_is_final() {
+    async fn a_resume_is_tried_again_only_when_the_host_never_had_it() {
         for host in [Host::LeavesBefore, Host::LeavesAfter, Host::Refuses] {
-            let (_dir, state, ..) = limited();
-            reset_passed(&state);
-            sql(&state, "UPDATE sessions SET lifecycle='parked'");
-            connect(&state, host);
-            work(&state).await;
-            if host == Host::LeavesBefore {
-                assert_eq!(lifecycle(&state), "parked", "the host never had it");
-            }
+            let (_dir, state, identity, first) = limited();
             if host == Host::LeavesAfter {
+                unknown_resume(&state).await;
                 // Back without the session: it never started.
-                assert_eq!(lifecycle(&state), "starting");
                 state.store.reconcile_host("host", &[]).unwrap();
-            }
-            state.store.external_settle_operations().unwrap();
-            state.store.settle_external_continuations().unwrap();
-            if host == Host::Refuses {
-                assert_eq!(verdicts(&state), vec![("failed".into(), Some("resume_failed".into()))]);
             } else {
-                assert_eq!(verdicts(&state), waiting(), "{host:?}");
+                reset_passed(&state);
+                sql(&state, "UPDATE sessions SET lifecycle='parked'");
+                connect(&state, host);
+                work(&state).await;
+            }
+            if host == Host::LeavesBefore {
+                state.store.settle_external_continuations().unwrap();
+                assert_eq!(lifecycle(&state), "parked");
+                assert_eq!(verdicts(&state), waiting());
                 let pending = state.store.external_pending().unwrap();
-                assert_eq!(pending.len(), 1, "{host:?}");
                 assert!(matches!(
                     resume(&state, &pending[0].0),
                     crate::store::ResumeRequest::Starting { .. }
                 ));
+                continue;
             }
+            assert_eq!(lifecycle(&state), "failed");
+            assert!(state.store.external_pending().unwrap().is_empty(), "{host:?}");
+            state.store.settle_external_continuations().unwrap();
+            assert_eq!(verdicts(&state), vec![("failed".into(), Some("resume_failed".into()))]);
+            let link = receipt(&state, &identity, &first)["result"]["continuation"].clone();
+            assert_eq!(
+                (&link["state"], &link["code"]),
+                (&json!("failed"), &json!("resume_failed"))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn a_late_start_lets_it_go_on_as_long_as_it_has_not_ended() {
+        let (_dir, state, ..) = limited();
+        let request = unknown_resume(&state).await;
+        state.store.reconcile_host("host", &[]).unwrap();
+        ingest(&state, &SessionBody::session_started(request, "agent"));
+        assert_eq!(lifecycle(&state), "active");
+        state.store.settle_external_continuations().unwrap();
+        assert_eq!(verdicts(&state), waiting());
+        assert_eq!(state.store.external_pending().unwrap().len(), 1);
+    }
+
+    /// A failed session holds no place among the client's live ones, and a
+    /// parked one does: only from `parked` can a resume not exceed the capacity.
+    #[test]
+    fn a_failed_session_is_never_resumed_for_it() {
+        for reason in ["start_not_delivered", "host_offline", "adapter_exited"] {
+            let (dir, state, ..) = limited();
+            reset_passed(&state);
+            let (command, _) = state.store.external_pending().unwrap().remove(0);
+            sql(
+                &state,
+                &format!("UPDATE sessions SET lifecycle='failed',failure_reason='{reason}'"),
+            );
+            let context = crate::store::McpContext::NONE;
+            let refused = state
+                .store
+                .request_resume_authorized("session", &hat(&state), context, Some(&command));
+            assert_eq!(refused.err().unwrap().to_string(), "resume_failed", "{reason}");
+            assert_eq!(lifecycle(&state), "failed");
+            assert!(reopened(&dir).external_pending().unwrap().is_empty(), "{reason}");
         }
     }
 
