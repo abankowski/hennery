@@ -706,6 +706,16 @@ impl Store {
         Ok(generation)
     }
 
+    /// Whether the session's index is still of `generation`, for a reader
+    /// of history that read it first. A generation only goes up; a session
+    /// deleted meanwhile has none, and is its reader's to tell. Reads
+    /// alone, making no row.
+    pub(crate) fn index_generation_stands(&self, session_id: &str, generation: i64) -> Result<bool> {
+        Ok(self
+            .index_state(session_id)?
+            .is_none_or(|state| state.generation == generation))
+    }
+
     /// Where the session's index stands; `None` before its first batch.
     pub fn index_state(&self, session_id: &str) -> Result<Option<IndexState>> {
         self.index_state_in(&self.conn(), session_id)
