@@ -570,6 +570,23 @@ pub(crate) fn reset_index_in(tx: &Connection, owner: &str, session: &str) -> Res
     )
 }
 
+/// What indexing a session that is not `indexable_in` comes to.
+const NOT_INDEXED: Progress = Progress {
+    folded: 0,
+    done: true,
+    generation: 0,
+    indexed_to: 0,
+};
+
+/// Whether the session is the owner's and no tombstone.
+fn indexable_in(tx: &Connection, owner: &str, session: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner_id = ?2 AND lifecycle <> 'deleted')",
+        params![session, owner],
+        |r| r.get(0),
+    )?)
+}
+
 /// The session's greatest applied event id, 0 for none.
 fn revision_in(tx: &Connection, owner: &str, session: &str) -> Result<i64> {
     Ok(tx
@@ -649,8 +666,22 @@ impl Store {
     /// row here, at generation 1 with nothing folded, so the first build
     /// is no change of generation and a root learnt late before it
     /// (`reset_index_in`) is one.
+    ///
+    /// Every page and every resume asks, so the write lock is taken only
+    /// to make a missing row, and the row looked for again under it: what
+    /// another connection made or reset meanwhile stands.
     pub fn index_generation(&self, session_id: &str) -> Result<i64> {
+        self.index_generation_between(session_id, || {})
+    }
+
+    /// `index_generation`, with `between` run after a row was found
+    /// missing and before the write lock is asked for.
+    fn index_generation_between(&self, session_id: &str, between: impl FnOnce()) -> Result<i64> {
         let mut conn = self.conn();
+        if let Some(state) = state_in(&conn, self.owner_id(), session_id)? {
+            return Ok(state.generation);
+        }
+        between();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let generation = match state_in(&tx, self.owner_id(), session_id)? {
             Some(state) => state.generation,
@@ -686,9 +717,17 @@ impl Store {
 
     /// Fold up to `budget` of the session's events the index lacks, in one
     /// transaction. A session that is not the owner's, or a tombstone, is
-    /// done at once with nothing folded.
+    /// done at once with nothing folded. So is one with every event in,
+    /// and that is found by reading alone: the write lock is taken only
+    /// when there is something to write.
     pub fn index_session(&self, session_id: &str, budget: u32) -> Result<Progress> {
         let mut conn = self.conn();
+        let read = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Deferred)?;
+        if let Some(progress) = self.nothing_to_index_in(&read, session_id)? {
+            return Ok(progress);
+        }
+        // Ended before the write begins, which looks at everything again.
+        drop(read);
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         let progress = self.index_in(&tx, session_id, budget)?;
         tx.commit()?;
@@ -737,20 +776,32 @@ impl Store {
             .optional()?)
     }
 
+    /// What `index_in` would answer without writing anything: the session
+    /// is not the owner's, or is a tombstone, or its index is of this fold
+    /// version and holds every applied event. `None` when there is
+    /// something to write, a missing state row included.
+    fn nothing_to_index_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<Progress>> {
+        let owner = self.owner_id();
+        if !indexable_in(tx, owner, session)? {
+            return Ok(Some(NOT_INDEXED));
+        }
+        let Some(state) = state_in(tx, owner, session)? else {
+            return Ok(None);
+        };
+        let done =
+            state.fold_version == i64::from(FOLD_VERSION) && state.indexed_to >= revision_in(tx, owner, session)?;
+        Ok(done.then_some(Progress {
+            folded: 0,
+            done: true,
+            generation: state.generation,
+            indexed_to: state.indexed_to,
+        }))
+    }
+
     fn index_in(&self, tx: &Transaction<'_>, session: &str, budget: u32) -> Result<Progress> {
         let owner = self.owner_id();
-        let owned: bool = tx.query_row(
-            "SELECT EXISTS (SELECT 1 FROM sessions WHERE id = ?1 AND owner_id = ?2 AND lifecycle <> 'deleted')",
-            params![session, owner],
-            |r| r.get(0),
-        )?;
-        if !owned {
-            return Ok(Progress {
-                folded: 0,
-                done: true,
-                generation: 0,
-                indexed_to: 0,
-            });
+        if !indexable_in(tx, owner, session)? {
+            return Ok(NOT_INDEXED);
         }
         let revision = revision_in(tx, owner, session)?;
         let mut state = match state_in(tx, owner, session)? {
@@ -2735,6 +2786,66 @@ mod tests {
         let page: Value = serde_json::from_str(&page).unwrap();
         assert_eq!(page["revision"], revision);
         assert_eq!(page["entries"], i64::from(BATCH) + 100 + 1);
+    }
+
+    /// Two readers find a session with no index: the one that comes second
+    /// to the write lock leaves the first's row, and what was built on it
+    /// since, as they are, and both are told the same generation.
+    #[test]
+    fn a_state_row_made_meanwhile_is_kept() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "s");
+        let other = Store::open(&db.path).unwrap();
+        let generation = db
+            .store
+            .index_generation_between("s", || {
+                assert_eq!(other.index_generation("s").unwrap(), 1);
+                assert!(other.catch_up("s").unwrap().done);
+            })
+            .unwrap();
+        assert_eq!(generation, 1);
+        assert_eq!(db.state("s").indexed_to, db.store.revision("s").unwrap());
+        same("built meanwhile", &db.entries("s"), &db.whole("s"));
+    }
+
+    /// A reader that found no row, overtaken by another reader's row and
+    /// by a root learnt late on it: it is told the reset's generation and
+    /// does not take it back, so the other reader's anchor stays stale.
+    #[test]
+    fn a_reset_meanwhile_is_not_undone_by_a_reader() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "s");
+        let other = Store::open(&db.path).unwrap();
+        let generation = db
+            .store
+            .index_generation_between("s", || {
+                assert_eq!(other.index_generation("s").unwrap(), 1);
+                other.reset_index("s").unwrap();
+            })
+            .unwrap();
+        assert_eq!(generation, 2);
+        assert_eq!(db.state("s").generation, 2);
+        let progress = db.store.catch_up("s").unwrap();
+        assert!(progress.done);
+        assert_eq!(progress.generation, 2, "the build is no change of generation");
+    }
+
+    /// A generation read before the first build is the build's, and a
+    /// reset before that build is a change: the next read tells it.
+    #[test]
+    fn a_generation_read_before_the_first_build_changes_by_a_reset_alone() {
+        let db = Db::open();
+        db.recorded(RECORDINGS[0], "built");
+        db.recorded(RECORDINGS[0], "reset");
+        for session in ["built", "reset"] {
+            assert_eq!(db.store.index_generation(session).unwrap(), 1);
+        }
+        assert_eq!(db.store.catch_up("built").unwrap().generation, 1);
+        assert_eq!(db.store.index_generation("built").unwrap(), 1);
+        db.store.reset_index("reset").unwrap();
+        assert_eq!(db.store.index_generation("reset").unwrap(), 2);
+        assert_eq!(db.store.catch_up("reset").unwrap().generation, 2);
+        assert_eq!(db.store.index_generation("reset").unwrap(), 2);
     }
 
     #[test]
