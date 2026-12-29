@@ -397,6 +397,36 @@ delivery remains unknown, later external prompts to that session stay queued
 until a definitive host fact arrives. An edit or withdrawal is possible only
 before handoff. Replay the original key to read the same receipt.
 
+### Continuing after a usage limit
+
+When a usage limit with a reported reset ends a turn that a client's prompt
+opened, and **Auto continue** is on in the session's hat, the collector
+schedules one continuation for the reset. It is an operation of that same
+client, never operator input: the hat's switch and the client's session control
+consent together permit it, there is no separate consent.
+
+- The stopped operation stays `completed` with outcome `failed`. Its
+  `result.continuation` has the continuation's `operation_id`, `state`, `code`,
+  `scheduled_at` and, once sent, `turn_id` and `outcome`. Do not send a second
+  prompt to continue the work.
+- The continuation is listed by `session_queue` and read by `operation_get` and
+  `session_wait` like any operation; `continues` names the operation and turn it
+  follows. `operation_cancel` withdraws it. It cannot be edited
+  (`not_editable`): send a prompt instead.
+- A newer prompt, from the operator or any client, replaces it and runs at once.
+  A message from another session does neither.
+- Grant, hat, host and switch are checked while it waits, when its turn opens
+  and at the handoff. It then ends as `cancelled` with a code: `superseded`,
+  `auto_continue_off`, `grant_changed`, `hat_changed`, `host_revoked`,
+  `session_closed`, `client_cancelled` or `operator_cancelled`.
+- An offline host is waited for, and a session parked by hand waits until it is
+  resumed. A session parked for being idle is resumed for it.
+- One stop has at most one continuation, also across collector restarts. An
+  uncertain delivery is `delivery_unknown` and not repeated. A continuation that
+  meets a limit again is itself a stop.
+- It counts toward the client's pending-operation, receipt and payload bounds;
+  at a bound none is scheduled.
+
 Authority is checked again at dispatch and auto-resume. Grant revocation cancels
 queued payloads; it does not claim to recall an already-handed agent action.
 Unsent cleanup is fenced by operation/turn/intent generation so it cannot undo
@@ -431,7 +461,7 @@ remain read-only. No tool can answer an agent permission request.
 | `session_answer` | Control-scoped ordinary elicitation action/content; current schema validation and durable delivery verdict. |
 | `runtime_catalog` | Scoped saved model/mode/effort catalog; `refresh:true` requires control and probes the canonical granted directory using the host’s workspace boundaries; it does not replace the operator’s saved preview. |
 | `session_config` | One attached-session config ID and string/boolean value, with requested and reported effective settings. |
-| `session_queue` | This client's active operations for a session, 50 per page; 512-byte text previews require transcript consent and report truncation. |
+| `session_queue` | This client's active operations for a session, 50 per page; 512-byte text previews require transcript consent and report truncation. `continues` marks a continuation after a usage limit, with its `scheduled_at`. |
 | `session_queue_update` | Edit a still-queued own prompt's text, retaining its FIFO position and original request-key digest; refuses after an auto-resume handoff. |
 | `operation_cancel` | Withdraw a still-queued, unhanded own command for an existing authorized session; running work or a handed auto-resume cannot be recalled. |
 | `session_usage` | Session-only runtime token/cache/context/reported-cost data; unknown values stay unknown, without family totals. Native subagent calls of ACP v2 adapters are named apart from the turn count (`session.subagents`, `session.reports_calls`). A turn that ended without a count carries `precision: approximate` (summed from its model calls) and `session.approximate` says how many turns and tokens of the total are such. The account's plan limits are `usage_limits`'s (read tools). |
