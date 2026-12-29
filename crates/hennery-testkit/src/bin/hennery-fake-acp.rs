@@ -254,7 +254,7 @@ async fn main() -> agent_client_protocol::Result<()> {
             {
                 let script = script.clone();
                 let catalogue = catalogue.clone();
-                async move |req: SetSessionConfigOptionRequest, responder, cx| {
+                async move |mut req: SetSessionConfigOptionRequest, responder, cx| {
                     log_switch(&script, &req);
                     if let Some(message) = &script.config_error {
                         return responder
@@ -276,6 +276,12 @@ async fn main() -> agent_client_protocol::Result<()> {
                         .unwrap()
                         .iter()
                         .any(|o| o.id == req.config_id && o.category == Some(SessionConfigOptionCategory::Model));
+                    if is_model
+                        && let SessionConfigOptionValue::ValueId { value } = &mut req.value
+                        && let Some(alias) = script.model_aliases.get(&*value.0)
+                    {
+                        *value = SessionConfigValueId::new(alias.clone());
+                    }
                     if let (Some(file), true) = (script.model_switch_answer_on_file.clone(), is_model) {
                         // Answered only once the test creates `file`, from a
                         // task of its own, backlog first (see the script).

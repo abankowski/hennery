@@ -112,6 +112,9 @@ pub struct FakeScript {
     /// `off` select instead.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub config_options: Vec<serde_json::Value>,
+    /// Map an accepted model spelling to the value returned in the catalogue.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub model_aliases: std::collections::BTreeMap<String, String>,
     /// A switch of the model option also sets the mode option to this value
     /// (a model that clamps the mode, ACP core §12 scenario 1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -490,6 +493,7 @@ impl Default for FakeScript {
             cancel_received_file: None,
             cancel_error: None,
             config_options: Vec::new(),
+            model_aliases: Default::default(),
             model_switch_sets_mode: None,
             mode_switch_sets_model: None,
             prompt_sets_mode: None,

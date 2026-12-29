@@ -2210,6 +2210,96 @@ fn source_policy_review_ordinary_resume_after_real_operator_queue_attach() {
 }
 
 #[test]
+fn queued_resume_compares_full_model_id_to_the_fresh_readback() {
+    const PIN: &str = "claude-opus-5-6";
+    for (initial, reported) in [(PIN, "opus"), (PIN, "haiku"), (PIN, PIN), ("opus", "opus")] {
+        let w = World::new();
+        let (hub, mut rx) = host(vec![Capability::DelegationConfig, Capability::OperatorResume]);
+        let wanted = SessionConfig {
+            model: Some(PIN.into()),
+            ..Default::default()
+        };
+        w.store.expect_initial_configuration("session", &wanted).unwrap();
+        let initial_config = SessionConfig {
+            model: Some(initial.into()),
+            ..Default::default()
+        };
+        w.emit(SessionBody::AcpUpdate {
+            indexed: config_snapshot(&initial_config, 0, 1, ConfigCompleteness::Complete),
+            payload: json!({}),
+        });
+        let first = w.queue("first prompt");
+        assert!(w.dispatch(&hub));
+        let (request, turn, _) = prompt(&mut rx);
+        assert_eq!(w.operation(&request), first);
+        w.start(&request, &turn);
+        w.end(&turn, TurnOutcome::Completed);
+        w.emit(SessionBody::SessionParked {
+            reason: ParkReason::Idle,
+        });
+        w.queue("after idle park");
+
+        let catalog = operator_catalog();
+        assert!(
+            w.store
+                .attach_delegated("session", McpContext::NONE, None, &catalog, &hub)
+                .unwrap()
+        );
+        let CollectorFrame::DelegatedAttach {
+            request_id,
+            attach_generation,
+            config,
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("expected attach");
+        };
+        assert_eq!(config.model.as_deref(), Some(initial));
+        let observed = SessionConfig {
+            model: Some(reported.into()),
+            ..Default::default()
+        };
+        w.emit(SessionBody::SessionStarted {
+            request_id,
+            agent_session_id: "agent-session".into(),
+            indexed: config_snapshot(&observed, attach_generation, 1, ConfigCompleteness::Complete),
+            agent_home: None,
+        });
+
+        let sent = w
+            .store
+            .dispatch_operator_prompt("session", &hub, &mut None, Some(&catalog))
+            .unwrap();
+        assert_eq!(sent, reported == initial, "{initial} -> {reported}");
+        if sent {
+            prompt(&mut rx);
+        } else {
+            let at: i64 = w
+                .conn()
+                .query_row(
+                    "SELECT config_updated_at FROM session_attach_evidence WHERE session_id='session'",
+                    [],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            w.store.refresh_delegation_attention(&hub, at + 31).unwrap();
+            let error = w
+                .store
+                .find_session("session")
+                .unwrap()
+                .unwrap()
+                .configuration_error
+                .unwrap();
+            assert!(
+                error.contains(&format!("model: requested {PIN}, agent reports {reported}")),
+                "{error}"
+            );
+            assert!(rx.try_recv().is_err());
+        }
+    }
+}
+
+#[test]
 fn operator_resume_confirms_loaded_settings_without_requiring_them_in_the_startup_catalog() {
     let w = World::new();
     let (hub, mut rx) = host(vec![Capability::DelegationConfig, Capability::OperatorResume]);

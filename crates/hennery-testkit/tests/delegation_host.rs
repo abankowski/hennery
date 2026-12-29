@@ -540,6 +540,115 @@ async fn legacy_mode_without_catalogue_axis_preserves_evidence_and_followups() {
 }
 
 #[tokio::test]
+async fn model_readback_across_catalogue_changes_uses_the_adapter_option_id() {
+    const PIN: &str = "claude-opus-5-6";
+    fn catalogue(version: &str, current: &str, lists_pin: bool) -> FakeScript {
+        let mut options = vec![
+            json!({"value":"default","name":"Default"}),
+            json!({"value":"opus","name":format!("Opus {version}")}),
+            json!({"value":"haiku","name":"Haiku"}),
+        ];
+        if lists_pin {
+            options.push(json!({"value":PIN,"name":"Opus 5.6"}));
+        }
+        let mut s = script();
+        s.config_options[0]["currentValue"] = json!(current);
+        s.config_options[0]["options"] = json!(options);
+        if version == "5.6" {
+            s.model_aliases.insert(PIN.into(), "opus".into());
+        }
+        s
+    }
+
+    async fn attach(
+        root: &Path,
+        s: FakeScript,
+        attachment: Attach,
+        requested: Option<&str>,
+        expected: &str,
+        expected_note: Option<&str>,
+    ) {
+        let (up, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+        let mut launch = launch(root, s, attachment);
+        launch.config.model = requested.map(str::to_owned);
+        let h = session::launch(up.clone(), launch, SessionOptions::default());
+        let frames = until(&up, |frames| {
+            frames.iter().any(|frame| {
+                matches!(
+                    frame,
+                    HostFrame::Session {
+                        body: SessionBody::SessionStarted { .. },
+                        ..
+                    }
+                )
+            })
+        })
+        .await;
+        let actual = evidence(&frames);
+        assert_eq!(actual.completeness, ConfigCompleteness::Complete);
+        assert_eq!(actual.actual.model.as_deref(), Some(expected));
+
+        h.send(SessionCmd::Park {
+            request_id: "park".into(),
+        });
+        h.finished().await;
+        let frames = up.pending().unwrap();
+        let note = frames.iter().find_map(|frame| match frame {
+            HostFrame::Session {
+                body: SessionBody::HostNote { note, text },
+                ..
+            } if matches!(note.as_str(), "config_failed" | "reapply_failed") => Some(text.as_str()),
+            _ => None,
+        });
+        match expected_note {
+            Some(part) => assert!(note.is_some_and(|text| text.contains(part)), "{note:?}"),
+            None => assert_eq!(note, None),
+        }
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    attach(
+        root.path(),
+        catalogue("5.6", "default", false),
+        Attach::New,
+        Some(PIN),
+        "opus",
+        Some("agent reports opus"),
+    )
+    .await;
+    for (version, current, lists_pin, request, expected, note) in [
+        ("5.6", "opus", false, Some(PIN), "opus", Some("agent reports opus")),
+        ("5.7", "opus", true, Some(PIN), PIN, None),
+        ("5.7", "opus", false, Some(PIN), "opus", Some("invalid value for model")),
+        // Ordinary resume uses the last reported option ID, so a saved
+        // full-name request whose read-back was opus takes this path too.
+        ("5.7", PIN, true, Some("opus"), "opus", None),
+        ("5.7", PIN, true, None, PIN, None),
+        ("5.7", PIN, true, Some("default"), "default", None),
+        (
+            "5.7",
+            "haiku",
+            false,
+            Some(PIN),
+            "haiku",
+            Some("invalid value for model"),
+        ),
+    ] {
+        attach(
+            root.path(),
+            catalogue(version, current, lists_pin),
+            Attach::Load {
+                agent_session_id: "existing".into(),
+            },
+            request,
+            expected,
+            note,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
 async fn no_resume_readback_is_not_old_configuration_evidence() {
     let root = tempfile::tempdir().unwrap();
     let (up, mut replies) = Uplink::new(Outbox::open_in_memory().unwrap());
