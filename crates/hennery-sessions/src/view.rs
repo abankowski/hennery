@@ -1415,7 +1415,7 @@ impl ItemStream {
         {
             return Ok(None);
         }
-        if std::mem::take(&mut self.queue) && !burst.add(vec![self.queue_changed()?]) {
+        if std::mem::take(&mut self.queue) && !burst.add(self.queue_changed()?) {
             return Ok(None);
         }
         Ok(Some(burst.messages))
@@ -1434,11 +1434,18 @@ impl ItemStream {
         burst.add_items(self, changed)
     }
 
-    fn queue_changed(&self) -> Result<Out> {
-        Ok(Out::new(
-            "queue_changed",
-            serde_json::to_string(&self.store.operator_prompt_queue(&self.id)?)?,
-        ))
+    /// Both lists: a due turn leaves the one for the other in one step.
+    fn queue_changed(&self) -> Result<Vec<Out>> {
+        Ok(vec![
+            Out::new(
+                "queue_changed",
+                serde_json::to_string(&self.store.operator_prompt_queue(&self.id)?)?,
+            ),
+            Out::new(
+                "scheduled_changed",
+                serde_json::to_string(&self.store.scheduled_turns(&self.id)?)?,
+            ),
+        ])
     }
 
     /// SSE `catalog_changed`: the session's whole catalogue as it stands
@@ -1593,7 +1600,7 @@ impl ItemStream {
             messages.push(message);
         }
         if std::mem::take(&mut self.queue) {
-            messages.push(self.queue_changed()?);
+            messages.extend(self.queue_changed()?);
         }
         if messages.is_empty() {
             return Ok(true);
