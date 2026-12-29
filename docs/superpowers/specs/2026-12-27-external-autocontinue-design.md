@@ -28,15 +28,23 @@ path acts with operator authority, would repeat every grant check, and is not
 visible to the client.
 
 - **Mark.** `digest = 'continuation'`; an admitted operation has a hash there.
-- **Once per stop.** `request_key_hash = 'continuation:<turn_id>'` under the
-  existing unique key. A client's keys are hashed, so none can collide.
+- **Once per stop.** `request_key_hash = 'continuation:<sha256 of the turn id>'`
+  under the existing unique key; the hash because the receipt outlives a deleted
+  session. A client's keys are hashed, so none can collide.
 - **Time and link.** In `result.continues`, kept through delivery. The stopped
   operation is not written: its `result.continuation` is looked up on read.
 - **No migration.** No column, table or trigger was added.
 - **Authority.** `ensure_continuation_in` is part of `external_guard_in`, so it
-  holds when the turn opens and at the handoff. The settlement tick runs the
-  same check on waiting rows, so a reason is readable before the reset. The tick
+  holds when the turn opens and at the handoff. The worker runs the same check
+  on waiting rows every 5 s, so a reason is readable before the reset. That pass
   only reads until there is something to withdraw.
+- **Resume.** A continuation resumes a session only while it is not parked by
+  hand, decided in the transaction that starts the resume. A resume the host
+  never had returns the session to `parked`; one it may have had
+  (`start_not_delivered`) is tried again after 90 s at the earliest, because the
+  host may still report that start. A refusal is `resume_failed`.
+- **Fairness.** One that waits for a host is left out before the worker's 32
+  operations are chosen, so it holds up no other session or client.
 - **Superseding.** Admission of an operator's or a client's prompt cancels a
   waiting continuation. One already claimed by the worker finds the newer
   message in the guard. A peer's message is not a newer message in this sense.

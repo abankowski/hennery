@@ -364,7 +364,8 @@ the same key and arguments returns the same operation/session/turn; changing
 arguments conflicts. A lost HTTP response does not cancel accepted work.
 Acceptance is not launch or turn completion: poll the operation, then read the
 transcript. A running command interrupted by collector restart becomes
-delivery_unknown and is never blindly resent. Existing turn/attach facts may
+delivery_unknown and is never blindly resent. A prompt proven not handed to the
+host returns to the queue with its text. Existing turn/attach facts may
 later establish completion. Reusing the key cannot launch a second copy.
 
 Workers run at most four commands concurrently. Each client can retain 4096
@@ -418,14 +419,21 @@ consent together permit it, there is no separate consent.
 - Grant, hat, host and switch are checked while it waits, when its turn opens
   and at the handoff. It then ends as `cancelled` with a code: `superseded`,
   `auto_continue_off`, `grant_changed`, `hat_changed`, `host_revoked`,
-  `session_closed`, `client_cancelled` or `operator_cancelled`.
-- An offline host is waited for, and a session parked by hand waits until it is
-  resumed. A session parked for being idle is resumed for it.
+  `session_closed`, `client_cancelled` or `operator_cancelled`. Switching
+  **Auto continue** off is final for every continuation the host does not have
+  yet, also when it is switched on again at once.
+- An offline host is waited for, also one that leaves while the session is being
+  resumed, and a session parked by hand waits until it is resumed. A session
+  parked for being idle is resumed for it. If the host refuses that resume, the
+  continuation ends as `failed` with `resume_failed`.
 - One stop has at most one continuation, also across collector restarts. An
   uncertain delivery is `delivery_unknown` and not repeated. A continuation that
-  meets a limit again is itself a stop.
+  meets a limit again is itself a stop, with a continuation of its own: there is
+  no bound on how many follow each other, as for the operator's own turns. Switch
+  **Auto continue** off, withdraw it or send a prompt to end the series.
 - It counts toward the client's pending-operation, receipt and payload bounds;
-  at a bound none is scheduled.
+  at a bound none is scheduled. The prompt that replaces it may take its place
+  among the pending operations.
 
 Authority is checked again at dispatch and auto-resume. Grant revocation cancels
 queued payloads; it does not claim to recall an already-handed agent action.
