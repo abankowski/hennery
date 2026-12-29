@@ -6942,6 +6942,13 @@
           },
           "type": "array"
         },
+        "external_client": {
+          "description": "The external client whose own continuation this is, after a usage limit\nended its turn. The operator can remove it, not edit or steer it.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "id": {
           "type": "string"
         },

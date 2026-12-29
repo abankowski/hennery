@@ -41,7 +41,10 @@ What works:
 - **Continue after a limit.** In **Settings → Hats**, select a hat and enable
   **Auto continue** under **Usage limits**. It starts off for each hat. When
   an agent reports a limit and a future reset time during your turn, the collector
-  schedules a follow-up automatically. Turning this off affects future limits.
+  schedules a follow-up automatically. A turn that an external MCP client
+  started continues the same way, as that client and only while it still has
+  access; the queue names the client, and you can remove the follow-up there.
+  Turning this off keeps your scheduled follow-ups and cancels the clients'.
   To schedule a single follow-up yourself, choose **Continue after reset**
   when the agent reports a reset time, or **Continue later** to set a local time.
   The collector queues one follow-up, so you can close the browser. Edit or

@@ -112,6 +112,11 @@ pub struct QueuedPrompt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub retryable: Option<bool>,
+    /// The external client whose own continuation this is, after a usage limit
+    /// ended its turn. The operator can remove it, not edit or steer it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub external_client: Option<String>,
 }
 
 /// Replace a queued item's text while retaining its stored images.

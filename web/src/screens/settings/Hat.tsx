@@ -65,7 +65,7 @@ function AutoContinue({ hat }: { hat: HatItem }) {
     {setting.error ? <Row title="Auto continue could not be read" hint={<Text>{setting.error}</Text>}>
       <Button small variant="ghost" onClick={setting.reload}>Retry auto continue</Button>
     </Row> : <SwitchRow title="Auto continue"
-      hint="When an agent hits a usage limit and reports a reset time, automatically queue a message to continue your task then. You can close the browser. Turning this off leaves already queued messages in place."
+      hint="When an agent hits a usage limit and reports a reset time, automatically queue a message to continue the task then, also for a task an external MCP client started. You can close the browser. Turning this off leaves your queued messages in place and cancels the ones waiting for external clients."
       checked={setting.data?.enabled ?? false} disabled={!setting.data || busy || hat.purging} onChange={on => void save(on)} />}
     {error && <div className="ui-row"><Outcome error={error} notice={null} /></div>}
   </Group>

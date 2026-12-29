@@ -1,6 +1,7 @@
 //! External command admission is durable, scoped and separate from operator identity.
 use crate::{
     external_clients::{self, ClientRecord, ExternalIdentity},
+    external_continuation::announce_in,
     external_control::{Command, Receipt},
     store::Store,
 };
@@ -97,6 +98,21 @@ fn ensure_capacity_in(conn: &Connection, owner: &str, client: &ClientRecord) -> 
     Ok(())
 }
 
+/// The client's ledger takes one more operation of `bytes` arguments.
+pub(crate) fn ensure_operation_room_in(conn: &Connection, owner: &str, client_id: &str, bytes: usize) -> Result<()> {
+    let (pending, used, total): (i64, i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(state IN ('queued','running','uncertain')),0),COALESCE(SUM(length(CAST(args AS BLOB))),0),count(*)
+         FROM external_operations WHERE owner_id = ?1 AND client_id=?2",
+        params![owner, client_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    ensure!(
+        pending < PENDING_OPERATION_LIMIT && used + bytes as i64 <= 1024 * 1024 && total < OPERATION_RECEIPT_LIMIT,
+        "operation_limit"
+    );
+    Ok(())
+}
+
 fn contains(root: &str, path: &str) -> bool {
     path == root
         || root == "/" && path.starts_with('/')
@@ -187,7 +203,7 @@ pub(crate) fn session_scope(
         Ok(())
     }
 }
-fn current_client(conn: &Connection, owner: &str, id: &str, revision: i64) -> Result<ClientRecord> {
+pub(crate) fn current_client(conn: &Connection, owner: &str, id: &str, revision: i64) -> Result<ClientRecord> {
     ensure!(
         external_clients::active_grant(conn, owner, id)?,
         "external_unauthenticated"
@@ -265,6 +281,9 @@ impl Store {
             }
             return Ok(());
         }
+        if transition == "resume" && self.unsent_continuation_resume(command)? {
+            return Ok(());
+        }
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         if matches!(transition, "start" | "resume") {
@@ -288,6 +307,17 @@ impl Store {
         current_client(&self.conn(), self.owner_id(), &command.client_id, command.revision)
     }
     pub(crate) fn external_guard_in(
+        &self,
+        conn: &Connection,
+        command: &Command,
+        create: Option<(&str, &str, &str)>,
+    ) -> Result<()> {
+        current_client(conn, self.owner_id(), &command.client_id, command.revision)?;
+        self.ensure_continuation_in(conn, command)?;
+        self.external_grant_in(conn, command, create)
+    }
+    /// The guard without what only a continuation needs.
+    pub(crate) fn external_grant_in(
         &self,
         conn: &Connection,
         command: &Command,
@@ -431,13 +461,12 @@ impl Store {
             session_scope(&tx, self.owner_id(), client, id, true)?;
             id.to_owned()
         };
-        let (pending,bytes,total):(i64,i64,i64)=tx.query_row("SELECT COALESCE(SUM(state IN ('queued','running','uncertain')),0),COALESCE(SUM(length(CAST(args AS BLOB))),0),count(*) FROM external_operations WHERE owner_id = ?1 AND client_id=?2",params![self.owner_id(),client.client_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        ensure!(
-            pending < PENDING_OPERATION_LIMIT
-                && bytes + raw.len() as i64 <= 1024 * 1024
-                && total < OPERATION_RECEIPT_LIMIT,
-            "operation_limit"
-        );
+        if tool == "session_prompt" {
+            // Before the bounds: what it replaces takes no room any more. A
+            // refusal below rolls this back.
+            self.supersede_for_external_in(&tx, &session)?;
+        }
+        ensure_operation_room_in(&tx, self.owner_id(), &client.client_id, raw.len())?;
         let id = uuid::Uuid::now_v7().to_string();
         let turn = args["turn_id"].as_str();
         tx.execute("INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,turn_id,state,args,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'queued',?10,?11)",params![self.owner_id(),id,client.client_id,client.revision,key_hash,digest,tool,session,turn,raw,unix_now()])?;
@@ -450,13 +479,23 @@ impl Store {
                 steering_turn=(SELECT open_turn_id FROM sessions WHERE owner_id = ?1 AND id=?3 AND lifecycle='active' AND steering_supported=1 AND ?4='auto')
                 WHERE owner_id = ?1 AND id=?2",params![self.owner_id(),id,session,args["delivery"].as_str().unwrap_or("auto")])?;
             crate::external_attachments::bind_in(&tx, self.owner_id(), client, &session, &id, args)?;
-            self.supersede_for_external_in(&tx, &session)?;
         }
         let receipt = self.external_receipt_in(&tx, identity, &id)?;
         tx.commit()?;
         Ok(receipt)
     }
     fn external_receipt_in(&self, conn: &Connection, identity: &ExternalIdentity, id: &str) -> Result<Receipt> {
+        let mut receipt = self.external_own_receipt_in(conn, identity, id)?;
+        self.link_continuation_in(conn, identity, &mut receipt)?;
+        Ok(receipt)
+    }
+    /// The operation alone, without the continuation of the turn it ran in.
+    pub(crate) fn external_own_receipt_in(
+        &self,
+        conn: &Connection,
+        identity: &ExternalIdentity,
+        id: &str,
+    ) -> Result<Receipt> {
         ensure!(
             external_clients::live(conn, self.owner_id(), identity)?,
             "external_unauthenticated"
@@ -620,26 +659,55 @@ impl Store {
         )?;
         Ok((receipt, waiting))
     }
+    #[cfg(test)]
     pub(crate) fn external_pending(&self) -> Result<Vec<(Command, Value)>> {
+        self.external_pending_where(|_, _| true)
+    }
+    /// The next operations `take` accepts, oldest first. It is given the host
+    /// that a continuation's session is on, and nothing for other operations.
+    /// One it leaves takes no place among the 32: it changes no state, so it
+    /// would be in the way of every client again at the next tick.
+    pub(crate) fn external_pending_where(
+        &self,
+        mut take: impl FnMut(&Command, Option<&str>) -> bool,
+    ) -> Result<Vec<(Command, Value)>> {
         let conn = self.conn();
-        let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id,args FROM external_operations o WHERE o.owner_id = ?1 AND o.state='queued'
+        // A continuation waits for its reset, and for the operator who parked the session.
+        let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id,args,
+            CASE WHEN o.digest='continuation' THEN (SELECT s.host_id FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id) END
+            FROM external_operations o WHERE o.owner_id = ?1 AND o.state='queued'
+            AND (o.digest<>'continuation' OR (json_extract(o.result,'$.continues.at_ms')<=unixepoch('subsec')*1000
+                AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.prompt_queue_held=0)))
             AND (o.tool<>'session_prompt' OR (
                 EXISTS(SELECT 1 FROM external_prompt_heads head WHERE head.owner_id = ?1 AND head.id=o.id)
                 AND EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.lifecycle IN ('active','parked') AND ((s.lifecycle='active' AND s.open_turn_id=o.steering_turn AND s.activity IN ('running','blocked')) OR (s.open_turn_id IS NULL AND COALESCE(s.activity,'')<>'blocked'
                     AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=s.id AND p.state='open')
-                    AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=s.id AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering'))))))) ORDER BY position LIMIT 32")?;
-        stmt.query_map([self.owner_id()], |r| Ok((command_row(r)?, r.get::<_, String>(6)?)))?
-            .collect::<rusqlite::Result<Vec<_>>>()?
-            .into_iter()
-            .map(|(c, s)| Ok((c, serde_json::from_str(&s)?)))
-            .collect::<Result<Vec<_>>>()
+                    AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=s.id AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering'))))))) ORDER BY position")?;
+        let mut rows = stmt.query([self.owner_id()])?;
+        let mut taken = Vec::new();
+        while taken.len() < 32
+            && let Some(row) = rows.next()?
+        {
+            let command = command_row(row)?;
+            if take(&command, row.get::<_, Option<String>>(7)?.as_deref()) {
+                taken.push((command, serde_json::from_str(&row.get::<_, String>(6)?)?));
+            }
+        }
+        Ok(taken)
     }
+    /// The request a prompt had until now was its session's resume, which is
+    /// confirmed: from here `request_id` is the prompt's own handoff alone.
     pub(crate) fn external_begin(&self, command: &Command) -> Result<bool> {
         let conn = self.conn();
-        Ok(conn.execute(
-            "UPDATE external_operations SET state='running' WHERE owner_id = ?1 AND id=?2 AND state='queued'",
+        let begun = conn.execute(
+            "UPDATE external_operations SET state='running',request_id=CASE WHEN tool='session_prompt' THEN NULL ELSE request_id END
+             WHERE owner_id = ?1 AND id=?2 AND state='queued'",
             params![self.owner_id(), command.operation_id],
-        )? == 1)
+        )? == 1;
+        if begun {
+            announce_in(&conn, self.owner_id(), &command.operation_id)?;
+        }
+        Ok(begun)
     }
     pub(crate) fn external_finish(
         &self,
@@ -650,11 +718,17 @@ impl Store {
     ) -> Result<()> {
         let mut conn = self.conn();
         let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        if self.finish_continuation_in(&tx, command, state, code, result)? {
+            tx.commit()?;
+            return Ok(());
+        }
         let changed = tx.execute("UPDATE external_operations SET state=?3,code=?4,result=CASE
             WHEN ?5 IS NOT NULL AND tool='session_prompt' AND json_extract(result,'$.delivery')='turn'
             THEN json_patch(?5,json_object('delivery','turn','turn_id',turn_id))
             WHEN ?5 IS NOT NULL AND tool IN ('session_create','session_clone') AND result IS NOT NULL
-            THEN json_patch(result,?5) ELSE COALESCE(?5,result) END,args=CASE WHEN ?3='queued' THEN args ELSE json_object() END WHERE owner_id = ?1 AND id=?2 AND state IN ('queued','running','uncertain')",params![self.owner_id(),command.operation_id,state,code,result.map(serde_json::to_string).transpose()?])?;
+            THEN json_patch(result,?5) WHEN ?3='queued' THEN NULL ELSE COALESCE(?5,result) END,
+            turn_id=CASE WHEN ?3='queued' THEN NULL ELSE turn_id END,request_id=CASE WHEN ?3='queued' THEN NULL ELSE request_id END,
+            args=CASE WHEN ?3='queued' THEN args ELSE json_object() END WHERE owner_id = ?1 AND id=?2 AND state IN ('queued','running','uncertain')",params![self.owner_id(),command.operation_id,state,code,result.map(serde_json::to_string).transpose()?])?;
         if changed > 0 && state == "queued" && command.tool == "session_prompt" {
             // A continuation scheduled while this prompt was `running` saw none waiting.
             self.supersede_for_external_in(&tx, &command.session_id)?;
@@ -663,6 +737,11 @@ impl Store {
         Ok(())
     }
     pub(crate) fn external_recover_operations(&self) -> Result<()> {
+        // A prompt is with the host only once its turn is open and handed over.
+        // Without a turn, the request is its session's resume: an older
+        // collector left it there, and such a prompt held the session for good.
+        const UNSENT: &str = "(request_id IS NULL OR (tool='session_prompt' AND turn_id IS NULL
+            AND steering_turn IS NULL AND json_extract(result,'$.delivery') IS NULL))";
         // A queued prompt can be attaching before its prompt admission. Keep
         // its payload after a handed resume; retire a proven-unsent attach
         // rather than leaving starting forever after a crash before handoff.
@@ -674,6 +753,9 @@ impl Store {
         };
         for command in unsent_attaches {
             self.external_unsent(&command, "resume")?;
+            if self.is_external_continuation(&command)? {
+                continue;
+            }
             self.external_finish(&command, "failed", Some("not_delivered"), None)?;
         }
         {
@@ -685,22 +767,29 @@ impl Store {
             // A committed archive fact is delivery evidence even when the process
             // stopped before publishing its terminal receipt. No host handoff is needed.
             conn.execute("UPDATE external_operations SET state='completed',code=NULL,args=json_object(),result=CASE WHEN tool='session_close' THEN json_object('session_id',session_id,'lifecycle','archived') ELSE json_object('lifecycle','archived') END WHERE owner_id = ?1 AND state IN ('queued','running','uncertain') AND tool IN ('session_archive','session_close') AND EXISTS(SELECT 1 FROM events e WHERE e.owner_id = ?1 AND e.event_id=external_operations.intent_event AND e.session_id=external_operations.session_id AND (e.kind='session_archived' OR (external_operations.tool='session_close' AND e.kind='operator_closed' AND EXISTS(SELECT 1 FROM events a WHERE a.owner_id = ?1 AND a.session_id=e.session_id AND a.kind='session_archived' AND a.event_id>e.event_id))))", [self.owner_id()])?;
-            conn.execute("UPDATE external_operations SET state='uncertain',args=CASE WHEN json_extract(result,'$.admission')='pending' THEN args ELSE json_object() END,steering_deadline=NULL,code='delivery_unknown' WHERE owner_id = ?1 AND state='running' AND COALESCE(json_extract(result,'$.admission'),'')<>'confirmed'",[self.owner_id()])?;
+            conn.execute(&format!("UPDATE external_operations SET state='uncertain',args=CASE WHEN json_extract(result,'$.admission')='pending'
+                OR (tool='session_prompt' AND {UNSENT}) THEN args ELSE json_object() END,steering_deadline=NULL,code='delivery_unknown' WHERE owner_id = ?1 AND state='running' AND COALESCE(json_extract(result,'$.admission'),'')<>'confirmed'"),[self.owner_id()])?;
         }
         let unsent = {
             let conn = self.conn();
-            let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id FROM external_operations WHERE owner_id = ?1 AND state='uncertain' AND request_id IS NULL AND NOT (tool='session_answer' AND EXISTS(SELECT 1 FROM answer_queue q WHERE q.owner_id = ?1 AND q.session_id=external_operations.session_id AND json_extract(q.input_origin,'$.operation_id')=external_operations.id))")?;
-            stmt.query_map([self.owner_id()], command_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            let mut stmt=conn.prepare(&format!("SELECT id,client_id,revision,tool,session_id,turn_id,tool='session_prompt' AND args<>json_object()
+                AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.turn_id=external_operations.turn_id AND t.state<>'sent')
+                FROM external_operations WHERE owner_id = ?1 AND state='uncertain' AND {UNSENT} AND NOT (tool='session_answer' AND EXISTS(SELECT 1 FROM answer_queue q WHERE q.owner_id = ?1 AND q.session_id=external_operations.session_id AND json_extract(q.input_origin,'$.operation_id')=external_operations.id))"))?;
+            stmt.query_map([self.owner_id()], |r| Ok((command_row(r)?, r.get(6)?)))?
+                .collect::<rusqlite::Result<Vec<(Command, bool)>>>()?
         };
-        for command in unsent {
+        for (command, kept) in unsent {
             let transition = if matches!(command.tool.as_str(), "session_create" | "session_clone") {
                 "start"
             } else {
                 command.tool.strip_prefix("session_").unwrap_or_default()
             };
             self.external_unsent(&command, transition)?;
-            self.external_finish(&command, "failed", Some("not_delivered"), None)?;
+            if kept {
+                self.external_finish(&command, "queued", None, None)?;
+            } else {
+                self.external_finish(&command, "failed", Some("not_delivered"), None)?;
+            }
         }
         Ok(())
     }
@@ -708,14 +797,14 @@ impl Store {
         let conn = self.conn();
         // An idle worker must not contend for a SQLite writer or block the
         // collector's runtime on the busy timeout, including when its ledger
-        // contains only terminal receipts.
-        let pending:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND state IN ('queued','running','uncertain'))",[self.owner_id()],|r|r.get(0))?;
+        // contains only terminal receipts, or a continuation that waits for hours.
+        let pending:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND state IN ('queued','running','uncertain') AND NOT (state='queued' AND digest='continuation'))",[self.owner_id()],|r|r.get(0))?;
         if !pending {
             return Ok(());
         }
-        conn.execute("UPDATE external_operations SET state='failed',code='not_attached',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state='queued' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=external_operations.session_id AND s.lifecycle IN ('active','parked','starting'))",[self.owner_id()])?;
+        conn.execute("UPDATE external_operations SET state='failed',code='not_attached',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state='queued' AND digest<>'continuation' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=external_operations.session_id AND s.lifecycle IN ('active','parked','starting'))",[self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='failed',code='not_delivered',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state IN ('running','uncertain') AND EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.session_id=external_operations.session_id AND t.turn_id=external_operations.turn_id AND t.state='not_delivered')",[self.owner_id()])?;
-        conn.execute("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued'
+        conn.execute("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued' AND digest<>'continuation'
             AND NOT EXISTS(SELECT 1 FROM external_clients c WHERE c.owner_id = ?1 AND c.id=external_operations.client_id AND c.revision=external_operations.revision AND c.revoked_at IS NULL AND c.expires_at>?2
               AND EXISTS(SELECT 1 FROM hats h WHERE h.owner_id = ?1
                 AND (c.all_hats=1 OR EXISTS(SELECT 1 FROM external_client_hats ch WHERE ch.owner_id = ?1 AND ch.client_id=c.id AND ch.hat_id=h.id))

@@ -22,12 +22,15 @@ pub mod delegation_settings;
 pub mod delegation_worker;
 mod external_attachments;
 pub mod external_clients;
+mod external_continuation;
 pub mod external_control;
 mod external_control_store;
 mod external_events;
 mod external_events_diagnostics;
 mod external_events_http;
 pub mod external_events_webhook;
+#[cfg(test)]
+mod external_fixture;
 pub mod external_mcp;
 mod external_mcp_profile;
 pub mod external_oauth;

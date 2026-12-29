@@ -115,6 +115,7 @@ export default function PromptQueue({ sessionId, items, changed, canSteer = fals
                 }
               }} disabled={busy} /> : <p><bdi>{preview.length > 240 ? `${preview.slice(0, 240)}…` : preview || 'Image message'}</bdi></p>}
               {interrupted && <p className="queue-reason" role="status">Already sending; your edit wasn’t applied.</p>}
+              {item?.external_client && <small>External MCP client · <bdi>{item.external_client}</bdi></small>}
               {images > 0 && <small>{images} {images === 1 ? 'image' : 'images'}</small>}
               {(item?.state === 'failed' || item?.state === 'uncertain') && images > 0 && <div className="queue-attachments">{item.content.filter(block => block.type === 'image').map((block, index) => {
                 const href = attachmentHref(block.sha256)
@@ -134,8 +135,8 @@ export default function PromptQueue({ sessionId, items, changed, canSteer = fals
             </> : <>
               <button className="btn btn-ghost btn-sm" disabled={busy} onClick={saveEdit}>Save</button>
               <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => dismissEdit(id)}>Cancel edit</button>
-            </> : item?.state === 'queued' && <button className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Edit queued message ${number}`} onClick={() => { setDrafts(previous => ({ ...previous, [id]: { text: preview, number, interrupted: false } })); setError(null); setCopied(null) }}>Edit</button>}
-            {!draft && canSteer && item?.state === 'queued' && <button className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Send queued message ${number} as steering`} onClick={() => void mutate(() => steerQueuedPrompt(client, sessionId, id))}>Send as steering</button>}
+            </> : item?.state === 'queued' && !item.external_client && <button className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Edit queued message ${number}`} onClick={() => { setDrafts(previous => ({ ...previous, [id]: { text: preview, number, interrupted: false } })); setError(null); setCopied(null) }}>Edit</button>}
+            {!draft && canSteer && item?.state === 'queued' && !item.external_client && <button className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Send queued message ${number} as steering`} onClick={() => void mutate(() => steerQueuedPrompt(client, sessionId, id))}>Send as steering</button>}
             {!draft && item?.state === 'failed' && item.retryable && <button className="btn btn-ghost btn-sm" disabled={busy} aria-label={`Retry queued message ${number}`} onClick={() => void mutate(() => retryQueuedPrompt(client, sessionId, id))}>Retry</button>}
             {(item?.state === 'failed' || item?.state === 'uncertain') && preview.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => void copy(id, preview)}>{copied === id ? 'Copied' : 'Copy'}</button>}
             {item && item.state !== 'delivering' && <button className="btn btn-ghost btn-sm" disabled={busy} aria-label={`${item.state === 'failed' || item.state === 'uncertain' ? 'Dismiss' : 'Remove'} queued message ${number}`} onClick={() => void mutate(() => removeQueuedPrompt(client, sessionId, id), interrupted ? undefined : id)}>{item.state === 'failed' || item.state === 'uncertain' ? 'Dismiss' : 'Remove'}</button>}
