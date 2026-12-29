@@ -290,6 +290,8 @@ fn it_wakes_an_idle_parked_session_but_not_one_parked_by_hand() {
     let id = w.schedule("Check the PR", 15);
     w.release(&hub, 20);
     assert_eq!((w.waiting().len(), w.queued()), (1, 0));
+    let row = w.store.family_summary("session").unwrap().unwrap();
+    assert_eq!(row.next_scheduled_at, None, "no time promised while it is held");
     // "Run now" is the operator's word, as a new message is.
     w.store.run_scheduled_turn("session", &id, NOW + MINUTE).unwrap();
     w.release(&hub, 1);

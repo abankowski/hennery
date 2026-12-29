@@ -83,9 +83,11 @@ fn checked_text(text: &str) -> Result<&str> {
 }
 
 /// When the session's next scheduled turn is due, for its row in the list.
+/// None while the operator holds the session: then it waits for them.
 pub(crate) fn next_in(conn: &Connection, owner: &str, session: &str) -> Result<Option<i64>> {
     Ok(conn.query_row(
-        "SELECT MIN(due_at) FROM scheduled_turns WHERE owner_id=?1 AND session_id=?2",
+        "SELECT MIN(t.due_at) FROM scheduled_turns t JOIN sessions s ON s.owner_id=t.owner_id AND s.id=t.session_id
+         WHERE t.owner_id=?1 AND t.session_id=?2 AND s.prompt_queue_held=0",
         params![owner, session],
         |r| r.get(0),
     )?)

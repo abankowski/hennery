@@ -152,7 +152,7 @@ pub struct SessionSummary {
     #[ts(optional)]
     pub family: Option<FamilySummary>,
     /// When the next turn the session scheduled for itself is due, in Unix
-    /// milliseconds.
+    /// milliseconds. None while the operator holds the session parked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional, type = "number")]
     pub next_scheduled_at: Option<i64>,
