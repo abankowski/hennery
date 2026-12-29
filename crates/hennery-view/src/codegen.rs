@@ -12,9 +12,9 @@ use crate::api::{
     TurnContent, UnseenActivity, WaitingChanged,
 };
 use crate::item::{
-    Body, Field, FieldKind, FieldOption, Item, Location, Marker, MarkerKind, NativeSubagent, NativeSubagentState,
-    Pairing, PairingKind, PermissionOption, PlanEntry, Question, Request, SessionMessage, Text, ToolCall, ToolContent,
-    Unrecognised,
+    Body, CompactionStatus, Field, FieldKind, FieldOption, Item, Location, Marker, MarkerKind, NativeSubagent,
+    NativeSubagentState, Pairing, PairingKind, PermissionOption, PlanEntry, Question, Request, SessionMessage, Text,
+    ToolCall, ToolContent, Unrecognised,
 };
 use crate::work::{
     BackgroundWork, ExternalQueueScope, SessionWork, WorkChildList, WorkChildSummary, WorkContent, WorkMessage,
@@ -143,6 +143,7 @@ pub fn render_ts() -> String {
         ToolContent,
         Location,
         PlanEntry,
+        CompactionStatus,
         Question,
         Request,
         PermissionOption,

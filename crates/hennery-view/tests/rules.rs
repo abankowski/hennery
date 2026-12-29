@@ -4,8 +4,8 @@
 use hennery_proto::frames::{PendingKind, PendingReason};
 use hennery_proto::rest::{EventDto, PendingItem, PendingState, StoredBlock};
 use hennery_view::cap::{
-    GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES, PLAN_MAX_ENTRIES,
-    RAW_MAX_BYTES, TEXT_MAX_BYTES,
+    GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES, NOTE_MAX_BYTES,
+    PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES,
 };
 use hennery_view::{Body, Fold, Item, Marker, MarkerKind, Pairing, PairingKind, Question, Request, fold};
 use serde_json::{Value, json};
@@ -471,7 +471,7 @@ fn a_plan_keeps_every_step_and_says_when_it_was_cut() {
     let plan = |entries: Vec<Value>| {
         let items = fold(&[acp(1, json!({"sessionUpdate": "plan", "entries": entries}))], &none);
         match &items[0].body {
-            Body::Plan { entries, truncated } => (entries.clone(), *truncated),
+            Body::Plan { entries, truncated, .. } => (entries.clone(), *truncated),
             other => panic!("{other:?}"),
         }
     };
@@ -637,6 +637,79 @@ fn every_collector_and_host_divider_is_a_marker() {
         let items = fold(&[turn(1, "t1"), ev(2, kind, body.clone())], &none);
         assert_eq!(items.len(), 2, "{kind} {body}");
         assert_eq!(items[1].body, Body::Marker(expected), "{kind} {body}");
+    }
+}
+
+/// The severity and text of the one `notice` marker an update makes.
+fn notice(update: Value) -> (Option<String>, String) {
+    let items = fold(&[acp(1, update)], &none);
+    let [
+        Item {
+            body: Body::Marker(marker),
+            ..
+        },
+    ] = items.as_slice()
+    else {
+        panic!("not one marker: {items:?}")
+    };
+    assert_eq!(marker.marker, MarkerKind::Notice);
+    assert_eq!(marker.reset_at_ms, None);
+    (marker.reason.clone(), marker.text.clone().expect("a notice has a text"))
+}
+
+/// ACP v2's `notice` (every v2 client gets it, whatever it announced): a
+/// marker with its severity and its text, title first. A severity the fold
+/// does not know, or none, reads as info.
+#[test]
+fn a_notice_is_a_marker_with_its_severity_and_text() {
+    let limit = "You've hit your Fable limit · resets 4pm (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.";
+    for (severity, reads) in [
+        (json!("error"), "error"),
+        (json!("warning"), "warning"),
+        (json!("info"), "info"),
+        (json!("catastrophe"), "info"),
+        (json!(7), "info"),
+        (Value::Null, "info"),
+    ] {
+        assert_eq!(
+            notice(json!({"sessionUpdate": "notice", "severity": severity, "title": limit})),
+            (Some(reads.into()), limit.into()),
+            "{severity}"
+        );
+    }
+    assert_eq!(
+        notice(
+            json!({"sessionUpdate": "notice", "severity": "warning", "title": " MCP server \"x\" failed to start ", "description": "Its tools are unavailable.\n"})
+        ),
+        (
+            Some("warning".into()),
+            "MCP server \"x\" failed to start\nIts tools are unavailable.".into()
+        )
+    );
+    assert_eq!(
+        notice(json!({"sessionUpdate": "notice", "severity": "info", "title": "", "description": "only this"})).1,
+        "only this"
+    );
+}
+
+#[test]
+fn a_notices_text_is_capped() {
+    let (_, text) =
+        notice(json!({"sessionUpdate": "notice", "title": "é".repeat(LABEL_MAX_BYTES), "description": "why"}));
+    assert_eq!(text, format!("{}\nwhy", "é".repeat(LABEL_MAX_BYTES / 2)));
+    let (_, text) =
+        notice(json!({"sessionUpdate": "notice", "title": "t", "description": "d".repeat(NOTE_MAX_BYTES * 2)}));
+    assert_eq!(text.len(), NOTE_MAX_BYTES);
+}
+
+/// Nothing to read in it: kept as what it is, with its body.
+#[test]
+fn a_notice_with_no_text_is_unrecognised() {
+    for update in [
+        json!({"sessionUpdate": "notice", "severity": "error"}),
+        json!({"sessionUpdate": "notice", "severity": "error", "title": "  ", "description": 5}),
+    ] {
+        assert_eq!(kinds(&fold(&[acp(1, update)], &none)), ["unrecognised"]);
     }
 }
 
@@ -1934,4 +2007,101 @@ fn a_childs_question_is_shown_as_today() {
     assert_eq!(question(&items[2]).pending_id, "p1");
     assert_eq!(subagent_of(&items[2]), None);
     assert_eq!(subagent_of(&items[1]), Some("sub"));
+}
+
+#[test]
+fn v2_plan_removal_adds_only_scoped_empty_snapshots_in_its_turn() {
+    let v2 = |id, session, update| {
+        let mut event = acp(id, update);
+        event.body["payload"]["sessionId"] = json!(session);
+        event.body["indexed"]["acp_protocol"] = json!(2);
+        event
+    };
+    let plan = v2(
+        2,
+        "root",
+        json!({
+            "sessionUpdate": "plan_update", "plan": {"planId": "p", "entries": [{"content": "step"}]}
+        }),
+    );
+    let remove = |id, session, key| v2(id, session, json!({"sessionUpdate":"plan_removed","planId":key}));
+    let mut f = Fold::new();
+    for event in [turn(1, "t1"), plan, turn(3, "t2")] {
+        f.apply(&event, &none);
+    }
+    let before = f.take();
+    assert!(f.apply(&remove(4, "root", "unknown"), &none));
+    assert!(f.apply(&remove(5, "child", "p"), &none));
+    assert!(f.apply(&remove(6, "root", "p"), &none));
+    assert!(!f.apply(&remove(7, "root", "p"), &none));
+    let after = f.take();
+    assert_eq!(after.len(), 3);
+    let Body::Plan { plan_key: root, .. } = &before[1].body else {
+        panic!("root plan")
+    };
+    for (index, item) in after.iter().enumerate() {
+        assert_eq!(item.turn_id.as_deref(), Some("t2"));
+        let Body::Plan { plan_key, entries, .. } = &item.body else {
+            panic!("plan snapshot")
+        };
+        assert!(entries.is_empty());
+        assert_eq!(plan_key == root, index == 2);
+    }
+}
+
+#[test]
+fn compaction_chunks_and_status_update_the_same_item() {
+    let events = [
+        acp(
+            1,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"orphan","content":{"type":"text","text":"ignored"}}),
+        ),
+        acp(
+            2,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress"}),
+        ),
+        acp(
+            3,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"first "}}),
+        ),
+        acp(
+            4,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"second"}}),
+        ),
+        acp(
+            5,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed"}),
+        ),
+    ];
+    let items = fold(&events, &none);
+    assert_eq!(kinds(&items), ["compaction"]);
+    let item = serde_json::to_value(&items[0]).unwrap();
+    assert_eq!(item["first_event_id"], 2);
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "first second");
+
+    let replacement = acp(
+        6,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":[{"type":"text","text":"final"}]}),
+    );
+    let clear = acp(
+        7,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":null}),
+    );
+    let mut f = Fold::new();
+    for event in &events {
+        f.apply(event, &none);
+    }
+    f.take();
+    f.apply(&replacement, &none);
+    let item = serde_json::to_value(&f.take()[0]).unwrap();
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "final");
+    f.apply(&clear, &none);
+    assert_eq!(serde_json::to_value(&f.take()[0]).unwrap()["summary"], "");
+}
+
+#[test]
+fn old_view_indexes_are_invalidated() {
+    assert_eq!(hennery_view::FOLD_VERSION, 14);
 }

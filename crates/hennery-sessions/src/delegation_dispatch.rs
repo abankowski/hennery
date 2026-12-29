@@ -561,7 +561,7 @@ impl Store {
         // Only hosts promising a complete actor-mailbox snapshot can prove
         // non-admission by absence. Older hosts may still hold this prompt.
         let candidates = {
-            let mut statement = tx.prepare("SELECT o.operation_id,h.capabilities FROM session_operations o
+            let mut statement = tx.prepare("SELECT o.operation_id,h.capabilities,o.child_id FROM session_operations o
                 JOIN sessions s ON s.owner_id = ?1 AND s.id=o.child_id
                 JOIN hosts h ON h.owner_id = ?1 AND h.id=s.host_id
                 WHERE o.owner_id = ?1 AND o.tool='operator_prompt' AND o.state='not_delivered'
@@ -569,15 +569,17 @@ impl Store {
                     AND q.origin='operator' AND q.state='awaiting_reconciliation')")?;
             statement
                 .query_map([self.owner_id()], |r| {
-                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+                    Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?
         };
-        for (operation, capabilities) in candidates {
+        let mut requeued = Vec::new();
+        for (operation, capabilities, session) in candidates {
             if serde_json::from_str::<hennery_proto::frames::Capabilities>(&capabilities)
                 .is_ok_and(|capabilities| capabilities.has(Capability::PromptMailboxSnapshot))
             {
                 tx.execute("UPDATE session_dispatch_queue SET state='queued' WHERE owner_id = ?1 AND operation_id=?2 AND origin='operator' AND state='awaiting_reconciliation'",params![self.owner_id(),operation])?;
+                requeued.push(session);
             }
         }
         // Preserve the fence before releasing the current attempt association.
@@ -608,6 +610,9 @@ impl Store {
             (SELECT operation_id FROM session_dispatch_queue WHERE owner_id = ?1 AND state='settled')",
             [self.owner_id()],
         )?;
+        for session in requeued {
+            self.yield_continuation_in(tx, &session)?;
+        }
         Ok(())
     }
 }

@@ -1668,7 +1668,7 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// A message or thought chunk: what is held to be merged.
+/// A text chunk: what is held to be merged.
 fn is_chunk(event: &EventDto) -> bool {
     event.kind == "acp_update"
         && matches!(
@@ -1676,7 +1676,7 @@ fn is_chunk(event: &EventDto) -> bool {
                 .body
                 .pointer("/payload/update/sessionUpdate")
                 .and_then(|k| k.as_str()),
-            Some("agent_message_chunk" | "agent_thought_chunk")
+            Some("agent_message_chunk" | "agent_thought_chunk" | "compaction_summary_chunk")
         )
 }
 
@@ -2017,6 +2017,144 @@ mod tests {
             body,
             ts: String::new(),
         }
+    }
+
+    #[test]
+    fn updated_plan_appears_on_the_latest_entry_page_and_preserves_earlier_turns() {
+        use serde_json::json;
+
+        let (_dir, store, conn) = store();
+        let update = |step| {
+            write(
+                &conn,
+                &store,
+                "acp_update",
+                json!({
+                    "kind":"acp_update","indexed":{"acp_protocol":2},"payload":{"sessionId":"root",
+                    "update":{"sessionUpdate":"plan_update","plan":{"planId":"p","entries":[{"content":step}]}}}
+                }),
+            )
+        };
+        write(&conn, &store, "user_turn", json!({"turn_id":"t1","content":[]}));
+        update("old step");
+        for turn_id in ["t2", "t3", "t4", "t5"] {
+            write(&conn, &store, "user_turn", json!({"turn_id":turn_id,"content":[]}));
+        }
+        update("new step");
+        assert!(store.catch_up("s").unwrap().done);
+        let last = store.entries_before("s", None, 2).unwrap();
+        assert_eq!(last[0].item.turn_id.as_deref(), Some("t5"));
+        assert_eq!(
+            serde_json::to_value(&last[0].item).unwrap()["entries"][0]["content"],
+            "new step"
+        );
+        let all = store.entries_before("s", None, 10).unwrap();
+        let old = all
+            .iter()
+            .find(|entry| entry.item.turn_id.as_deref() == Some("t1") && matches!(entry.item.body, Body::Plan { .. }))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&old.item).unwrap()["entries"][0]["content"],
+            "old step"
+        );
+    }
+
+    #[tokio::test]
+    async fn reindex_and_reconnect_apply_plan_removal_and_compaction_across_turns() {
+        use hennery_view::Body;
+        use serde_json::json;
+
+        let (_dir, store, conn) = store();
+        let update = |session, update| {
+            write(
+                &conn,
+                &store,
+                "acp_update",
+                json!({
+                    "kind": "acp_update", "indexed": {"acp_protocol": 2},
+                    "payload": {"sessionId": session, "update": update}
+                }),
+            )
+        };
+        write(&conn, &store, "user_turn", json!({"turn_id":"t1","content":[]}));
+        update(
+            "root",
+            json!({"sessionUpdate":"plan_update","plan":{"planId":"p","entries":[{"content":"step"}]}}),
+        );
+        update(
+            "root",
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress"}),
+        );
+        let next = write(&conn, &store, "user_turn", json!({"turn_id":"t2","content":[]}));
+        store.catch_up("s").unwrap();
+        conn.execute(
+            "UPDATE view_index_state SET fold_version = 13 WHERE session_id = 's'",
+            [],
+        )
+        .unwrap();
+        update("child", json!({"sessionUpdate":"plan_removed","planId":"p"}));
+        update("root", json!({"sessionUpdate":"plan_removed","planId":"p"}));
+        update(
+            "root",
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"kept"}}),
+        );
+        let completed = update(
+            "root",
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed"}),
+        );
+        assert!(store.catch_up("s").unwrap().done);
+        let index = store.index_state("s").unwrap().unwrap();
+        assert_eq!((index.fold_version, index.generation), (14, 2));
+        let entries = store.entries_before("s", None, 10).unwrap();
+        assert!(entries.iter().any(|entry| entry.item.turn_id.as_deref() == Some("t1")
+            && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.len() == 1)));
+        let cleared = entries
+            .iter()
+            .find(|entry| {
+                entry.item.turn_id.as_deref() == Some("t2")
+                    && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.is_empty())
+            })
+            .unwrap();
+        assert!(entries.iter().any(
+            |entry| matches!(&entry.item.body, Body::Compaction { summary, .. } if summary == "kept")
+                && entry.item.version == completed.event_id
+        ));
+
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        let anchor = item_anchor_now(&store, next.event_id - 1);
+        let burst = stream.resume(Some(&anchor), RESUME_MAX_BYTES).unwrap().unwrap();
+        let response = Sse::new(futures::stream::iter(
+            burst
+                .into_iter()
+                .map(|message| Ok::<_, std::convert::Infallible>(message.event)),
+        ))
+        .into_response();
+        let body = axum::body::to_bytes(response.into_body(), RESUME_MAX_BYTES)
+            .await
+            .unwrap();
+        let sent: Vec<Item> = std::str::from_utf8(&body)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.item.turn_id.as_deref() == Some("t2"))
+        {
+            assert!(sent.iter().any(|item| item.id == entry.item.id
+                && item.version == entry.item.version
+                && item.body == entry.item.body));
+        }
+        assert!(sent.iter().any(|item| item.id == cleared.item.id));
+        assert!(
+            sent.iter()
+                .all(|item| !matches!(&item.body, Body::Plan { .. }) || item.turn_id.as_deref() == Some("t2"))
+        );
+        assert!(
+            sent.iter()
+                .any(|item| matches!(&item.body, Body::Compaction { summary, .. } if summary == "kept"))
+        );
     }
 
     fn tool(call: &str) -> serde_json::Value {
