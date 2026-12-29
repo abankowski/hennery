@@ -1524,4 +1524,42 @@ mod tests {
             assert!(verdicts(&state).iter().all(|(state, _)| state == "queued"));
         }
     }
+
+    #[test]
+    fn a_new_prompt_takes_its_place_at_the_client_s_limit_too() {
+        let (_dir, state, identity, _) = limited();
+        state.store.external_settle_operations().unwrap();
+        let fill = |id: &str| {
+            state.store.conn().execute(
+                "INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,state,args,created_at)
+                 VALUES(?1,?2,?3,1,?2,'x','session_update','elsewhere','queued','{}',0)",
+                params![state.store.owner_id(), id, identity.client.client_id],
+            )
+            .unwrap();
+        };
+        for n in 1..crate::external_control_store::PENDING_OPERATION_LIMIT {
+            fill(&format!("busy-{n}"));
+        }
+        let args = json!({"request_key":"close","session_id":"session"});
+        let refused = state.store.external_admit(&identity, "session_close", "close", &args);
+        assert_eq!(refused.unwrap_err().to_string(), "operation_limit");
+        assert_eq!(verdicts(&state), waiting());
+        prompt(&state, &identity, "newer");
+        assert_eq!(verdicts(&state), cancelled("superseded"));
+        // A refused prompt replaces nothing.
+        let (_dir, state, identity, _) = limited();
+        state.store.external_settle_operations().unwrap();
+        for n in 0..crate::external_control_store::PENDING_OPERATION_LIMIT {
+            state.store.conn().execute(
+                "INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,state,args,created_at)
+                 VALUES(?1,?2,?3,1,?2,'x','session_update','elsewhere','queued','{}',0)",
+                params![state.store.owner_id(), format!("busy-{n}"), identity.client.client_id],
+            )
+            .unwrap();
+        }
+        let args = json!({"request_key":"newer","session_id":"session","text":"newer"});
+        let refused = state.store.external_admit(&identity, "session_prompt", "newer", &args);
+        assert_eq!(refused.unwrap_err().to_string(), "operation_limit");
+        assert_eq!(verdicts(&state), waiting());
+    }
 }

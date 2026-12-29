@@ -461,6 +461,11 @@ impl Store {
             session_scope(&tx, self.owner_id(), client, id, true)?;
             id.to_owned()
         };
+        if tool == "session_prompt" {
+            // Before the bounds: what it replaces takes no room any more. A
+            // refusal below rolls this back.
+            self.supersede_for_external_in(&tx, &session)?;
+        }
         ensure_operation_room_in(&tx, self.owner_id(), &client.client_id, raw.len())?;
         let id = uuid::Uuid::now_v7().to_string();
         let turn = args["turn_id"].as_str();
@@ -474,7 +479,6 @@ impl Store {
                 steering_turn=(SELECT open_turn_id FROM sessions WHERE owner_id = ?1 AND id=?3 AND lifecycle='active' AND steering_supported=1 AND ?4='auto')
                 WHERE owner_id = ?1 AND id=?2",params![self.owner_id(),id,session,args["delivery"].as_str().unwrap_or("auto")])?;
             crate::external_attachments::bind_in(&tx, self.owner_id(), client, &session, &id, args)?;
-            self.supersede_for_external_in(&tx, &session)?;
         }
         let receipt = self.external_receipt_in(&tx, identity, &id)?;
         tx.commit()?;
