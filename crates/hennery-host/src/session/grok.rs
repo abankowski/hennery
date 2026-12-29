@@ -1006,6 +1006,92 @@ mod tests {
         assert!(!activity.blocks_parking());
     }
 
+    /// A subagent's turn that ends after the ceiling gave the subagent up
+    /// (or one whose spawn this host never saw) is the subagent's: its
+    /// count goes where it would have gone in time, under the child's row,
+    /// and the root's turn it never is: it ends no prompt, pays no wake,
+    /// is learnt as no prompt id and marks nothing partial.
+    #[test]
+    fn a_subagents_turn_after_the_ceiling_is_its_own_and_never_the_roots() {
+        let mut activity = Activity::default();
+        let t0 = Instant::now();
+        live(
+            &mut activity,
+            spawned_as("sa-1", "child-1", "Find the callers of foo"),
+            t0,
+        );
+        let out = activity.grok.expire("root", t0 + STALE_AFTER);
+        assert_eq!(tasks(&out[0])[0]["status"], "unknown");
+        assert!(!activity.blocks_parking());
+        // Outside a prompt: the child's count, not an uncounted root turn.
+        let late = t0 + STALE_AFTER + Duration::from_secs(5);
+        let out = live(&mut activity, completed_with("child-1", "c-1", count(23718)), late);
+        assert_eq!(out.len(), 1, "{out:?}");
+        assert_eq!(out[0]["sessionId"], "child-1");
+        let rows = tasks(&out[0]);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(
+            (
+                rows[0]["id"].as_str(),
+                rows[0]["kind"].as_str(),
+                rows[0]["status"].as_str()
+            ),
+            (Some("child-1"), Some("subagent"), Some("unknown"))
+        );
+        assert_eq!(rows[0]["usage"]["tokens"]["total_tokens"], 23718);
+        assert_eq!(rows[0]["usage"]["cost"]["amount"], 0.028372);
+        assert!(rows[0].get("turn").is_none(), "no root turn's count: {}", rows[0]);
+        assert!(!activity.blocks_parking(), "a late count reopens nothing");
+        assert!(!known(&activity.grok.paid, Some("c-1")));
+        assert!(!known(&activity.grok.prompt_turns, Some("c-1")));
+        // Its end still closes it, and a wake it owes is owed as before.
+        let out = live(
+            &mut activity,
+            finished_as("sa-1", "child-1", "completed", true),
+            late + Duration::from_secs(1),
+        );
+        assert_eq!(tasks(&out[0])[0]["status"], "succeeded");
+        assert_eq!(tasks(&out[0])[1]["kind"], "wake");
+        assert!(activity.blocks_parking());
+        live(
+            &mut activity,
+            completed_with("root", "subagent-completed-sa-1", count(20877)),
+            late + Duration::from_secs(9),
+        );
+        assert!(!activity.blocks_parking());
+        // During a prompt: the child's turn is not the prompt's own, so
+        // the prompt's own turn is still known from its answer alone.
+        live(&mut activity, spawned_as("sa-2", "child-2", "b"), late);
+        activity.grok.expire("root", late + STALE_AFTER);
+        activity.grok.prompt_sent();
+        let in_prompt = late + STALE_AFTER + Duration::from_secs(1);
+        assert!(queued(&mut activity, queue(Some("p-5"), &[]), in_prompt).is_empty());
+        let out = live(&mut activity, completed_with("child-2", "c-2", count(24000)), in_prompt);
+        assert_eq!(out.len(), 1, "{out:?}");
+        let row = &tasks(&out[0])[0];
+        assert_eq!(
+            (row["id"].as_str(), row["kind"].as_str()),
+            (Some("child-2"), Some("subagent"))
+        );
+        assert_eq!(row["usage"]["tokens"]["total_tokens"], 24000);
+        assert!(!known(&activity.grok.prompt_turns, Some("c-2")));
+        assert!(
+            live(
+                &mut activity,
+                completed_with("root", "p-5", count(30000)),
+                in_prompt + Duration::from_secs(1)
+            )
+            .is_empty(),
+            "the prompt's own turn: its answer counts"
+        );
+        activity.grok.prompt_answered(Some(&response("p-5", count(30000))));
+        assert!(known(&activity.grok.prompt_turns, Some("p-5")));
+        // A late child's count that does not fit projects nothing.
+        let bad = json!({"sessionId":"child-9","update":{"sessionUpdate":"turn_completed","prompt_id":"c-10","usage":{"inputTokens":1,"outputTokens":1,"totalTokens":5}}});
+        assert!(live(&mut activity, bad, t0).is_empty());
+        assert!(!known(&activity.grok.paid, Some("c-10")));
+    }
+
     /// The replayed form resolves known work and starts none; usage from a
     /// replay is not a run of this attachment.
     #[test]
