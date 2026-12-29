@@ -525,6 +525,137 @@ fn completed_projection_is_replayable_typed_bounded_and_redacted() {
     ));
 }
 
+/// Grok 1.0.116 streams a background subagent's text under the subagent's
+/// session id, without a message id. The turn's assistant excerpt is the
+/// root's words alone.
+#[test]
+fn a_subagents_words_are_not_the_turns_assistant_excerpt() {
+    let w = World::new(true);
+    w.session("session", "host", &w.hat);
+    assert!(
+        w.sessions
+            .open_turn("session", "turn", &[json!({"type":"text","text":"work"})])
+            .unwrap()
+    );
+    w.sessions
+        .ingest(
+            "session",
+            2,
+            &SessionBody::TurnStarted {
+                request_id: "prompt".into(),
+                turn_id: "turn".into(),
+            },
+        )
+        .unwrap();
+    for (seq, session, text) in [(3, "agent-session", "Root says hi"), (4, "sub", "SUB-ONLY")] {
+        w.sessions.ingest("session",seq,&SessionBody::AcpUpdate {indexed:Indexed::default(),payload:json!({"sessionId":session,"update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})}).unwrap();
+    }
+    w.sessions
+        .ingest(
+            "session",
+            5,
+            &SessionBody::TurnEnded {
+                usage: None,
+                turn_id: "turn".into(),
+                outcome: TurnOutcome::Completed,
+                stop_reason: None,
+                error: None,
+            },
+        )
+        .unwrap();
+    let page = w.sessions.activity_page(&w.token, None, 20).unwrap();
+    let ActivityBody::CompletedTurn { excerpts, .. } = &page.items[0].body else {
+        panic!("completed")
+    };
+    assert_eq!(excerpts[1].role, TextRole::Assistant);
+    assert_eq!(excerpts[1].text, "Root says hi");
+}
+
+/// The review's round 2, P1: a v2 message continued from an earlier turn
+/// (the same `messageId`) brings none of that turn's words into this
+/// turn's excerpt: a plugin reads a turn from its start, never what an
+/// entity held before it, which may be from before its grant.
+#[test]
+fn a_message_continued_from_an_earlier_turn_brings_none_of_its_words() {
+    let w = World::new(true);
+    w.session("session", "host", &w.hat);
+    let chunk = |text: &str| {
+        json!({"sessionId":"agent-session","update":{"sessionUpdate":"agent_message_chunk","messageId":"m",
+            "content":{"type":"text","text":text}}})
+    };
+    let v2 = || Indexed {
+        acp_protocol: Some(2),
+        ..Indexed::default()
+    };
+    for (turn, base, text) in [("one", 2, "EARLIER-ONLY"), ("two", 6, "later")] {
+        assert!(
+            w.sessions
+                .open_turn("session", turn, &[json!({"type":"text","text":"work"})])
+                .unwrap()
+        );
+        w.sessions
+            .ingest(
+                "session",
+                base,
+                &SessionBody::TurnStarted {
+                    request_id: "prompt".into(),
+                    turn_id: turn.into(),
+                },
+            )
+            .unwrap();
+        w.sessions
+            .ingest(
+                "session",
+                base + 1,
+                &SessionBody::AcpUpdate {
+                    indexed: v2(),
+                    payload: chunk(text),
+                },
+            )
+            .unwrap();
+        w.sessions
+            .ingest(
+                "session",
+                base + 2,
+                &SessionBody::TurnEnded {
+                    usage: None,
+                    turn_id: turn.into(),
+                    outcome: TurnOutcome::Completed,
+                    stop_reason: None,
+                    error: None,
+                },
+            )
+            .unwrap();
+        // A v2 session is idle again on the adapter's word.
+        w.sessions
+            .ingest(
+                "session",
+                base + 3,
+                &SessionBody::AcpUpdate {
+                    indexed: v2(),
+                    payload: json!({"sessionId":"agent-session","update":{"sessionUpdate":"state_update","state":"idle"}}),
+                },
+            )
+            .unwrap();
+    }
+    let page = w.sessions.activity_page(&w.token, None, 20).unwrap();
+    let mut seen = Vec::new();
+    for item in &page.items {
+        let ActivityBody::CompletedTurn { turn_id, excerpts, .. } = &item.body else {
+            continue;
+        };
+        seen.push((turn_id.clone(), excerpts[1].text.clone()));
+    }
+    seen.sort();
+    assert_eq!(
+        seen,
+        [
+            ("one".to_string(), "EARLIER-ONLY".to_string()),
+            ("two".to_string(), "later".to_string())
+        ]
+    );
+}
+
 #[test]
 fn sql_filters_hat_mount_owner_hwm_and_outcome_before_pagination() {
     let w = World::new(true);

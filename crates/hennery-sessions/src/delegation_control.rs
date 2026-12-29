@@ -546,12 +546,17 @@ impl Store {
         drop(rows);
         drop(stmt);
         events.reverse();
+        // A subagent's words are its own, never the child's last report.
+        crate::acp_view::enrich_all(&tx, self.owner_id(), child, &mut events)?;
         for event in &events {
             fold.apply(event, &|_: &str| false);
         }
         let mut report = String::new();
         truncated |= events.len() == 1000;
         for item in fold.take() {
+            if item.subagent.is_some() {
+                continue;
+            }
             if let hennery_view::Body::Message(text) = item.body {
                 report = text.text;
                 truncated |= text.truncated;

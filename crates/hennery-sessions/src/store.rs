@@ -1180,6 +1180,9 @@ fn synthesize_turn_end(
          WHERE id = ?1 AND open_turn_id = ?2 AND owner_id = ?3",
         params![session_id, turn_id, owner],
     )?;
+    // No count from the host: the root's staged calls, if any, are the
+    // turn's approximate count (turns without a summary, 2026-12-27).
+    crate::usage::record_turn_in(tx, owner, session_id, turn_id, None, true, ts)?;
     collector_event(
         tx,
         owner,
@@ -2319,6 +2322,12 @@ impl Store {
 
     pub fn owner_id(&self) -> &str {
         &self.owner
+    }
+
+    /// The `user_version` this binary's store migrations reach: a database
+    /// behind it has not been opened by a collector of this version yet.
+    pub fn schema_version() -> i64 {
+        MIGRATIONS.len() as i64
     }
 
     /// `create_session_with_mcp` for a host that takes no MCP servers: what
@@ -4675,6 +4684,15 @@ impl Store {
                 // also clears a stale `failure_reason`: a start reconciled
                 // as `start_not_delivered` that in fact ran must not stay
                 // `active` with that guess still attached.
+                // The root known before this start (`root_changes_reading`).
+                let previous_root: Option<String> = tx
+                    .query_row(
+                        "SELECT agent_session_id FROM sessions WHERE owner_id = ?1 AND id = ?2",
+                        params![self.owner, session_id],
+                        |r| r.get(0),
+                    )
+                    .optional()?
+                    .flatten();
                 let changed = tx.execute(
                     "UPDATE sessions SET lifecycle = 'active', activity = 'idle', agent_session_id = ?2,
                          failure_reason = NULL
@@ -4685,6 +4703,22 @@ impl Store {
                     created.clear();
                     mark_unapplied(&tx, &self.owner, fact_id)?;
                 } else {
+                    // A root learnt late, with updates under other ids (or
+                    // under this one) stored already: they read as a
+                    // subagent's (or the root's) now, so the index is
+                    // built again under a new generation, and a stream
+                    // resyncs. A resume whose id's updates all come after
+                    // it changes nothing.
+                    if crate::acp_view::root_changes_reading(
+                        &tx,
+                        &self.owner,
+                        session_id,
+                        fact_id,
+                        previous_root.as_deref(),
+                        agent_session_id,
+                    )? {
+                        crate::history::reset_index_in(&tx, &self.owner, session_id)?;
+                    }
                     tx.execute(
                         "UPDATE sessions SET mcp_source_applied = mcp_source_requested, steering_supported=?3,
                              hook_sets_applied=?4
@@ -4905,7 +4939,7 @@ impl Store {
                 // (fix round 1, ruling B): a stray end must not jump a
                 // `sent`/`not_delivered` turn straight to `ended`, nor end
                 // another session's turn by naming its ID under this one.
-                tx.execute(
+                let ended_now = tx.execute(
                     "UPDATE turns SET state = 'ended', outcome = ?2
                      WHERE turn_id = ?1 AND state = 'started' AND owner_id = ?3 AND session_id = ?4",
                     params![
@@ -4915,9 +4949,15 @@ impl Store {
                         session_id
                     ],
                 )?;
-                if let Some(usage) = usage.as_ref().filter(|v| v.valid()) {
-                    crate::usage::record_turn_in(&tx, &self.owner, session_id, turn_id, usage, &ts)?;
-                }
+                crate::usage::record_turn_in(
+                    &tx,
+                    &self.owner,
+                    session_id,
+                    turn_id,
+                    usage.as_deref(),
+                    ended_now > 0,
+                    &ts,
+                )?;
                 if applied == 0 {
                     created.clear();
                     mark_unapplied(&tx, &self.owner, fact_id)?;
@@ -4986,14 +5026,18 @@ impl Store {
                 if !fact_applies(&tx, &self.owner, session_id, indexed.turn_id.as_deref())? {
                     created.clear();
                     mark_unapplied(&tx, &self.owner, fact_id)?;
-                } else if crate::background::root_payload(&tx, &self.owner, session_id, payload)? {
-                    // A live `config_option_update` (the agent changed its
-                    // own config); the host never sends a replayed one
-                    // with extracts.
-                    store_catalogue(&tx, &self.owner, session_id, indexed, &ts)?;
-                    store_state(&tx, &self.owner, session_id, indexed, &ts)?;
-                    created.extend(crate::background::apply(&tx, &self.owner, session_id, payload, &ts)?);
-                    crate::usage::observe_context_in(&tx, &self.owner, session_id, payload, indexed.early, &ts)?;
+                } else {
+                    // A model call's count, the root's or a subagent's.
+                    crate::usage::observe_update_in(&tx, &self.owner, session_id, indexed, payload, &ts)?;
+                    if crate::background::root_payload(&tx, &self.owner, session_id, payload)? {
+                        // A live `config_option_update` (the agent changed its
+                        // own config); the host never sends a replayed one
+                        // with extracts.
+                        store_catalogue(&tx, &self.owner, session_id, indexed, &ts)?;
+                        store_state(&tx, &self.owner, session_id, indexed, &ts)?;
+                        created.extend(crate::background::apply(&tx, &self.owner, session_id, payload, &ts)?);
+                        crate::usage::observe_context_in(&tx, &self.owner, session_id, payload, indexed.early, &ts)?;
+                    }
                 }
             }
             SessionBody::ConfigApplied { indexed, .. } => {
@@ -5512,10 +5556,9 @@ impl Store {
         let rows = stmt.query_map(params![session_id, after, limit, self.owner], EventRow::read)?;
         let mut out = Vec::new();
         for row in rows {
-            let mut event = row?.event(session_id)?;
-            crate::acp_view::enrich(conn, &self.owner, &mut event)?;
-            out.push(event);
+            out.push(row?.event(session_id)?);
         }
+        crate::acp_view::enrich_all(conn, &self.owner, session_id, &mut out)?;
         Ok(out)
     }
 }
@@ -5755,10 +5798,9 @@ impl Store {
         )?;
         let mut out = Vec::new();
         for row in rows {
-            let mut event = row?.event(session_id)?;
-            crate::acp_view::enrich(conn, &self.owner, &mut event)?;
-            out.push(event);
+            out.push(row?.event(session_id)?);
         }
+        crate::acp_view::enrich_all(conn, &self.owner, session_id, &mut out)?;
         Ok(out)
     }
 
@@ -5867,6 +5909,7 @@ impl Store {
             ts,
             turn_id: group.map(|(start, turn)| group_key(start, turn.as_deref())),
             entry: None,
+            subagent: None,
             body: Body::Question(Question::from_pending(&record)),
         };
         Ok(Some(item))

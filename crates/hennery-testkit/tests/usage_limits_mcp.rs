@@ -301,19 +301,33 @@ async fn wait_connected(collector: &Collector, host: &str) {
     .await;
 }
 
-/// Until the connect-time reads of `host` are over: its agents known and
-/// none of them being read.
-async fn wait_settled(collector: &Collector, host: &str, agents: &[&str]) {
+/// Until the connect-time reads of `host` have had their effect: its
+/// `agents` known, and the reading of each agent in `read` kept
+/// (`host_quota_reports`). The reads start in a task of their own after
+/// the agents are recorded, so "none in flight" is also true before they
+/// begin; the kept reading is the effect, and a read that fails to leave
+/// one is the timeout here, which is the product fault it would be. An
+/// agent whose read keeps nothing (unsupported, off, not launchable, a
+/// host without `quota_read`) is not waited for.
+async fn wait_settled(collector: &Collector, host: &str, agents: &[&str], read: &[&str]) {
     wait_for("the host's agents", || async {
         let report = collector.state.store.host_agents(host).ok().flatten()?;
         (report.agents.len() == agents.len()).then_some(())
     })
     .await;
-    wait_for("the connect reads", || async {
-        let reading = agents.iter().any(|a| collector.state.quota_reads.is_reading(host, a));
-        (!reading).then_some(())
-    })
-    .await;
+    for agent in read {
+        wait_for(&format!("the connect read of {agent} on {host} to be kept"), || async {
+            collector
+                .state
+                .store
+                .host_quota_rows()
+                .ok()?
+                .iter()
+                .any(|row| row.host_id == host && row.agent == *agent)
+                .then_some(())
+        })
+        .await;
+    }
 }
 
 fn logged(log: &Path, method: &str) -> usize {
@@ -409,7 +423,7 @@ async fn a_full_grant_reads_accounts_places_and_the_tools_say_so() {
         &[("fake", &claude_like(62.0, &log)), ("codex", &codex_like(&log))],
     );
     wait_connected(&collector, HOST).await;
-    wait_settled(&collector, HOST, &["fake", "codex"]).await;
+    wait_settled(&collector, HOST, &["fake", "codex"], &["fake", "codex"]).await;
     let (_, token) = collector.grant(&[&hat], &[HOST], true, true);
     let tools = collector.tools(&token).await;
     let tool = tools.iter().find(|t| t["name"] == "usage_limits").expect("listed");
@@ -522,8 +536,8 @@ async fn a_narrowed_grant_sees_only_its_places_and_consent_gates_the_refresh() {
     let other = start_host(collector.addr, dir.path(), OTHER, &[("fake", &claude_like(50.0, &log))]);
     wait_connected(&collector, HOST).await;
     wait_connected(&collector, OTHER).await;
-    wait_settled(&collector, HOST, &["fake"]).await;
-    wait_settled(&collector, OTHER, &["fake"]).await;
+    wait_settled(&collector, HOST, &["fake"], &["fake"]).await;
+    wait_settled(&collector, OTHER, &["fake"], &["fake"]).await;
     let (_, wide) = collector.grant(&[&hat_a, &hat_b], &[HOST, OTHER], true, true);
     let all = collector.limits(&wide, json!({})).await;
     assert_private(&all);
@@ -630,7 +644,9 @@ async fn an_offline_old_or_unready_place_says_so() {
         &[("out", &signed_out), ("plain", &without_limits)],
     );
     wait_connected(&collector, HOST).await;
-    wait_settled(&collector, HOST, &["out", "plain"]).await;
+    // `out` answers without an account and without limits: kept as a
+    // reading of no account. `plain` answers nothing: kept nowhere.
+    wait_settled(&collector, HOST, &["out", "plain"], &["out"]).await;
     let limits = collector.limits(&token, json!({"max_age_secs":30})).await;
     assert_private(&limits);
     assert!(limits["accounts"].as_array().unwrap().is_empty(), "{limits}");
@@ -680,7 +696,8 @@ async fn an_offline_old_or_unready_place_says_so() {
     )
     .await;
     wait_connected(&collector, HOST).await;
-    wait_settled(&collector, HOST, &["off", "broken", "gone"]).await;
+    // A host without `quota_read` is read nowhere.
+    wait_settled(&collector, HOST, &["off", "broken", "gone"], &[]).await;
     let limits = collector
         .limits(&token, json!({"host_id":HOST,"max_age_secs":30}))
         .await;
@@ -775,7 +792,13 @@ async fn a_slow_read_is_pending_two_calls_join_and_a_revoked_grant_gets_nothing(
         collector.state.store.host_agents(HOST).ok().flatten().map(|_| ())
     })
     .await;
-    // The connect-time read is under way: a plain read says so.
+    // The connect-time read starts in its own task once the agents are
+    // recorded, and the slow adapter holds it for 12 s: wait for it to be
+    // under way, which a plain read then says.
+    wait_for("the connect read to be under way", || async {
+        collector.state.quota_reads.is_reading(HOST, "fake").then_some(())
+    })
+    .await;
     let token = collector.grant_all();
     let plain = collector.limits(&token, json!({})).await;
     assert_eq!(plain["pending"], 1);

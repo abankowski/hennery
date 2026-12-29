@@ -2575,3 +2575,372 @@ fn auto_continue_is_per_hat_durable_and_only_schedules_new_limit_failures() {
     fail("off-again", &limit);
     assert!(w.store.operator_prompt_queue("session").unwrap().is_empty());
 }
+
+/// A failed turn with a continuation scheduled for an hour from now.
+fn scheduled(w: &World) -> String {
+    assert!(w.store.open_prompt("session", "running", &checked("first")).unwrap());
+    w.start("first", "running");
+    w.end("running", TurnOutcome::Failed);
+    let event = failure(w);
+    w.store
+        .schedule_continuation("session", event, (hennery_kernel::secret::unix_now() + 3600) * 1000)
+        .unwrap();
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    assert!(queue[0].reason.as_ref().unwrap().starts_with("Scheduled for"));
+    queue[0].id.clone()
+}
+fn failure(w: &World) -> i64 {
+    let events = w.store.events("session", 0, 100).unwrap();
+    events.iter().rfind(|e| e.kind == "turn_ended").unwrap().event_id
+}
+fn queued_ids(w: &World) -> Vec<String> {
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    queue.into_iter().map(|item| item.id).collect()
+}
+fn due(w: &World) {
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=0", [])
+        .unwrap();
+}
+/// Sends the head of the queue, and lets its turn run to the end.
+fn runs(w: &World, hub: &Hub, rx: &mut tokio::sync::mpsc::UnboundedReceiver<CollectorFrame>) -> String {
+    assert!(w.dispatch(hub));
+    let (request, turn, content) = prompt(rx);
+    w.start(&request, &turn);
+    w.end(&turn, TurnOutcome::Completed);
+    content[0]["text"].as_str().unwrap().into()
+}
+
+#[test]
+fn a_new_operator_message_replaces_the_scheduled_continuation_and_runs_now() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let continuation = scheduled(&w);
+    let message = w.queue("do this instead");
+    assert_eq!(queued_ids(&w), [message]);
+    let left: i64 = w
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM session_operations WHERE operation_id=?1",
+            [&continuation],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(left, 0, "the operation goes with its queue row");
+    assert_eq!(runs(&w, &hub, &mut rx), "do this instead");
+    assert!(!w.dispatch(&hub));
+    assert!(rx.try_recv().is_err());
+}
+
+#[test]
+fn a_due_continuation_not_yet_sent_is_replaced_too() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    scheduled(&w);
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=1", [])
+        .unwrap();
+    let message = w.queue("just in time");
+    assert_eq!(queued_ids(&w), [message]);
+    assert_eq!(runs(&w, &hub, &mut rx), "just in time");
+    assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn a_replacement_waits_for_the_configuration_its_continuation_was_resumed_with() {
+    let w = World::new();
+    let (hub, _rx) = host(vec![]);
+    scheduled(&w);
+    let required = r#"{"model":"asked-for-at-the-resume"}"#;
+    w.conn()
+        .execute(
+            "UPDATE session_dispatch_queue SET state='waiting_config',retry_after=1,required_config=?1",
+            [required],
+        )
+        .unwrap();
+    let message = w.queue("after the resume");
+    assert_eq!(queued_ids(&w), [message]);
+    let held: (String, String) = w
+        .conn()
+        .query_row("SELECT state,required_config FROM session_dispatch_queue", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(held, ("waiting_config".into(), required.into()));
+    assert!(!w.dispatch(&hub), "the resumed configuration is not confirmed yet");
+}
+
+#[test]
+fn a_continuation_already_sent_runs_once_and_the_new_message_follows() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let continuation = scheduled(&w);
+    due(&w);
+    assert!(w.dispatch(&hub));
+    let (request, turn, _) = prompt(&mut rx);
+    let message = w.queue("next");
+    assert_eq!(queued_ids(&w), [continuation, message]);
+    assert!(!w.dispatch(&hub));
+    assert!(rx.try_recv().is_err(), "one prompt at a time");
+    w.start(&request, &turn);
+    w.end(&turn, TurnOutcome::Completed);
+    assert_eq!(runs(&w, &hub, &mut rx), "next");
+    assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn a_refused_continuation_does_not_come_back_before_a_newer_message() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let continuation = scheduled(&w);
+    due(&w);
+    assert!(w.dispatch(&hub));
+    let (request, _, _) = prompt(&mut rx);
+    assert!(
+        w.store
+            .reject_operator_prompt("host", &request, "turn_in_progress")
+            .unwrap()
+    );
+    assert_eq!(queued_ids(&w), [continuation], "alone, it is tried again");
+    due(&w);
+    assert!(w.dispatch(&hub));
+    let (request, _, _) = prompt(&mut rx);
+    let message = w.queue("newer");
+    assert!(
+        w.store
+            .reject_operator_prompt("host", &request, "turn_in_progress")
+            .unwrap()
+    );
+    assert_eq!(queued_ids(&w), [message]);
+    assert_eq!(runs(&w, &hub, &mut rx), "newer");
+    assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn a_continuation_the_host_never_received_yields_to_a_newer_message() {
+    let w = World::new();
+    w.complete_mailbox();
+    let (hub, mut rx) = host(vec![]);
+    scheduled(&w);
+    due(&w);
+    assert!(w.dispatch(&hub));
+    prompt(&mut rx);
+    let message = w.queue("newer");
+    w.store
+        .reconcile_host(
+            "host",
+            &[hennery_proto::frames::AttachedSession {
+                ending: None,
+                session_id: "session".into(),
+                last_seq: w.seq.get(),
+                open_turn_id: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(queued_ids(&w), [message]);
+    assert_eq!(runs(&w, &hub, &mut rx), "newer");
+    assert!(!w.dispatch(&hub));
+}
+
+/// Scheduled by a collector from before generated rows were marked.
+#[test]
+fn a_continuation_from_an_older_collector_is_replaced_but_never_by_itself() {
+    let w = World::new();
+    w.complete_mailbox();
+    let (hub, mut rx) = host(vec![]);
+    let continuation = scheduled(&w);
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=1", [])
+        .unwrap();
+    assert!(w.dispatch(&hub));
+    prompt(&mut rx);
+    // The older collector sent it, too.
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.store
+        .reconcile_host(
+            "host",
+            &[hennery_proto::frames::AttachedSession {
+                ending: None,
+                session_id: "session".into(),
+                last_seq: w.seq.get(),
+                open_turn_id: None,
+            }],
+        )
+        .unwrap();
+    assert_eq!(queued_ids(&w), [continuation]);
+    let message = w.queue("newer");
+    assert_eq!(queued_ids(&w), [message]);
+}
+
+#[test]
+fn an_edited_schedule_is_the_operators_message_and_goes_first() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let edited = scheduled(&w);
+    w.store
+        .edit_operator_prompt("session", &edited, "continue, but skip the tests")
+        .unwrap();
+    assert!(!w.dispatch(&hub), "an edit alone keeps the time");
+    let message = w.queue("and then this");
+    assert_eq!(queued_ids(&w), [edited, message]);
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    assert!(queue.iter().all(|item| item.reason.is_none()), "{queue:?}");
+    assert_eq!(runs(&w, &hub, &mut rx), "continue, but skip the tests");
+    assert_eq!(runs(&w, &hub, &mut rx), "and then this");
+    assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn a_schedule_edited_back_to_the_generated_words_is_still_the_operators() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let edited = scheduled(&w);
+    let words = "Continue the interrupted task from where you left off.";
+    for text in ["something else", words] {
+        w.store.edit_operator_prompt("session", &edited, text).unwrap();
+    }
+    let message = w.queue("next");
+    assert_eq!(queued_ids(&w), [edited, message]);
+    assert_eq!(runs(&w, &hub, &mut rx), words);
+    assert_eq!(runs(&w, &hub, &mut rx), "next");
+}
+
+#[test]
+fn a_schedule_edited_before_and_after_an_update_is_still_the_operators() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let edited = scheduled(&w);
+    let words = "Continue the interrupted task from where you left off.";
+    w.store
+        .edit_operator_prompt("session", &edited, "something else")
+        .unwrap();
+    // The older collector left no mark.
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.store.edit_operator_prompt("session", &edited, words).unwrap();
+    let message = w.queue("next");
+    assert_eq!(queued_ids(&w), [edited, message]);
+    assert_eq!(runs(&w, &hub, &mut rx), words);
+    assert_eq!(runs(&w, &hub, &mut rx), "next");
+}
+
+#[test]
+fn a_continuation_from_an_older_collector_is_still_known_after_a_refusal() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    scheduled(&w);
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET retry_after=1", [])
+        .unwrap();
+    assert!(w.dispatch(&hub));
+    let (request, _, _) = prompt(&mut rx);
+    assert!(
+        w.store
+            .reject_operator_prompt("host", &request, "turn_in_progress")
+            .unwrap()
+    );
+    let message = w.queue("newer");
+    assert_eq!(queued_ids(&w), [message]);
+}
+
+/// Refused before the update, it looks like an operator's own refused message.
+#[test]
+fn an_ambiguous_row_from_an_older_collector_is_kept() {
+    let w = World::new();
+    let row = scheduled(&w);
+    w.conn().execute("UPDATE session_operations SET digest=''", []).unwrap();
+    w.conn()
+        .execute("UPDATE session_dispatch_queue SET busy_refusals=1", [])
+        .unwrap();
+    let message = w.queue("newer");
+    assert_eq!(queued_ids(&w), [row, message]);
+}
+
+#[test]
+fn an_operators_own_message_with_the_generated_words_is_never_removed() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let own = w.queue("Continue the interrupted task from where you left off.");
+    assert!(w.dispatch(&hub));
+    let (request, _, _) = prompt(&mut rx);
+    assert!(
+        w.store
+            .reject_operator_prompt("host", &request, "turn_in_progress")
+            .unwrap()
+    );
+    let next = w.queue("next");
+    assert_eq!(queued_ids(&w), [own, next]);
+}
+
+#[test]
+fn a_replacement_removed_from_the_queue_leaves_nothing_scheduled() {
+    let w = World::new();
+    let (hub, _rx) = host(vec![]);
+    scheduled(&w);
+    let message = w.queue("changed my mind");
+    assert!(w.store.remove_operator_prompt("session", &message).unwrap());
+    assert!(queued_ids(&w).is_empty());
+    due(&w);
+    assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn messages_stopped_by_the_limit_stay_in_order_when_a_new_one_replaces_the_schedule() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let hat = w.store.find_session("session").unwrap().unwrap().hat_id;
+    w.store.hat_auto_continue(&hat, Some(true)).unwrap();
+    assert!(w.store.open_prompt("session", "running", &checked("first")).unwrap());
+    w.start("first", "running");
+    let before = [w.queue("one"), w.queue("two")];
+    let reset = hennery_kernel::secret::unix_now() + 3600;
+    w.emit(SessionBody::TurnEnded {
+        usage: None,
+        turn_id: "running".into(),
+        outcome: TurnOutcome::Failed,
+        stop_reason: None,
+        error: Some(json!({"errorKind":"rate_limit","resetsAt":reset}).to_string()),
+    });
+    // A failed turn stops the messages behind it, for the operator to retry.
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    assert_eq!(queue.len(), 3, "{queue:?}");
+    assert!(queue[2].reason.as_ref().unwrap().starts_with("Scheduled for"));
+    let after = w.queue("three");
+    let queue = w.store.operator_prompt_queue("session").unwrap();
+    let states: Vec<_> = queue
+        .iter()
+        .map(|item| (item.id.clone(), item.state.as_str()))
+        .collect();
+    let [one, two] = before;
+    assert_eq!(states, [(one, "failed"), (two, "failed"), (after, "queued")]);
+    assert!(queue[..2].iter().all(|item| item.retryable == Some(true)));
+    assert_eq!(runs(&w, &hub, &mut rx), "three");
+    assert!(!w.dispatch(&hub));
+}
+
+#[test]
+fn a_repeated_request_key_does_not_cancel_a_later_schedule() {
+    let w = World::new();
+    let (hub, mut rx) = host(vec![]);
+    let key = hennery_sessions::prompt_receipts::PromptRequestKey::new("same", &checked("once")).unwrap();
+    w.store
+        .enqueue_operator_prompt_with_key("session", &checked("once"), Some(&key))
+        .unwrap();
+    assert!(w.dispatch(&hub));
+    let (request, turn, _) = prompt(&mut rx);
+    w.start(&request, &turn);
+    w.end(&turn, TurnOutcome::Failed);
+    w.store
+        .schedule_continuation(
+            "session",
+            failure(&w),
+            (hennery_kernel::secret::unix_now() + 3600) * 1000,
+        )
+        .unwrap();
+    let schedule = queued_ids(&w);
+    w.store
+        .enqueue_operator_prompt_with_key("session", &checked("once"), Some(&key))
+        .unwrap();
+    assert_eq!(queued_ids(&w), schedule);
+}

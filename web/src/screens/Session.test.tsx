@@ -561,6 +561,38 @@ describe('SessionView', () => {
     expect(within(header).queryByText('old step')).toBeNull()
   })
 
+  it('keeps the root’s plan in the Plan panel when a subagent’s plan is newer', async () => {
+    const plan = (id: string, step: string, subagent?: string) =>
+      ({ id, version: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'plan', entries: [{ content: step, status: 'in_progress' }], subagent }) as Item
+    const s = server({ pages: [() => json(page([plan('p1', 'root step'), plan('p2', 'scout step', 'sub')]))] })
+    const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
+    await screen.findAllByText('scout step')
+    await showDetailsTab('Plan')
+    const header = container.querySelector('.session-details .steps') as HTMLElement
+    expect(within(header).getAllByText('root step').length).toBeGreaterThan(0)
+    expect(within(header).queryByText('scout step')).toBeNull()
+  })
+
+  it.each([
+    ['a reset with one plan', false, true, 'No plan has been shared.'],
+    ['one of two root plans', true, true, 'keep step'],
+    ['a child removal with the same wire ID', false, false, 'old step'],
+  ])('clears only the matching plan in the Plan panel for %s', async (_label, other, clearRoot, expected) => {
+    const plan = (id: string, key: string, version: number, entries: { content: string }[]) =>
+      ({ id, version, first_event_id: version, ts: '2026-10-02T10:00:00.000Z', turn_id: version <= 2 ? 't1' : 't5', kind: 'plan', plan_key: key, entries }) as Item
+    const old = plan('t1:plan:a', 'root:a', 2, [{ content: 'old step' }])
+    const keep = plan('t1:plan:b', 'root:b', 1, [{ content: 'keep step' }])
+    const removed = plan('t5:plan:a', 'root:a', 3, [])
+    const unknown = plan('t5:plan:c', 'child:a', 4, [])
+    const s = server({ pages: [() => json(page([...(other ? [keep] : []), old, ...(clearRoot ? [removed] : []), unknown]))] })
+    const { container } = render(<SessionView id={ID} timing={FAST} />, { wrapper: s.wrapper })
+    await screen.findByText('old step')
+    await showDetailsTab('Plan')
+    const panel = container.querySelector('.session-details')!
+    if (clearRoot) expect(panel).not.toHaveTextContent('old step')
+    expect(panel).toHaveTextContent(expected)
+  })
+
   it('names the hats of a reassignment from the hat list', async () => {
     const moved = { id: 'mv', version: 1, first_event_id: 1, ts: '2026-10-02T10:00:00.000Z', turn_id: 't5', kind: 'marker', marker: 'hat_reassigned', from: 'h-a', to: 'h-b' } as Item
     const s = server({

@@ -434,7 +434,7 @@ remain read-only. No tool can answer an agent permission request.
 | `session_queue` | This client's active operations for a session, 50 per page; 512-byte text previews require transcript consent and report truncation. |
 | `session_queue_update` | Edit a still-queued own prompt's text, retaining its FIFO position and original request-key digest; refuses after an auto-resume handoff. |
 | `operation_cancel` | Withdraw a still-queued, unhanded own command for an existing authorized session; running work or a handed auto-resume cannot be recalled. |
-| `session_usage` | Session-only runtime token/cache/context/reported-cost data; unknown values stay unknown, without family totals. The account's plan limits are `usage_limits`'s (read tools). |
+| `session_usage` | Session-only runtime token/cache/context/reported-cost data; unknown values stay unknown, without family totals. Native subagent calls of ACP v2 adapters are named apart from the turn count (`session.subagents`, `session.reports_calls`). A turn that ended without a count carries `precision: approximate` (summed from its model calls) and `session.approximate` says how many turns and tokens of the total are such. The account's plan limits are `usage_limits`'s (read tools). |
 | `session_update` | Title override/reset, sidebar pin and idle hold; never hat reassignment. |
 | `session_clone` | Fresh standalone session using the source's reported settings snapshotted at admission; no history, native identity or family inheritance. |
 | `attachment_upload_begin` | Reserve an upload with declared MIME, size and SHA-256. |

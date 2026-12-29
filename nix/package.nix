@@ -30,6 +30,7 @@ let
       (lib.fileset.maybeMissing ../adapters/manifest.json)
       (lib.fileset.maybeMissing ../crates/hennery-host/manifest.json)
       ../crates/hennery-host/native-steering.json
+      ../crates/hennery-view/update-kinds.json
     ];
   };
   common = {

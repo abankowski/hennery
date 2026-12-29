@@ -1,0 +1,187 @@
+{
+  "schema": 1,
+  "about": [
+    "Every ACP `sessionUpdate` kind Hennery knows, and what the fold (crates/hennery-view/src/fold.rs) makes of it.",
+    "`handled`: folds to an item, including hidden plan state. `silent`: creates no item of its own. `unhandled`: kept as an `unrecognised` item,",
+    "shown as 'Unsupported update'; `reason` says why that is acceptable for now.",
+    "`sample` is the update's body without `sessionUpdate`; tests/update_kinds.rs folds each sample under ACP v2",
+    "and checks the status. packaging/update_kinds.py compares this list with the kinds the pinned adapters can",
+    "send: a kind missing here fails the pins workflow and turns a pin-bump PR into a draft.",
+    "Keys sorted. A new kind the fold learns to handle moves from `unhandled` to `handled` in the same change."
+  ],
+  "kinds": {
+    "_subagent_status": {
+      "status": "unhandled",
+      "reason": "Claude's private v2 variant (the `_` prefix): the subagent status sent outside the replay cursor of a history read. Nothing in Hennery reads it.",
+      "sample": {"subagents": []}
+    },
+    "agent_message": {
+      "status": "handled",
+      "sample": {"messageId": "m1", "content": [{"type": "text", "text": "hello"}]}
+    },
+    "agent_message_chunk": {
+      "status": "handled",
+      "sample": {"content": {"type": "text", "text": "hello"}}
+    },
+    "agent_thought": {
+      "status": "handled",
+      "sample": {"messageId": "t1", "content": [{"type": "text", "text": "thinking"}]}
+    },
+    "agent_thought_chunk": {
+      "status": "handled",
+      "sample": {"content": {"type": "text", "text": "thinking"}}
+    },
+    "async_task_progress": {
+      "status": "unhandled",
+      "reason": "Only to clients announcing the AIR `asyncTasks` capability in `_meta`, which Hennery does not.",
+      "sample": {"taskId": "task-1", "progress": "working"}
+    },
+    "async_task_spawned": {
+      "status": "unhandled",
+      "reason": "Only to clients announcing the AIR `asyncTasks` capability in `_meta`, which Hennery does not.",
+      "sample": {"taskId": "task-1", "title": "background work"}
+    },
+    "async_task_state_update": {
+      "status": "unhandled",
+      "reason": "Only to clients announcing the AIR `asyncTasks` capability in `_meta`, which Hennery does not.",
+      "sample": {"taskId": "task-1", "state": "completed"}
+    },
+    "available_commands_update": {
+      "status": "silent",
+      "reason": "The adapter's slash commands: protocol state, not conversation content.",
+      "sample": {"availableCommands": []}
+    },
+    "compaction_summary_chunk": {
+      "status": "silent",
+      "reason": "Claude streams these under v2 without a capability. A chunk appends to the matching compaction and never creates an entry.",
+      "sample": {"compactionId": "c1", "content": {"type": "text", "text": "summary"}}
+    },
+    "compaction_update": {
+      "status": "handled",
+      "sample": {"compactionId": "c1", "status": "completed", "summary": [{"type": "text", "text": "summary"}]}
+    },
+    "config_option_update": {
+      "status": "silent",
+      "reason": "The session's config options: shown by the session's own state, not the transcript.",
+      "sample": {"configOptions": []}
+    },
+    "current_mode_update": {
+      "status": "silent",
+      "reason": "The session's mode: shown by the session's own state, not the transcript.",
+      "sample": {"currentModeId": "default"}
+    },
+    "cursor_update": {
+      "status": "silent",
+      "reason": "A protocol position (anchor and capabilities), not conversation content; the raw event stays in storage.",
+      "sample": {"cursorId": "before:m1", "capabilities": {"fork": {}}, "anchor": {"type": "user_message", "messageId": "m1", "position": "before"}}
+    },
+    "grok_background_tasks": {
+      "status": "silent",
+      "reason": "Grok's background task list: the host reads it for the session's activity, the transcript shows nothing.",
+      "sample": {"tasks": []}
+    },
+    "notice": {
+      "status": "handled",
+      "sample": {"severity": "error", "title": "You've hit your Fable limit · resets 4pm (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue."}
+    },
+    "plan": {
+      "status": "handled",
+      "sample": {"entries": [{"content": "step", "status": "pending", "priority": "high"}]}
+    },
+    "plan_removed": {
+      "status": "handled",
+      "sample": {"planId": "plan"}
+    },
+    "plan_update": {
+      "status": "handled",
+      "sample": {"plan": {"planId": "plan", "entries": [{"content": "step", "status": "pending", "priority": "high"}]}}
+    },
+    "prompt_suggestions_update": {
+      "status": "unhandled",
+      "reason": "Only to clients announcing `session.promptSuggestions`, which Hennery does not.",
+      "sample": {"suggestions": []}
+    },
+    "replay_complete": {
+      "status": "silent",
+      "reason": "The end of a resume's replay: a protocol position, not conversation content.",
+      "sample": {}
+    },
+    "session_info_update": {
+      "status": "silent",
+      "reason": "The session's title and metadata: shown by the session's own state, not the transcript.",
+      "sample": {"title": "A title"}
+    },
+    "session_message": {
+      "status": "handled",
+      "sample": {"messageId": "sm1", "senderSessionId": "child", "content": [{"type": "text", "text": "report"}]}
+    },
+    "session_message_chunk": {
+      "status": "handled",
+      "sample": {"messageId": "sm1", "content": {"type": "text", "text": "report"}}
+    },
+    "session_rewound": {
+      "status": "unhandled",
+      "reason": "Sent after `session/rewind`, which Hennery never requests.",
+      "sample": {"cursorId": "before:m1"}
+    },
+    "state_update": {
+      "status": "silent",
+      "reason": "The v2 turn state (running, idle) and usage: the host reads it, the transcript shows nothing.",
+      "sample": {"state": "idle", "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}}
+    },
+    "subagent_spawned": {
+      "status": "unhandled",
+      "reason": "Sent only off Hennery's path: Codex under v1 in the AIR form (its v2 router sends `subagent_update` alone), Claude to clients announcing `subagents`, which Hennery does not. The fold draws subagents from `subagent_update`.",
+      "sample": {"subagentSessionId": "child", "name": "worker", "task": "a task", "capabilities": {}}
+    },
+    "subagent_state_update": {
+      "status": "unhandled",
+      "reason": "The state of a `subagent_spawned` child: sent only off Hennery's path, Codex under v1 in the AIR form (its v2 router sends `subagent_update` alone), Claude to clients announcing `subagents`. The fold draws subagents from `subagent_update`.",
+      "sample": {"subagentSessionId": "child", "state": {"state": "completed"}}
+    },
+    "subagent_update": {
+      "status": "handled",
+      "sample": {"sessionId": "child", "title": "worker", "state": {"state": "running"}}
+    },
+    "terminal_output_chunk": {
+      "status": "handled",
+      "sample": {"terminalId": "term-1", "data": "aGVsbG8="}
+    },
+    "terminal_update": {
+      "status": "handled",
+      "sample": {"terminalId": "term-1", "command": "ls", "output": {"data": "aGVsbG8="}}
+    },
+    "token_usage": {
+      "status": "silent",
+      "reason": "One model call's tokens under v2 (codex-acp 2.18.0 after every call, claude-agent-acp 0.120.1 with the model; a subagent's on its own session): a count the host reads from the turn's idle, not conversation content.",
+      "sample": {"model": "claude-opus-4-5-20251101", "usage": {"totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 1000, "cachedWriteTokens": 200, "thoughtTokens": 10}}
+    },
+    "tool_call": {
+      "status": "handled",
+      "sample": {"toolCallId": "call-1", "title": "Read", "status": "in_progress"}
+    },
+    "tool_call_content_chunk": {
+      "status": "handled",
+      "sample": {"toolCallId": "call-1", "content": {"type": "content", "content": {"type": "text", "text": "out"}}}
+    },
+    "tool_call_update": {
+      "status": "handled",
+      "sample": {"toolCallId": "call-1", "status": "completed"}
+    },
+    "usage_update": {
+      "status": "silent",
+      "reason": "Context usage: shown by the session's usage view, not the transcript.",
+      "sample": {"used": 100, "size": 200000}
+    },
+    "user_message": {
+      "status": "silent",
+      "reason": "The adapter's echo of the user's prompt under v2; the `user_turn` event already shows it. Under v1 the fold keeps it as an unrecognised item.",
+      "sample": {"messageId": "u1", "content": [{"type": "text", "text": "go"}]}
+    },
+    "user_message_chunk": {
+      "status": "silent",
+      "reason": "The adapter's echo of the user's prompt under v2; the `user_turn` event already shows it. Under v1 the fold keeps it as an unrecognised item.",
+      "sample": {"messageId": "u1", "content": {"type": "text", "text": "go"}}
+    }
+  }
+}

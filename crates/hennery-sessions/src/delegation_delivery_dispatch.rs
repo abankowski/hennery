@@ -457,6 +457,9 @@ fn report_in(tx: &Transaction<'_>, owner: &str, n: &Notice) -> Result<String> {
     }
     truncated |= events.len() == 1000;
     events.reverse();
+    // The same marked events every reader folds: a subagent's words are
+    // its own, never the child's report.
+    crate::acp_view::enrich_all(tx, owner, &n.child, &mut events)?;
     let mut fold = hennery_view::Fold::new();
     for event in &events {
         fold.apply(event, &|_: &str| false);
@@ -464,6 +467,9 @@ fn report_in(tx: &Transaction<'_>, owner: &str, n: &Notice) -> Result<String> {
     let mut report = String::new();
     let mut question = None;
     for item in fold.take() {
+        if item.subagent.is_some() {
+            continue;
+        }
         match item.body {
             hennery_view::Body::Message(text) => {
                 report = text.text;

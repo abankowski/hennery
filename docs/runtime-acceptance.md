@@ -179,3 +179,34 @@ extension's atomic `idleBehavior: promptRequired` across a racing remote idle;
 the exact-version strategy deliberately supports delivery across that boundary.
 Advertised `_session/steering` retains precedence. Unknown identities and strict
 v2 feature gaps still fail closed.
+
+## Grok Build usage and background subagents supplement
+
+The Grok usage change (design `docs/superpowers/specs/2026-12-27-grok-usage-
+design.md`) is qualified offline against the wire shapes of Grok Build
+1.0.116 recorded by the operator's probe on 2026-12-27: the host reads
+`result._meta.usage` only when the adapter advertised `_meta.grokShell`
+(`hennery-host --lib usage::tests`), projects `_x.ai/session_notification`
+into rows without passing the notification (`session::grok::tests`), the
+collector counts the rows by start turn and the wakes into the session
+(`hennery-sessions --test grok_usage`, `--lib usage:: background::`), and the
+view pins that a subagent's streamed text joins the root's reply
+(`hennery-view --test rules a_child_chunk`). No test starts Grok.
+
+Two live probes on 2026-12-27 confirmed the wire facts the code relies on:
+the answer's `_meta.promptId` is its turn's `prompt_id`; the prompt's
+`turn_completed` precedes its answer by about 1 ms; `queue/changed` carries
+`runningPromptId` at the top level; each subagent gets its own wake turn
+named `subagent-completed-<subagent_id>`; a prompt sent during a wake turn
+waits behind it and its answer does not hold the wake; a turn that
+started background subagents is `incomplete` and unpriced. The second
+probe's nine turns are replayed in `the_probe_sequence_counts_each_of_nine_turns_once`
+on both the host and the collector side.
+
+Before a release that changes any of these paths, the operator runs one real
+Grok session with a background subagent on a scratch host and confirms the
+entry, Background until the wake turn ends, and the Usage panel's counts.
+Still not qualified: a subagent ending during another wake turn, a
+`subagent_finished` with `will_wake: false`, a subagent's error or
+cancellation, the shape of `subagent_progress`, and Grok `status` words
+other than `completed`.

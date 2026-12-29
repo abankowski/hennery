@@ -35,6 +35,8 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 hennery-host = { workspace = true, features = ["test-hooks"] }
+# `recount-usage`'s fixtures are frames in the stored shape.
+hennery-proto.workspace = true
 futures.workspace = true
 hennery-testkit = { path = "../hennery-testkit" }
 # Writes a subscription `subscribe` would refuse (plan 10b-ii's wiring test).
@@ -60,7 +62,7 @@ disabled-strategies = ["crate-meta-data", "quick-install", "compile"]
 [package.metadata.hennery-release]
 verification = "external-signed-tag-sigstore"
 maintainer-fingerprints = ["F26C7F594DFE84D131703AFC23E5A318AE8D2861", "AF4FB6FF51F0D0352890862760368CA460C6C8B8"]
-signer-identity = "https://github.com/marcinwadon/hennery/.github/workflows/release.yml@refs/tags/v0.19.0"
+signer-identity = "https://github.com/marcinwadon/hennery/.github/workflows/release.yml@refs/tags/v0.20.0"
 
 [package.metadata.binstall.overrides.x86_64-unknown-linux-gnu]
 pkg-url = "{ repo }/releases/download/v{ version }/hennery-x86_64-unknown-linux-musl.tar.xz"

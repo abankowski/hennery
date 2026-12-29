@@ -521,7 +521,7 @@ pub(crate) fn read_page(
     }
     page.push_str(&format!(
         "],\"revision\":{revision},\"epoch\":{},\"older\":{older}",
-        serde_json::to_string(epoch())?
+        serde_json::to_string(&item_epoch(store.index_generation(id)?))?
     ));
     if let Some(cursor) = before_cursor {
         page.push_str(&format!(",\"before_turn\":{}", serde_json::to_string(&cursor)?));
@@ -768,7 +768,7 @@ pub(crate) fn read_entry_page_in(
     page.push_str(&format!(
         ",\"revision\":{},\"epoch\":{},\"older\":{older}",
         state.indexed_to,
-        serde_json::to_string(epoch())?
+        serde_json::to_string(&item_epoch(state.generation))?
     ));
     if let Some(before) = before {
         page.push_str(&format!(",\"before\":{}", serde_json::to_string(&before)?));
@@ -952,6 +952,25 @@ fn stream_anchor(headers: &HeaderMap, params: StreamParams) -> Option<String> {
 fn revision_of(anchor: Option<&str>) -> Option<i64> {
     let (anchor_epoch, revision) = parse_anchor(anchor?)?;
     (anchor_epoch == epoch()).then_some(revision)
+}
+
+/// A session's item page and item stream's epoch: this process's, and
+/// the generation of the session's transcript index. The index built
+/// again (a root learnt late, `reset_index_in`) is a new epoch for the
+/// session: an anchor from before it is `resync_required`, since the
+/// entries a client holds may read differently now, and the page it
+/// reads then carries the new one. A session with no index yet gets its
+/// state row at generation 1 (`Store::index_generation`): the first
+/// build is no such change.
+fn item_epoch(generation: i64) -> String {
+    format!("{}.{generation}", epoch())
+}
+
+/// The revision `anchor` names, if it is of this process's epoch and the
+/// session's index generation (`item_epoch`).
+fn item_revision_of(anchor: Option<&str>, generation: i64) -> Option<i64> {
+    let (anchor_epoch, revision) = parse_anchor(anchor?)?;
+    (anchor_epoch == item_epoch(generation)).then_some(revision)
 }
 
 /// An SSE stream of what `rx` gets, until the collector shuts down or the
@@ -1185,6 +1204,10 @@ struct ItemStream {
     /// after each batch): the window and a batch at most, whatever the
     /// turn's length.
     peak_held: usize,
+    /// The index's generation the stream knows: one that moved on at a
+    /// `session_started` means a root learnt late changed how what was
+    /// sent reads (`root_changes_reading`), and the stream resyncs.
+    generation: Option<i64>,
 }
 
 impl ItemStream {
@@ -1214,6 +1237,7 @@ impl ItemStream {
             queue: false,
             overflow: false,
             peak_held: 0,
+            generation: None,
         }
     }
 
@@ -1233,7 +1257,7 @@ impl ItemStream {
             tx.send(resync()).await;
             return Ok(());
         };
-        if !burst.is_empty() && !send_burst(tx, burst, anchor_now(self.cursor)).await {
+        if !burst.is_empty() && !send_burst(tx, burst, self.anchor_now()).await {
             return Ok(());
         }
         if self.deleted {
@@ -1291,11 +1315,14 @@ impl ItemStream {
     /// revision to the session's revision: the items changed past the
     /// anchor, each once, as they stand, and the questions of earlier
     /// groups whose events came since, from the store. `None`: no anchor,
-    /// another epoch, a revision the session never reached, or more than a
+    /// another epoch (this process's or the index's generation,
+    /// `item_epoch`), a revision the session never reached, or more than a
     /// resume sends.
     fn resume(&mut self, anchor: Option<&str>, budget: usize) -> Result<Option<Vec<Out>>> {
+        let generation = self.index_generation()?;
+        self.generation = Some(generation);
         let revision = self.store.revision(&self.id)?;
-        let Some(after) = revision_of(anchor).filter(|after| *after <= revision) else {
+        let Some(after) = item_revision_of(anchor, generation).filter(|after| *after <= revision) else {
             return Ok(None);
         };
         let (events, groups) = self
@@ -1467,6 +1494,14 @@ impl ItemStream {
             self.overflow = true;
             return Ok(());
         }
+        if event.kind == "session_started" {
+            let generation = self.index_generation()?;
+            if self.generation.is_some_and(|known| known != generation) {
+                self.overflow = true;
+                return Ok(());
+            }
+            self.generation = Some(generation);
+        }
         let changed = self.fold_event(event);
         if self.unreadable.load(std::sync::atomic::Ordering::Relaxed) {
             self.overflow = true;
@@ -1515,6 +1550,17 @@ impl ItemStream {
         Ok(())
     }
 
+    /// The index's generation now, 0 before its first batch.
+    fn index_generation(&self) -> Result<i64> {
+        self.store.index_generation(&self.id)
+    }
+
+    /// Where the stream stands, `<epoch>.<generation>:<cursor>`
+    /// (`item_epoch`): every burst's last message carries it.
+    fn anchor_now(&self) -> String {
+        anchor(&item_epoch(self.generation.unwrap_or_default()), self.cursor)
+    }
+
     /// Apply one event to the fold, the fold's reads back as of before
     /// it. Whether it made or changed an item; the caller checks
     /// `unreadable` after it.
@@ -1552,7 +1598,7 @@ impl ItemStream {
         if messages.is_empty() {
             return Ok(true);
         }
-        Ok(send_burst(tx, messages, anchor_now(self.cursor)).await)
+        Ok(send_burst(tx, messages, self.anchor_now()).await)
     }
 
     /// Each item as an SSE `item`, its question overlaid with the store's
@@ -1622,7 +1668,7 @@ async fn sleep_until(at: Option<Instant>) {
     }
 }
 
-/// A message or thought chunk: what is held to be merged.
+/// A text chunk: what is held to be merged.
 fn is_chunk(event: &EventDto) -> bool {
     event.kind == "acp_update"
         && matches!(
@@ -1630,7 +1676,7 @@ fn is_chunk(event: &EventDto) -> bool {
                 .body
                 .pointer("/payload/update/sessionUpdate")
                 .and_then(|k| k.as_str()),
-            Some("agent_message_chunk" | "agent_thought_chunk")
+            Some("agent_message_chunk" | "agent_thought_chunk" | "compaction_summary_chunk")
         )
 }
 
@@ -1973,6 +2019,144 @@ mod tests {
         }
     }
 
+    #[test]
+    fn updated_plan_appears_on_the_latest_entry_page_and_preserves_earlier_turns() {
+        use serde_json::json;
+
+        let (_dir, store, conn) = store();
+        let update = |step| {
+            write(
+                &conn,
+                &store,
+                "acp_update",
+                json!({
+                    "kind":"acp_update","indexed":{"acp_protocol":2},"payload":{"sessionId":"root",
+                    "update":{"sessionUpdate":"plan_update","plan":{"planId":"p","entries":[{"content":step}]}}}
+                }),
+            )
+        };
+        write(&conn, &store, "user_turn", json!({"turn_id":"t1","content":[]}));
+        update("old step");
+        for turn_id in ["t2", "t3", "t4", "t5"] {
+            write(&conn, &store, "user_turn", json!({"turn_id":turn_id,"content":[]}));
+        }
+        update("new step");
+        assert!(store.catch_up("s").unwrap().done);
+        let last = store.entries_before("s", None, 2).unwrap();
+        assert_eq!(last[0].item.turn_id.as_deref(), Some("t5"));
+        assert_eq!(
+            serde_json::to_value(&last[0].item).unwrap()["entries"][0]["content"],
+            "new step"
+        );
+        let all = store.entries_before("s", None, 10).unwrap();
+        let old = all
+            .iter()
+            .find(|entry| entry.item.turn_id.as_deref() == Some("t1") && matches!(entry.item.body, Body::Plan { .. }))
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(&old.item).unwrap()["entries"][0]["content"],
+            "old step"
+        );
+    }
+
+    #[tokio::test]
+    async fn reindex_and_reconnect_apply_plan_removal_and_compaction_across_turns() {
+        use hennery_view::Body;
+        use serde_json::json;
+
+        let (_dir, store, conn) = store();
+        let update = |session, update| {
+            write(
+                &conn,
+                &store,
+                "acp_update",
+                json!({
+                    "kind": "acp_update", "indexed": {"acp_protocol": 2},
+                    "payload": {"sessionId": session, "update": update}
+                }),
+            )
+        };
+        write(&conn, &store, "user_turn", json!({"turn_id":"t1","content":[]}));
+        update(
+            "root",
+            json!({"sessionUpdate":"plan_update","plan":{"planId":"p","entries":[{"content":"step"}]}}),
+        );
+        update(
+            "root",
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress"}),
+        );
+        let next = write(&conn, &store, "user_turn", json!({"turn_id":"t2","content":[]}));
+        store.catch_up("s").unwrap();
+        conn.execute(
+            "UPDATE view_index_state SET fold_version = 13 WHERE session_id = 's'",
+            [],
+        )
+        .unwrap();
+        update("child", json!({"sessionUpdate":"plan_removed","planId":"p"}));
+        update("root", json!({"sessionUpdate":"plan_removed","planId":"p"}));
+        update(
+            "root",
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"kept"}}),
+        );
+        let completed = update(
+            "root",
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed"}),
+        );
+        assert!(store.catch_up("s").unwrap().done);
+        let index = store.index_state("s").unwrap().unwrap();
+        assert_eq!((index.fold_version, index.generation), (14, 2));
+        let entries = store.entries_before("s", None, 10).unwrap();
+        assert!(entries.iter().any(|entry| entry.item.turn_id.as_deref() == Some("t1")
+            && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.len() == 1)));
+        let cleared = entries
+            .iter()
+            .find(|entry| {
+                entry.item.turn_id.as_deref() == Some("t2")
+                    && matches!(&entry.item.body, Body::Plan { entries, .. } if entries.is_empty())
+            })
+            .unwrap();
+        assert!(entries.iter().any(
+            |entry| matches!(&entry.item.body, Body::Compaction { summary, .. } if summary == "kept")
+                && entry.item.version == completed.event_id
+        ));
+
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        let anchor = item_anchor_now(&store, next.event_id - 1);
+        let burst = stream.resume(Some(&anchor), RESUME_MAX_BYTES).unwrap().unwrap();
+        let response = Sse::new(futures::stream::iter(
+            burst
+                .into_iter()
+                .map(|message| Ok::<_, std::convert::Infallible>(message.event)),
+        ))
+        .into_response();
+        let body = axum::body::to_bytes(response.into_body(), RESUME_MAX_BYTES)
+            .await
+            .unwrap();
+        let sent: Vec<Item> = std::str::from_utf8(&body)
+            .unwrap()
+            .lines()
+            .filter_map(|line| line.strip_prefix("data: "))
+            .map(|data| serde_json::from_str(data).unwrap())
+            .collect();
+        for entry in entries
+            .iter()
+            .filter(|entry| entry.item.turn_id.as_deref() == Some("t2"))
+        {
+            assert!(sent.iter().any(|item| item.id == entry.item.id
+                && item.version == entry.item.version
+                && item.body == entry.item.body));
+        }
+        assert!(sent.iter().any(|item| item.id == cleared.item.id));
+        assert!(
+            sent.iter()
+                .all(|item| !matches!(&item.body, Body::Plan { .. }) || item.turn_id.as_deref() == Some("t2"))
+        );
+        assert!(
+            sent.iter()
+                .any(|item| matches!(&item.body, Body::Compaction { summary, .. } if summary == "kept"))
+        );
+    }
+
     fn tool(call: &str) -> serde_json::Value {
         serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": "a",
             "update": {"sessionUpdate": "tool_call", "toolCallId": call, "title": "Run", "status": "pending"}}})
@@ -2053,7 +2237,7 @@ mod tests {
         let (_bell, doorbell) = broadcast::channel(1);
         let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
         let mut items = ItemStream::new(store.clone(), "s".into());
-        let anchor = anchor_now(start.event_id);
+        let anchor = item_anchor_now(&store, start.event_id);
         let task = tokio::spawn(async move { items.run(Some(&anchor), doorbell, &tx).await });
         let sent = item(&mut rx).await;
         assert!(
@@ -2115,7 +2299,7 @@ mod tests {
                 );
             }
             let cursor = store.max_event_id().unwrap();
-            let anchor = anchor_now(cursor);
+            let anchor = item_anchor_now(&store, cursor);
             let (bell, doorbell) = broadcast::channel(10);
             let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
             let mut live = ItemStream::new(store.clone(), "s".into());
@@ -2217,7 +2401,7 @@ mod tests {
         assert!(item(&mut list_rx).await.contains(r#"\"count\":1"#));
         let (tx, mut item_rx) = Outbox::new(QUEUE_BYTES);
         let mut stream = ItemStream::new(store.clone(), "s".into());
-        let (item_anchor, item_bell) = (anchor.clone(), bell.subscribe());
+        let (item_anchor, item_bell) = (item_anchor_now(&store, cursor), bell.subscribe());
         let items = tokio::spawn(async move { stream.run(Some(&item_anchor), item_bell, &tx).await });
         tokio::task::yield_now().await;
         // Freeze only. No session event, hub ring or deletion follows.
@@ -2272,6 +2456,12 @@ mod tests {
 
     fn texts(messages: &[Out]) -> Vec<String> {
         messages.iter().map(|m| format!("{:?}", m.event)).collect()
+    }
+
+    /// The session's item anchor at `cursor`: this process's epoch and
+    /// the index's generation, as a page would give it.
+    fn item_anchor_now(store: &Store, cursor: i64) -> String {
+        anchor(&item_epoch(store.index_generation("s").unwrap()), cursor)
     }
 
     /// The answerable pair: `answerable` is the overlay's alone. A
@@ -2352,7 +2542,7 @@ mod tests {
             );
             write(&conn, &store, "acp_update", tool(&format!("c{}", n + 1)));
         }
-        let anchor = anchor_now(start.event_id);
+        let anchor = item_anchor_now(&store, start.event_id);
         let resume = |budget| {
             ItemStream::new(store.clone(), "s".into())
                 .resume(Some(&anchor), budget)
@@ -2403,7 +2593,7 @@ mod tests {
         for n in 0..made {
             last = write(&conn, &store, "acp_update", tool(&format!("c{n}"))).event_id;
         }
-        let anchor = anchor_now(last - 10);
+        let anchor = item_anchor_now(&store, last - 10);
         let mut stream = ItemStream::new(store.clone(), "s".into());
         let burst = stream.resume(Some(&anchor), usize::MAX).unwrap().unwrap();
         let ids = texts(&burst);
@@ -2517,7 +2707,7 @@ mod tests {
         let (bell, doorbell) = broadcast::channel(1);
         let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
         let mut items = ItemStream::new(store.clone(), "s".into());
-        let anchor = anchor_now(start.event_id);
+        let anchor = item_anchor_now(&store, start.event_id);
         tokio::spawn(async move { items.run(Some(&anchor), doorbell, &tx).await });
         // Live first: a ring for the session is followed.
         bell.send(write(&conn, &store, "acp_update", tool("c0"))).unwrap();
@@ -2673,5 +2863,195 @@ mod tests {
             "{message}"
         );
         assert!(rung.elapsed() < quick, "sent after {:?}", rung.elapsed());
+    }
+
+    /// A subagent's updates (Grok, ACP v1: the child's session id, no
+    /// `messageId`) fold the same whether the live stream reads them or the
+    /// index builds the page from storage: the same ids, the same text,
+    /// the same `subagent`. The root's reply stays whole around the
+    /// child's text.
+    #[test]
+    fn the_stream_and_the_index_label_a_childs_items_the_same() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "session_started",
+            serde_json::json!({"kind": "session_started", "request_id": "r", "agent_session_id": "a"}),
+        );
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": [{"type": "text", "text": "go"}]}),
+        );
+        let chunk = |session: &str, text: &str| {
+            serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        };
+        let mut child_tool = tool("c1");
+        child_tool["payload"]["sessionId"] = serde_json::json!("sub");
+        for body in [
+            chunk("a", "root "),
+            chunk("sub", "child "),
+            chunk("a", "goes on"),
+            child_tool,
+            tool("c1"),
+            chunk("sub", "child again"),
+        ] {
+            write(&conn, &store, "acp_update", body);
+        }
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        for event in store.events_between("s", 0, i64::MAX, u32::MAX).unwrap() {
+            stream.apply(&event).unwrap();
+        }
+        let live: Vec<Item> = stream.fold.take();
+        assert!(store.catch_up("s").unwrap().done);
+        let mut indexed = store.entries_before("s", None, u32::MAX).unwrap();
+        indexed.reverse();
+        let shape = |item: &Item| {
+            (
+                item.id.clone(),
+                item.subagent.clone(),
+                match &item.body {
+                    hennery_view::Body::Message(t) => t.text.clone(),
+                    hennery_view::Body::ToolCall(c) => format!("tool {}", c.tool_call_id),
+                    hennery_view::Body::UserTurn { .. } => "prompt".into(),
+                    other => format!("{other:?}"),
+                },
+            )
+        };
+        let live: Vec<_> = live.iter().map(shape).collect();
+        let indexed: Vec<_> = indexed.iter().map(|e| shape(&e.item)).collect();
+        assert_eq!(live, indexed);
+        let texts: Vec<_> = live
+            .iter()
+            .map(|(_, sub, text)| (sub.as_deref(), text.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (None, "prompt"),
+                (None, "root goes on"),
+                (Some("sub"), "child "),
+                (Some("sub"), "tool c1"),
+                (None, "tool c1"),
+                (Some("sub"), "child again"),
+            ]
+        );
+        assert_ne!(live[3].0, live[4].0, "the child's call is not the root's");
+        // A second batch after a resume under a new id: the stream goes on
+        // from where it stood, the index from its state, both with the
+        // root set changed between the batches.
+        write(
+            &conn,
+            &store,
+            "session_started",
+            serde_json::json!({"kind": "session_started", "request_id": "r2", "agent_session_id": "b"}),
+        );
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t2", "content": [{"type": "text", "text": "more"}]}),
+        );
+        for body in [
+            chunk("b", "new root "),
+            chunk("sub", "child still"),
+            chunk("b", "speaks"),
+        ] {
+            write(&conn, &store, "acp_update", body);
+        }
+        for event in store.events_between("s", stream.cursor, i64::MAX, u32::MAX).unwrap() {
+            stream.apply(&event).unwrap();
+        }
+        let live: Vec<_> = stream.fold.take().iter().map(shape).collect();
+        assert!(store.catch_up("s").unwrap().done);
+        let mut indexed = store.entries_before("s", None, u32::MAX).unwrap();
+        indexed.reverse();
+        let indexed: Vec<_> = indexed
+            .iter()
+            .filter(|e| e.item.turn_id.as_deref() == Some("t2"))
+            .map(|e| shape(&e.item))
+            .collect();
+        assert_eq!(live, indexed);
+        let texts: Vec<_> = live
+            .iter()
+            .map(|(_, sub, text)| (sub.as_deref(), text.as_str()))
+            .collect();
+        assert_eq!(
+            texts,
+            [
+                (None, "prompt"),
+                (None, "new root speaks"),
+                (Some("sub"), "child still")
+            ]
+        );
+    }
+
+    /// The review's round 2, P1: a stream resumed with an anchor from
+    /// before the session's index was built again (a root learnt late) is
+    /// told `resync_required`, since the entries the client holds may
+    /// read differently now; the page it reads then gives an anchor the
+    /// next connection resumes from, and that one streams on.
+    #[tokio::test(start_paused = true)]
+    async fn a_stream_resumed_from_before_a_rebuild_resyncs_and_the_next_connection_goes_on() {
+        let (_dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": [{"type": "text", "text": "go"}]}),
+        );
+        let chunk = |session: &str, text: &str| {
+            serde_json::json!({"kind": "acp_update", "indexed": {}, "payload": {"sessionId": session,
+                "update": {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}}}})
+        };
+        write(&conn, &store, "acp_update", chunk("sub", "was the root's"));
+        let anchor_of = |page: &str| {
+            let page: ItemPage = serde_json::from_str(page).unwrap();
+            anchor(&page.epoch, page.revision)
+        };
+        let page = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        let old = anchor_of(&page);
+        assert!(
+            ItemStream::new(store.clone(), "s".into())
+                .resume(Some(&old), usize::MAX)
+                .unwrap()
+                .is_some(),
+            "the page's anchor resumes while the index stands"
+        );
+        // The root learnt late: the index is built again.
+        store.reset_index("s").unwrap();
+        assert!(
+            ItemStream::new(store.clone(), "s".into())
+                .resume(Some(&old), usize::MAX)
+                .unwrap()
+                .is_none(),
+            "an anchor from before the rebuild is resync_required"
+        );
+        // The client reads a page and connects with its anchor: no loop.
+        let page = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        let fresh = anchor_of(&page);
+        let (bell, doorbell) = broadcast::channel(10);
+        let (tx, mut rx) = Outbox::new(QUEUE_BYTES);
+        let mut stream = ItemStream::new(store.clone(), "s".into());
+        let run_anchor = fresh.clone();
+        let task = tokio::spawn(async move { stream.run(Some(&run_anchor), doorbell, &tx).await });
+        tokio::task::yield_now().await;
+        let event = write(&conn, &store, "acp_update", chunk("sub", " and goes on"));
+        bell.send(event).unwrap();
+        let sent = item(&mut rx).await;
+        assert!(
+            sent.contains("and goes on") && !sent.contains("resync_required"),
+            "{sent}"
+        );
+        // And the stream's own anchor resumes too.
+        let resumed = ItemStream::new(store.clone(), "s".into())
+            .resume(Some(&fresh), usize::MAX)
+            .unwrap();
+        assert!(resumed.is_some(), "the fresh anchor resumes");
+        drop(rx);
+        task.await.unwrap().unwrap();
     }
 }

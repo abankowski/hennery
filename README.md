@@ -45,8 +45,9 @@ What works:
   To schedule a single follow-up yourself, choose **Continue after reset**
   when the agent reports a reset time, or **Continue later** to set a local time.
   The collector queues one follow-up, so you can close the browser. Edit or
-  remove it in the queue. Later messages wait behind it. The host must be
-  available to run the turn.
+  remove it in the queue. A new message from you or an external client replaces
+  it and runs at once; if you edited it, your version runs first. The host must
+  be available to run the turn.
 - **Parent/child sessions.** Let a session delegate work to children, receive
   their reports and answer their questions, with operator oversight.
 - **Phone answers.** Enable Web Push in **Settings** to open a waiting question
@@ -854,6 +855,30 @@ the default place, give `--data-dir <dir>` right after `admin`.
   <!-- check: reset-public-url -->
   ```sh
   hennery admin reset-public-url https://hennery.example
+  ```
+
+- **Turns without a token count** from 0.18.1 to 0.19.0: a Codex (or Claude
+  over ACP v2) turn whose Usage panel says "No token counts were reported"
+  can be counted from the events the collector kept. Stop the collector
+  first (the command refuses while one answers on the admin socket, and
+  `--write` is refused by the database's writer lock while any collector
+  has it open), copy `hennery.db`,
+  `hennery.db-wal` and `hennery.db-shm` from the data directory somewhere
+  safe, then preview: nothing is written, no byte of the database or its
+  WAL changes (SQLite may create or rewrite its `-shm` index beside a WAL,
+  as for any reader). Then run it again with `--write`. A second run adds nothing. The idle's own
+  count is used where it exists; a turn without one gets the sum of its
+  model calls, marked approximate (`~`) in the panel, which may be low for
+  an interrupted turn. `--session <id>` limits it to one session; for a
+  collector not in the default place, give `--data-dir <dir>`. A Claude
+  session run through your own `claude` CLI, with no turn counted at all,
+  is read as if run through claude-agent-acp's: its quota count is taken
+  as the turn's, which the collector itself would not have done.
+
+  <!-- check: recount-usage -->
+  ```sh
+  hennery collector recount-usage
+  hennery collector recount-usage --write
   ```
 
 ## Licence

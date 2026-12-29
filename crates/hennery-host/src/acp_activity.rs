@@ -22,7 +22,11 @@ struct Work {
 #[derive(Debug, Default)]
 pub struct Activity {
     foreground_busy: bool,
+    /// Grok's command tasks (`grok_background_tasks` rows of kind terminal).
     grok_tasks: BTreeSet<String>,
+    /// Grok's background subagents and the wakes it owes after them, with
+    /// their 15-minute ceiling (Grok usage design 2026-12-27).
+    pub(crate) grok: crate::session::grok::GrokWork,
     known: BTreeMap<Identity, Work>,
     future_busy: bool,
     early_finals: BTreeSet<Identity>,
@@ -68,6 +72,11 @@ impl Activity {
                     self.grok_tasks.clear();
                 }
                 for task in tasks {
+                    // Subagents and wakes are `GrokWork`'s: a command
+                    // snapshot (`full`) says nothing about them.
+                    if task.get("kind").is_some_and(|kind| kind != "terminal") {
+                        continue;
+                    }
                     if let Some(id) = task["id"].as_str() {
                         if task["status"] == "running" {
                             self.grok_tasks.insert(id.into());
@@ -145,6 +154,10 @@ impl Activity {
     }
 
     pub fn blocks_parking(&self) -> bool {
-        self.foreground_busy || !self.grok_tasks.is_empty() || !self.known.is_empty() || self.future_busy
+        self.foreground_busy
+            || !self.grok_tasks.is_empty()
+            || !self.grok.is_empty()
+            || !self.known.is_empty()
+            || self.future_busy
     }
 }
