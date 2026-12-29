@@ -202,6 +202,10 @@ waits behind it and its answer does not hold the wake; a turn that
 started background subagents is `incomplete` and unpriced. The second
 probe's nine turns are replayed in `the_probe_sequence_counts_each_of_nine_turns_once`
 on both the host and the collector side.
+A subagent's turn that ends after the ceiling gave it up is pinned offline
+only (`a_subagents_turn_after_the_ceiling_is_its_own_and_never_the_roots`,
+`a_grok_subagents_count_after_the_ceiling_is_the_subagents_not_the_roots`):
+no probe has produced one, since Grok reports progress every 6–10 s.
 
 Before a release that changes any of these paths, the operator runs one real
 Grok session with a background subagent on a scratch host and confirms the
