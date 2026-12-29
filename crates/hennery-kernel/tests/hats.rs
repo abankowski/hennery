@@ -320,6 +320,19 @@ fn a_path_resolves_through_its_hosts_rules_to_a_hat() {
     );
     // Another host: its own default hat, none of host-1's rules.
     hosts.update_host("host-2", None, Some(&secret)).unwrap();
+    // The hats a session on each host can get: its default and its rules'.
+    let mut by_host = hosts.hats_by_host().unwrap();
+    by_host.values_mut().for_each(|hats| hats.sort());
+    let mut all = vec![personal.clone(), acme.clone(), secret.clone()];
+    all.sort();
+    assert_eq!(
+        by_host,
+        [
+            ("host-1".to_string(), all),
+            ("host-2".to_string(), vec![secret.clone()])
+        ]
+        .into()
+    );
     assert_eq!(
         resolved("host-2", "/p/acme/x"),
         Resolution {
