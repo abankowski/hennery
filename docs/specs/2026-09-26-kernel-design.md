@@ -628,8 +628,8 @@ asked for, so neither the index nor the agent sees it. `PUT` needs step-up
 (§3.4) and a hat frozen for its purge takes none (409 `hat_purging`); the row
 goes with the hat's (`ON DELETE CASCADE`).
 
-**Host list.** `hat_hosts(owner_id, hat_id, host_id)` holds the only hosts a
-hat may be used on; no row is every host, the default. `PUT
+**Host list.** `hat_hosts(owner_id, hat_id, host_id)` (schema component
+`hat_hosts`) holds the only hosts a hat may be used on; no row is every host, the default. `PUT
 /api/hats/{id}/hosts` (step-up) replaces the list, at least one paired host,
 or lifts it with `null`; `HatItem.allowed_host_ids` tells it. The kernel keeps
 one invariant: no host's default hat or path rule names a hat that is not

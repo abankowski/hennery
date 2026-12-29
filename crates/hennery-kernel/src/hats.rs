@@ -30,6 +30,23 @@ pub const MAX_RULES: usize = 256;
 /// The longest path accepted, in bytes: Linux's `PATH_MAX`.
 pub const MAX_PATH: usize = 4096;
 
+/// The schema component of the hats' host lists, beside the kernel's own
+/// (`schema::COMPONENT`): a binary that does not know it leaves it be.
+pub const HOSTS_COMPONENT: &str = "hat_hosts";
+
+/// Its migrations: the hosts a hat may be used on (kernel spec §5.1). A hat
+/// with no row may be used on every host. `Hosts` keeps every host's rules
+/// and default hat within these rows.
+pub const HOSTS_MIGRATIONS: &[&str] = &["
+    CREATE TABLE hat_hosts (
+        owner_id TEXT NOT NULL,
+        hat_id TEXT NOT NULL,
+        host_id TEXT NOT NULL,
+        PRIMARY KEY (owner_id, hat_id, host_id),
+        FOREIGN KEY (hat_id, owner_id) REFERENCES hats(id, owner_id) ON DELETE CASCADE,
+        FOREIGN KEY (host_id, owner_id) REFERENCES hosts(id, owner_id) ON DELETE CASCADE);
+"];
+
 /// The `settings` key naming the hat a newly paired host gets (plan 5a
 /// decision 2).
 pub(crate) const DEFAULT_HAT_KEY: &str = "default_hat_id";
@@ -675,7 +692,7 @@ impl Hosts {
             for host_id in host_ids.iter().collect::<BTreeSet<_>>() {
                 let added = tx.execute(
                     "INSERT INTO hat_hosts(owner_id, hat_id, host_id)
-                     SELECT owner_id, ?2, id FROM hosts WHERE owner_id = ?1 AND id = ?3 AND revoked_at IS NULL",
+                     SELECT ?1, ?2, id FROM hosts WHERE owner_id = ?1 AND id = ?3 AND revoked_at IS NULL",
                     params![owner, hat_id, host_id],
                 )?;
                 if added == 0 {
