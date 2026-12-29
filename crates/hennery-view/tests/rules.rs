@@ -1840,6 +1840,45 @@ fn an_unmarked_update_under_another_session_id_is_the_roots() {
     assert_eq!(subagent_of(&items[0]), None);
 }
 
+/// A notice from a subagent's session is the subagent's: shown, named as
+/// its own, and it cuts the child's text, never the root's message.
+#[test]
+fn a_childs_notice_is_the_childs_and_leaves_the_roots_message_whole() {
+    let said = |id, title: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "notice", "severity": "error", "title": title}),
+        )
+    };
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            child(chunk(2, "agent_message_chunk", "[child] "), "sub"),
+            child(said(3, "the child's limit"), "sub"),
+            chunk(4, "agent_message_chunk", "goes on"),
+            child(chunk(5, "agent_message_chunk", "[after]"), "sub"),
+            said(6, "the root's limit"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "message", "marker", "message", "marker"]);
+    assert_eq!(text(&items[0]), "root goes on");
+    let notices: Vec<_> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            Body::Marker(marker) => Some((marker.marker, marker.text.as_deref(), subagent_of(item))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            (MarkerKind::Notice, Some("the child's limit"), Some("sub")),
+            (MarkerKind::Notice, Some("the root's limit"), None),
+        ]
+    );
+}
+
 /// Two subagents at once: each has its own run, and each run is whole.
 #[test]
 fn two_children_keep_their_own_runs() {
