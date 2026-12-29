@@ -10,18 +10,19 @@ use crate::{
     store::Store,
 };
 use anyhow::{Result, ensure};
-use hennery_kernel::secret::unix_now;
+use hennery_kernel::secret::{sha256_hex, unix_now};
 use hennery_proto::rest::{QueuedPrompt, StoredBlock};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
 
 /// `external_operations.digest` of a continuation; an admitted operation has a
-/// hash there. Its `request_key_hash` names the turn it continues, which is
-/// what makes it the only one of that turn, and is no hash a client can send.
+/// hash there. Its `request_key_hash` comes from the turn it continues, which is
+/// what makes it the only one of that turn, and is no hash a client can send. It
+/// outlives a deleted session, so the turn is only in it as a hash.
 const CONTINUATION: &str = "continuation";
 
 fn key(turn: &str) -> String {
-    format!("continuation:{turn}")
+    format!("continuation:{}", sha256_hex(turn.as_bytes()))
 }
 
 /// Which waiting continuations a change ends.
@@ -1010,5 +1011,18 @@ mod tests {
         assert!(state.store.operator_dispatch_ready("session").unwrap());
         state.store.external_settle_operations().unwrap();
         assert_eq!(verdicts(&state), vec![("queued".into(), None)]);
+    }
+
+    #[test]
+    fn a_deleted_session_leaves_no_turn_id_in_the_receipt() {
+        let (_dir, state, identity, _) = limited();
+        let id = continuations(&state)[0].0.clone();
+        state.store.close_now("session").unwrap();
+        state.store.delete_session("session", None).unwrap();
+        let read = receipt(&state, &identity, &id);
+        assert_eq!(read["code"], "gone");
+        let key = read["request_key_hash"].as_str().unwrap();
+        let hash = key.strip_prefix("continuation:").unwrap();
+        assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
     }
 }
