@@ -35,7 +35,9 @@ pub(crate) enum Scope<'a> {
 }
 
 /// Withdraw the continuations that still wait, keeping `code` for the client.
-/// One already claimed for sending is refused by `ensure_continuation_in`.
+/// One already claimed for sending is refused by `ensure_continuation_in`,
+/// unless what it needs came back since: switching the hat off is final, so
+/// it ends every one that the host does not have.
 pub(crate) fn cancel_in(conn: &Connection, owner: &str, scope: Scope<'_>, code: &str) -> Result<usize> {
     let (id, session, client, hat) = match scope {
         Scope::Item { session, id } => (Some(id), Some(session), None, None),
@@ -45,7 +47,8 @@ pub(crate) fn cancel_in(conn: &Connection, owner: &str, scope: Scope<'_>, code: 
     };
     let ids = {
         let mut stmt = conn.prepare(
-            "SELECT o.id FROM external_operations o WHERE o.owner_id = ?1 AND o.state='queued' AND o.digest=?2
+            "SELECT o.id FROM external_operations o WHERE o.owner_id = ?1 AND o.digest=?2
+             AND (o.state='queued' OR (?6 IS NOT NULL AND o.state='running' AND o.request_id IS NULL))
              AND (?3 IS NULL OR o.id=?3) AND (?4 IS NULL OR o.session_id=?4) AND (?5 IS NULL OR o.client_id=?5)
              AND (?6 IS NULL OR EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=o.session_id AND s.hat_id=?6))",
         )?;
@@ -56,7 +59,8 @@ pub(crate) fn cancel_in(conn: &Connection, owner: &str, scope: Scope<'_>, code: 
     };
     for id in &ids {
         conn.execute(
-            "UPDATE external_operations SET state='cancelled',code=?3,args=json_object() WHERE owner_id = ?1 AND id=?2",
+            "UPDATE external_operations SET state='cancelled',code=?3,args=json_object(),turn_id=NULL,
+                 result=json_object('continues',json(json_extract(result,'$.continues'))) WHERE owner_id = ?1 AND id=?2",
             params![owner, id, code],
         )?;
         announce_in(conn, owner, id)?;
@@ -1159,5 +1163,41 @@ mod tests {
             (&json!("failed"), &json!("not_delivered"))
         );
         assert_eq!(store.external_pending().unwrap()[0].0.operation_id, newer);
+    }
+
+    #[test]
+    fn switching_off_ends_one_already_claimed_even_when_switched_on_again() {
+        for opened in [false, true] {
+            let (_dir, state, identity, first) = limited();
+            reset_passed(&state);
+            let command = if opened {
+                open(&state, "unsent")
+            } else {
+                let (command, _) = state.store.external_pending().unwrap().remove(0);
+                assert!(state.store.external_begin(&command).unwrap());
+                command
+            };
+            switch(&state, false);
+            switch(&state, true);
+            let store = &state.store;
+            let step = if opened { "prompt" } else { "start" };
+            assert!(store.external_handoff_in(&store.conn(), &command, step).is_err());
+            assert!(store.external_guard_in(&store.conn(), &command, None).is_err());
+            store.external_unsent(&command, "prompt").unwrap();
+            store
+                .external_finish(&command, "failed", Some("internal"), None)
+                .unwrap();
+            assert_eq!(verdicts(&state), cancelled("auto_continue_off"), "opened: {opened}");
+            let link = receipt(&state, &identity, &first)["result"]["continuation"].clone();
+            assert_eq!(link["turn_id"], Value::Null, "{link}");
+        }
+        // One the host has is work in progress: it runs on.
+        let (_dir, state, ..) = limited();
+        reset_passed(&state);
+        let command = open(&state, "sent");
+        let store = &state.store;
+        store.external_request_in(&store.conn(), &command, "request").unwrap();
+        switch(&state, false);
+        assert_eq!(verdicts(&state), vec![("running".into(), None)]);
     }
 }
