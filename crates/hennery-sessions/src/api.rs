@@ -1369,7 +1369,17 @@ async fn resume_with_protocol(
             | RequestError::McpUndeliverable
             | RequestError::McpSourceUnsupported
             | RequestError::HookSetsUnsupported),
-        ) => resume_not_sent(&state, &id, err),
+        ) => {
+            // A client's continuation waits for a host that went away.
+            if let (RequestError::NotConnected, Some(command)) = (&err, external.as_ref()) {
+                match state.store.unsent_continuation_resume(command) {
+                    Ok(true) => return resume_failed(err),
+                    Ok(false) => {}
+                    Err(err) => return internal(err),
+                }
+            }
+            resume_not_sent(&state, &id, err)
+        }
         // The socket task has already failed the session with the host's
         // code (`Undo::Start`).
         Err(err) => resume_failed(err),

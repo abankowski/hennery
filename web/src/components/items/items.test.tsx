@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { Item, MarkerKind, ToolContent } from '../../generated/view'
-import { ItemView } from '../Transcript'
+import Transcript, { ItemView } from '../Transcript'
 import { MARKER_LABEL } from './Marker'
 import type { ItemEnv, ItemOf } from './types'
 
@@ -276,6 +276,19 @@ describe('tool_call', () => {
   })
 })
 
+it('removes the transcript row of a cleared plan', () => {
+  const { container } = render(<Transcript items={[item('plan', { entries: [] })]} env={env} />)
+  expect(container.querySelector('.entry')).toBeNull()
+})
+
+it('renders a folded compaction with a collapsed Markdown summary', () => {
+  const { container } = show(item('compaction', { status: 'completed', summary: 'Remember **the plan**.' }))
+  const details = container.querySelector('details') as HTMLDetailsElement
+  expect(details.open).toBe(false)
+  expect(details.querySelector('summary')?.textContent).toBe('Conversation compacted')
+  expect(details.querySelector('strong')?.textContent).toBe('the plan')
+})
+
 describe('plan', () => {
   it('shows its step list', () => {
     const { container } = show(item('plan', { entries: [{ content: 'step one', status: 'in_progress' }] }))
@@ -495,6 +508,47 @@ describe('marker', () => {
   it('names a kind it does not know rather than failing', () => {
     const { container } = show(item('marker', { marker: 'from_the_future' as MarkerKind }))
     expect(container.textContent).toContain('from_the_future')
+  })
+})
+
+describe('a notice', () => {
+  const LIMIT = 'You\'ve hit your Fable limit · resets 4pm (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.'
+  const notice = (text: string, reason?: string) => show(item('marker', { marker: 'notice', reason, text })).container
+
+  it.each([
+    ['error', 'Error', 'ui-callout-fail'],
+    ['warning', 'Warning', 'ui-callout-warn'],
+    ['info', 'Notice', 'ui-callout-info'],
+    ['from_the_future', 'Notice', 'ui-callout-info'],
+    [undefined, 'Notice', 'ui-callout-info'],
+  ])('of severity %s says “%s” in words and in its colour, its text in the open', (severity, word, tone) => {
+    const container = notice(LIMIT, severity)
+    expect(container.querySelector('.notice')).toHaveClass(tone)
+    expect(container.querySelector('.notice-head')?.textContent).toMatch(new RegExp(`^${word} · `))
+    expect(container.querySelector('.notice-text')?.textContent).toBe(LIMIT)
+    expect(container.querySelector('details')).toBeNull()
+  })
+
+  it('links a web address without the punctuation after it', () => {
+    notice(LIMIT, 'error')
+    const link = screen.getByRole('link')
+    expect(link.textContent).toBe('https://claude.ai/settings/usage?from=cc_cli_limit_message')
+    expect(link).toHaveAttribute('href', 'https://claude.ai/settings/usage?from=cc_cli_limit_message')
+    expect(link).toHaveAttribute('target', '_blank')
+    expect(link).toHaveAttribute('rel', 'noopener noreferrer')
+  })
+
+  it('shows markup as text, and links nothing but plain web addresses', () => {
+    const text = '<b>x</b> **y** mcp__a__b [z](javascript:alert(1)) javascript:alert(1) data:text/html,x https://claude.ai@evil.example/ http://'
+    const container = notice(text)
+    expect(container.querySelector('.notice-text')?.textContent).toBe(text)
+    expect(container.querySelector('b, strong, a')).toBeNull()
+  })
+
+  it('keeps line breaks and shows hidden characters', () => {
+    const container = notice('title\nwhy \u202Eevil https://a.example/\u202Eb')
+    expect(container.querySelector('.notice-text')?.textContent).toBe('title\nwhy <U+202E>evil https://a.example/<U+202E>b')
+    expect(screen.getByRole('link')).toHaveAttribute('href', 'https://a.example/')
   })
 })
 

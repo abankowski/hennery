@@ -128,7 +128,7 @@ const SOURCES: &[(&str, &str, usize)] = &[
     (
         "hennery-sessions/src/acp_view.rs",
         include_str!("../../hennery-sessions/src/acp_view.rs"),
-        7,
+        8,
     ),
     (
         "hennery-sessions/src/background.rs",
@@ -211,9 +211,14 @@ const SOURCES: &[(&str, &str, usize)] = &[
         14,
     ),
     (
+        "hennery-sessions/src/usage_recount.rs",
+        include_str!("../../hennery-sessions/src/usage_recount.rs"),
+        4,
+    ),
+    (
         "hennery-sessions/src/work.rs",
         include_str!("../../hennery-sessions/src/work.rs"),
-        8,
+        7,
     ),
     (
         "hennery-sessions/src/workspaces.rs",
@@ -234,6 +239,11 @@ const SOURCES: &[(&str, &str, usize)] = &[
         "hennery-sessions/src/prompt_receipts.rs",
         include_str!("../../hennery-sessions/src/prompt_receipts.rs"),
         2,
+    ),
+    (
+        "hennery-sessions/src/external_continuation.rs",
+        include_str!("../../hennery-sessions/src/external_continuation.rs"),
+        11,
     ),
     (
         "hennery-sessions/src/external_steering.rs",

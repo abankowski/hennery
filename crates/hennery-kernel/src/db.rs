@@ -237,6 +237,14 @@ pub fn migrate_component(conn: &mut Connection, component: &str, migrations: &[&
 pub fn kernel_owner(conn: &mut Connection) -> Result<String> {
     migrate_component(conn, crate::schema::COMPONENT, crate::schema::MIGRATIONS)?;
     crate::hosts::Hosts::migrate_launcher(conn)?;
+    stored_owner(conn)
+}
+
+/// The database's owner as stored, without migrating: the oldest row of
+/// `owners`, the same row `kernel_owner` returns. For a reader of a
+/// database already at this version that must not write (the collector's
+/// `recount-usage` preview opens it read-only).
+pub fn stored_owner(conn: &Connection) -> Result<String> {
     conn.query_row("SELECT id FROM owners ORDER BY created_at, id LIMIT 1", [], |r| {
         r.get(0)
     })

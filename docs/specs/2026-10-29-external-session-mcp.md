@@ -364,10 +364,12 @@ the same key and arguments returns the same operation/session/turn; changing
 arguments conflicts. A lost HTTP response does not cancel accepted work.
 Acceptance is not launch or turn completion: poll the operation, then read the
 transcript. A running command interrupted by collector restart becomes
-delivery_unknown and is never blindly resent. Existing turn/attach facts may
+delivery_unknown and is never blindly resent. A prompt proven not handed to the
+host returns to the queue with its text. Existing turn/attach facts may
 later establish completion. Reusing the key cannot launch a second copy.
 
-Workers run at most four commands concurrently. Each client can retain 4096
+Workers run at most four commands concurrently, of which at most two are
+continuations after a usage limit. Each client can retain 4096
 operation receipts, with at most 32 pending operations and 1 MiB queued payload;
 new admission fails at a bound rather than silently expiring deduplication.
 Each client has a live-session capacity chosen by the operator at consent
@@ -396,6 +398,49 @@ steering target. A permission request stays with the operator. If an attempted s
 delivery remains unknown, later external prompts to that session stay queued
 until a definitive host fact arrives. An edit or withdrawal is possible only
 before handoff. Replay the original key to read the same receipt.
+
+### Continuing after a usage limit
+
+When a usage limit with a reported reset ends a turn that a client's prompt
+opened, and **Auto continue** is on in the session's hat, the collector
+schedules one continuation for the reset. It is an operation of that same
+client, never operator input: the hat's switch and the client's session control
+consent together permit it, there is no separate consent.
+
+- The stopped operation stays `completed` with outcome `failed`. Its
+  `result.continuation` has the continuation's `operation_id`, `state`, `code`,
+  `scheduled_at` and, once sent, `turn_id` and `outcome`. Do not send a second
+  prompt to continue the work.
+- The continuation is listed by `session_queue` and read by `operation_get` and
+  `session_wait` like any operation; `continues` names the operation and turn it
+  follows. `operation_cancel` withdraws it. It cannot be edited
+  (`not_editable`): send a prompt instead.
+- A newer prompt, from the operator or any client, replaces it and runs at once.
+  A message from another session does neither.
+- Grant, hat, host and switch are checked while it waits, when its turn opens
+  and at the handoff. It then ends as `cancelled` with a code: `superseded`,
+  `auto_continue_off`, `grant_changed`, `hat_changed`, `host_revoked`,
+  `session_closed`, `client_cancelled` or `operator_cancelled`. Switching
+  **Auto continue** off is final for every continuation the host does not have
+  yet, also when it is switched on again at once.
+- An offline host is waited for, and a session parked by hand waits until it is
+  resumed. A session parked for being idle is resumed for it, once. A resume the
+  host never had leaves the session parked and the continuation waiting. If the
+  host refuses the resume, or had it and is back without the session, the session
+  is `failed` and the continuation ends as `failed` with `resume_failed`; it is
+  not tried again, also when somebody resumes the session, so then send a prompt. A start that the host
+  reports before that lets it go on.
+- Continuations of one host are sent one at a time. A host that does not answer
+  is asked again after four timeouts (a minute), and holds up neither other hosts
+  nor the clients' own operations.
+- One stop has at most one continuation, also across collector restarts. An
+  uncertain delivery is `delivery_unknown` and not repeated. A continuation that
+  meets a limit again is itself a stop, with a continuation of its own: there is
+  no bound on how many follow each other, as for the operator's own turns. Switch
+  **Auto continue** off, withdraw it or send a prompt to end the series.
+- It counts toward the client's pending-operation, receipt and payload bounds;
+  at a bound none is scheduled. The prompt that replaces it may take its place
+  among the pending operations.
 
 Authority is checked again at dispatch and auto-resume. Grant revocation cancels
 queued payloads; it does not claim to recall an already-handed agent action.
@@ -431,10 +476,10 @@ remain read-only. No tool can answer an agent permission request.
 | `session_answer` | Control-scoped ordinary elicitation action/content; current schema validation and durable delivery verdict. |
 | `runtime_catalog` | Scoped saved model/mode/effort catalog; `refresh:true` requires control and probes the canonical granted directory using the host’s workspace boundaries; it does not replace the operator’s saved preview. |
 | `session_config` | One attached-session config ID and string/boolean value, with requested and reported effective settings. |
-| `session_queue` | This client's active operations for a session, 50 per page; 512-byte text previews require transcript consent and report truncation. |
+| `session_queue` | This client's active operations for a session, 50 per page; 512-byte text previews require transcript consent and report truncation. `continues` marks a continuation after a usage limit, with its `scheduled_at`. |
 | `session_queue_update` | Edit a still-queued own prompt's text, retaining its FIFO position and original request-key digest; refuses after an auto-resume handoff. |
 | `operation_cancel` | Withdraw a still-queued, unhanded own command for an existing authorized session; running work or a handed auto-resume cannot be recalled. |
-| `session_usage` | Session-only runtime token/cache/context/reported-cost data; unknown values stay unknown, without family totals. The account's plan limits are `usage_limits`'s (read tools). |
+| `session_usage` | Session-only runtime token/cache/context/reported-cost data; unknown values stay unknown, without family totals. Native subagent calls of ACP v2 adapters are named apart from the turn count (`session.subagents`, `session.reports_calls`). A turn that ended without a count carries `precision: approximate` (summed from its model calls) and `session.approximate` says how many turns and tokens of the total are such. The account's plan limits are `usage_limits`'s (read tools). |
 | `session_update` | Title override/reset, sidebar pin and idle hold; never hat reassignment. |
 | `session_clone` | Fresh standalone session using the source's reported settings snapshotted at admission; no history, native identity or family inheritance. |
 | `attachment_upload_begin` | Reserve an upload with declared MIME, size and SHA-256. |

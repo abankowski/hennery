@@ -272,6 +272,14 @@
 .marker { margin:0 0 22px; }
 .marker .divider { margin-bottom:4px; }
 .marker-when { font-weight:500; color:var(--fg-quiet); }
+.notice { margin:0 0 18px; }
+.notice > div { min-width:0; }
+.notice .notice-head { font-size:12px; line-height:16px; color:var(--hn-fg-3); }
+.notice > svg { margin-top:1px; color:var(--hn-accent-fg); }
+.notice.ui-callout-fail > svg,.notice.ui-callout-fail .notice-head { color:var(--st-fail-fg); }
+.notice.ui-callout-warn > svg,.notice.ui-callout-warn .notice-head { color:var(--st-warn-fg); }
+.notice .notice-text { margin-top:2px; font-size:14px; line-height:20px; white-space:pre-wrap; overflow-wrap:anywhere; }
+.notice a { color:inherit; text-decoration:underline; }
 .marker-text summary, .unrec summary { cursor:pointer; font-size:12.5px; color:var(--fg-muted); }
 .marker-text pre { white-space:pre-wrap; overflow-wrap:anywhere; font-family:var(--font-mono); font-size:12px; background:var(--surface-2); border:1px solid var(--border); border-radius:var(--r-sm); padding:9px 12px; margin:6px 0 0; }
 .unrec { margin:0 0 22px; }
@@ -622,6 +630,14 @@ li.q-opt-reject { border-color:var(--st-attn); color:var(--st-attn); }
 .session-resume-menu .session-menu-list { top:auto; bottom:calc(100% + 6px); }
 
 /* Native ACP associations and messages carry provider IDs, not app links. */
+/* A subagent's entry: the chip above it names the subagent (the title of
+   its entry, else "Subagent"), in the background-work tokens, and the
+   entry is set in from the start edge so the root's reply reads apart. */
+.entry-subagent { border-left:2px solid var(--st-background-bg); padding-left:10px; margin-left:-12px; }
+.subagent-tag { display:inline-flex; align-items:center; gap:5px; margin:0 0 6px; padding:2px 8px; border-radius:var(--radius-full); font:500 12px var(--font-display); color:var(--st-background-fg); background:var(--st-background-bg); max-width:100%; }
+.subagent-tag-title { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.subagent-tag-n { flex-shrink:0; }
+@media(max-width:767px) { .entry-subagent { margin-left:-8px; padding-left:6px; } }
 .native-event { min-width:0; margin:0 0 16px; border:1px solid var(--border); border-radius:var(--r-sm); background:var(--surface-2); }
 .native-event > summary { cursor:pointer; padding:10px 12px; font-size:13px; overflow-wrap:anywhere; }
 .native-event > summary > span { margin-right:9px; }

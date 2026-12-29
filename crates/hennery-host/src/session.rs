@@ -7,7 +7,7 @@
 //! park, close). The ACP connection runs in a task of its own, so a dead
 //! adapter never takes the actor's teardown down with it.
 
-mod grok;
+pub(crate) mod grok;
 
 use crate::acp_driver::Driver as ConnectionTo;
 use crate::adapter::{Adapter, ExitInfo, KILL_GRACE, scrub};
@@ -84,6 +84,8 @@ pub const CONFIG_TIMEOUT: Duration = Duration::from_secs(15);
 /// Update kinds a `session/load` replays as history: dropped while the load
 /// is outstanding (ACP core §4.5).
 const HISTORY_KINDS: &[&str] = &[
+    // A past model call's count (ACP v2) belongs to a turn already counted.
+    "token_usage",
     "user_message_chunk",
     "agent_message_chunk",
     "agent_thought_chunk",
@@ -1552,17 +1554,18 @@ impl Actor {
                 // update kinds this build does not know (ACP core §2.4).
                 .on_receive_notification(
                     async move |msg: UntypedMessage, _cx| {
-                        let payload = if msg.method == "session/update" {
-                            Some(msg.params)
+                        let payloads: Vec<Value> = if msg.method == "session/update" {
+                            vec![msg.params]
                         } else if let Some(inbound) = quota_push(&msg.method, &msg.params) {
                             let _ = updates_tx.send(inbound);
-                            None
+                            Vec::new()
                         } else if is_grok {
-                            grok::notification(&msg.method, &msg.params)
+                            let mut activity = handler_activity.lock().expect("activity lock");
+                            grok::project(&mut activity.grok, &msg.method, &msg.params, Instant::now())
                         } else {
-                            None
+                            Vec::new()
                         };
-                        if let Some(payload) = payload {
+                        for payload in payloads {
                             if handler_driver.get().and_then(ConnectionTo::root_session).as_deref()
                                 == payload["sessionId"].as_str()
                             {
@@ -1831,6 +1834,7 @@ impl Actor {
             let cancel_at = turn.as_ref().and_then(|t| t.cancel_deadline);
             let out_at = configs.out.as_ref().and_then(|out| out.deadline);
             let orphan_at = configs.orphan.as_ref().and_then(|orphan| orphan.drop_after);
+            let grok_at = activity.lock().expect("activity lock").grok.next_deadline();
             tokio::select! {
                 // Biased: adapter output already received is emitted before
                 // the prompt reply it preceded on the wire (every arm that
@@ -1946,6 +1950,9 @@ impl Actor {
                         self.emit(SessionBody::TurnStarted { request_id, turn_id: turn_id.clone() });
                         let reply = conn.send_request(PromptRequest::new(agent_session.clone(), blocks)).block_task();
                         turn = Some(Turn { id: turn_id, reply: Box::pin(reply), cancel_deadline: None });
+                        if conn.billing_advertised() {
+                            activity.lock().expect("activity lock").grok.prompt_sent();
+                        }
                     }
                     Some(SessionCmd::Cancel { request_id, turn_id }) => match turn.as_mut() {
                         Some(running) if running.id == turn_id => {
@@ -2022,12 +2029,23 @@ impl Actor {
                     match result {
                         // The adapter explicitly reports cancellation and refusal.
                         Ok(response) => {
-                            let outcome = prompt_outcome(&response);
-                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), None, crate::usage::from_response(&response, profile));
+                            let (outcome, error) = answered(&response, cancelling, conn.limit_stop());
+                            if error.is_some() {
+                                conn.confirm_limit();
+                            }
+                            let grok = conn.billing_advertised();
+                            if grok {
+                                let raw = serde_json::to_value(&response).ok();
+                                activity.lock().expect("activity lock").grok.prompt_answered(raw.as_ref());
+                            }
+                            self.end_turn_with_usage(ended.id, outcome, stop_reason(&response), error, crate::usage::from_response(&response, profile, grok));
                             self.probe_git(&probe_cwd, false);
                             self.probe_quota(&conn);
                         }
                         Err(err) => {
+                            if conn.billing_advertised() {
+                                activity.lock().expect("activity lock").grok.prompt_answered(None);
+                            }
                             #[cfg(feature = "test-hooks")]
                             if let Some(hooks) = &self.options.test_hooks {
                                 hooks.hold_if_armed(test_hooks::HoldAt::PromptErrored).await;
@@ -2098,6 +2116,15 @@ impl Actor {
                 _ = cancel_deadline(cancel_at) => {
                     let unanswered = turn.take().expect("a deadline implies a turn");
                     return self.stop_after_unanswered_cancel(&mut adapter, &mut updates, unanswered, &mut configs).await;
+                }
+                // A Grok subagent or wake without a signal for 15 minutes is
+                // given up: its row says `unknown`, and it holds the session
+                // no longer (Grok usage design 2026-12-27).
+                _ = cancel_deadline(grok_at) => {
+                    let payloads = activity.lock().expect("activity lock").grok.expire(&agent_session.to_string(), Instant::now());
+                    for payload in payloads {
+                        self.emit(self.live_update(payload, turn.as_ref().map(|t| t.id.as_str())));
+                    }
                 }
                 // Never with a question open, in a turn or not: it has no
                 // timeout (ACP core §4.6).
@@ -2678,7 +2705,8 @@ impl Actor {
     /// `config_option_update` (the agent changed its own config, e.g. left
     /// plan mode) replaces the catalogue and carries its extracts.
     fn live_update(&self, payload: Value, turn: Option<&str>) -> SessionBody {
-        let mut body = update(payload, turn);
+        let root = self.agent_session_id.lock().expect("agent session id lock").clone();
+        let mut body = update(payload, turn, root.as_deref());
         if let SessionBody::AcpUpdate { indexed, payload } = &mut body {
             let mut normalized = payload.clone();
             if let Some(update) = normalized.get_mut("update") {
@@ -3641,8 +3669,12 @@ fn catalogue_extracts(options: &[SessionConfigOption]) -> Indexed {
 /// before the start was announced, or replayed by `session/load`. Unlike
 /// the catalogue (P-13), they are the adapter's current state, and they are
 /// emitted in wire order, so the latest wins (plan 6b decision 2).
-fn update(payload: Value, turn: Option<&str>) -> SessionBody {
-    let (title, commands) = state_extracts(&payload);
+fn update(payload: Value, turn: Option<&str>, root: Option<&str>) -> SessionBody {
+    let (title, commands) = if of_root(&payload, root) {
+        state_extracts(&payload)
+    } else {
+        (None, None)
+    };
     SessionBody::AcpUpdate {
         indexed: Indexed {
             turn_id: turn.map(str::to_string),
@@ -3658,11 +3690,25 @@ fn update(payload: Value, turn: Option<&str>) -> SessionBody {
 /// replayed by a load, or sent while the start ran. Marked `early`, so the
 /// collector lets its title only fill an empty one (plan 6b decision 2).
 fn early_update(payload: Value) -> SessionBody {
-    let mut body = update(payload, None);
+    let mut body = update(payload, None, None);
     if let SessionBody::AcpUpdate { indexed, .. } = &mut body {
         indexed.early = true;
     }
     body
+}
+
+/// Whether an update is the root session's: its `sessionId` is the one
+/// the adapter gave the session, or either is unknown (an early update, a
+/// payload without one). A subagent's update (Grok 1.0.116 streams a
+/// child's `session_info_update` and `available_commands_update` on the
+/// root's connection under the child's id; codex-acp and claude-agent-acp
+/// over ACP v2 do the same) is not: its title and commands are the
+/// child's, never the session's (design 2026-12-27, ruling 1).
+fn of_root(payload: &Value, root: Option<&str>) -> bool {
+    match (payload["sessionId"].as_str(), root) {
+        (Some(session), Some(root)) => session == root,
+        _ => true,
+    }
 }
 
 /// The `title` and `commands` extracts (ACP core §3.2) of a
@@ -3713,6 +3759,15 @@ fn prompt_outcome(response: &PromptResponse) -> TurnOutcome {
     }
 }
 
+/// How an answered turn ended, and its error. `limit` is the usage limit the
+/// adapter reported beside a plain `end_turn` (`limit_stop`).
+fn answered(response: &PromptResponse, cancelling: bool, limit: Option<String>) -> (TurnOutcome, Option<String>) {
+    match limit {
+        Some(error) if !cancelling && response.stop_reason == StopReason::EndTurn => (TurnOutcome::Failed, Some(error)),
+        _ => (prompt_outcome(response), None),
+    }
+}
+
 fn stop_reason(response: &PromptResponse) -> Option<String> {
     serde_json::to_value(response.stop_reason)
         .ok()
@@ -3746,6 +3801,25 @@ fn parse_prompt(content: Vec<Value>) -> Result<Vec<ContentBlock>, String> {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_limit_fails_only_a_turn_that_ended_by_itself() {
+        use super::{PromptResponse, StopReason, TurnOutcome, answered};
+
+        let end = |reason, cancelling, limit: Option<&str>| {
+            answered(&PromptResponse::new(reason), cancelling, limit.map(str::to_owned))
+        };
+        let limit = Some("limit");
+        assert_eq!(
+            end(StopReason::EndTurn, false, limit),
+            (TurnOutcome::Failed, Some("limit".into()))
+        );
+        assert_eq!(end(StopReason::EndTurn, false, None), (TurnOutcome::Completed, None));
+        // The operator asked for this end, whatever the adapter answered.
+        assert_eq!(end(StopReason::EndTurn, true, limit), (TurnOutcome::Completed, None));
+        assert_eq!(end(StopReason::Cancelled, false, limit), (TurnOutcome::Cancelled, None));
+        assert_eq!(end(StopReason::Refusal, false, limit), (TurnOutcome::Failed, None));
+    }
+
+    #[test]
     fn prompt_refusal_is_a_failed_turn() {
         use super::{PromptResponse, StopReason, TurnOutcome, prompt_outcome};
 
@@ -3767,6 +3841,8 @@ mod tests {
     fn v2_resume_preserves_current_state_and_live_updates_after_replay_boundary() {
         let mut replay = super::Replay::default();
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"agent_message","messageId":"old","content":[]}}));
+        // A past model call's count is history too, not an unknown kind.
+        replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"token_usage","usage":{"totalTokens":5,"inputTokens":2,"outputTokens":3}}}));
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"replay_complete"}}));
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"state_update","state":"idle","background":[{"type":"terminal","terminalId":"active"}]}}));
         replay.observe(serde_json::json!({"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","messageId":"new","content":{"type":"text","text":"live"}}}));
@@ -3952,12 +4028,55 @@ mod tests {
         assert_eq!(cut.chars().count(), MAX_QUESTION_TITLE);
     }
 
+    /// A subagent's `session_info_update` and `available_commands_update`
+    /// (under the child's session id on the root's connection) carry no
+    /// title or commands extract: they are the child's, not the session's.
+    /// The root's do, and so does an update whose session or whose root
+    /// is unknown.
+    #[test]
+    fn a_childs_title_and_commands_are_not_the_sessions() {
+        let title = |session: &str| serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "session_info_update", "title": "Scout's work"}});
+        let commands = |session: &str| {
+            serde_json::json!({"sessionId": session, "update": {"sessionUpdate": "available_commands_update",
+                "availableCommands": [{"name": "review", "description": "Review the diff"}]}})
+        };
+        let extracts = |body: SessionBody| match body {
+            SessionBody::AcpUpdate { indexed, .. } => (indexed.title, indexed.commands.map(|c| c.len())),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(
+            extracts(update(title("root"), None, Some("root"))),
+            (Some("Scout's work".into()), None)
+        );
+        assert_eq!(extracts(update(title("sub"), None, Some("root"))), (None, None));
+        assert_eq!(extracts(update(commands("root"), None, Some("root"))), (None, Some(1)));
+        assert_eq!(extracts(update(commands("sub"), None, Some("root"))), (None, None));
+        // The root unknown (an early update): the extract is taken, as before.
+        assert_eq!(
+            extracts(update(title("sub"), None, None)),
+            (Some("Scout's work".into()), None)
+        );
+        assert_eq!(
+            extracts(early_update(title("sub"))),
+            (Some("Scout's work".into()), None)
+        );
+        // A payload without a session id is not the root's to judge, and
+        // the typed parse of the notification needs one: no extract, as
+        // before this change.
+        let mut without = title("root");
+        without.as_object_mut().unwrap().remove("sessionId");
+        assert_eq!(extracts(update(without, None, Some("root"))), (None, None));
+    }
+
     /// A boolean would be discarded by the adapter's schema validator,
     /// which looks exactly like not advertising it (P-19).
     #[test]
     fn form_elicitation_is_advertised_as_an_object() {
         let advertised = serde_json::to_value(client_capabilities()).unwrap();
         assert_eq!(advertised["elicitation"], serde_json::json!({"form": {}}));
+        // Not announced over v1: the adapters then keep `usage` in their
+        // prompt response and send no `token_usage`.
+        assert!(advertised.pointer("/session/tokenUsage").is_none());
     }
 
     /// Read raw: one option of a kind this build does not know must not

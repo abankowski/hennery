@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877 # v32.1.0
+      - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Update the pin and regenerate the adapter set
         shell: bash
         run: |
@@ -75,6 +75,14 @@ jobs:
           python3 packaging/pins_watch.py apply
           nix develop -c cargo run -p hennery-pins --locked -- lock
           nix develop -c cargo run -p hennery-pins --locked -- generate
+      # The `sessionUpdate` kinds the freshly pinned adapter packages can send,
+      # read as text from the tarballs the new manifest pins (digest-checked,
+      # in memory, nothing executed). Data for the publisher, which bounds it
+      # (copy_pin_update.py) and decides on a draft; a failed scan writes no
+      # report, and no report also means a draft.
+      - name: Scan the pinned adapters for the ACP update kinds they send
+        shell: bash
+        run: python3 -I packaging/update_kinds.py scan --report update-kinds.json
       - name: Transfer generated data to a fresh publisher runner
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -88,6 +96,7 @@ jobs:
             adapters/codex/package.json
             adapters/codex/package-lock.json
             crates/hennery-host/manifest.json
+            update-kinds.json
 
   bump:
     needs: [check, generate]
@@ -115,20 +124,29 @@ jobs:
           name: pin-update-${{ strategy.job-index }}
           path: ${{ runner.temp }}/pin-update
       # Only generated data crosses the job boundary. Never execute it here.
+      # The update-kinds report is re-serialised from a closed set of fields
+      # and characters, or dropped.
       - name: Copy only bounded pin data into the trusted checkout
-        run: python3 -I packaging/copy_pin_update.py "$RUNNER_TEMP/pin-update" "$GITHUB_WORKSPACE"
+        run: python3 -I packaging/copy_pin_update.py "$RUNNER_TEMP/pin-update" "$GITHUB_WORKSPACE" "$RUNNER_TEMP/update-kinds.json"
+      # The bounded report against this checkout's list of known update kinds
+      # (crates/hennery-view/update-kinds.json): an unknown kind, or no usable
+      # report, opens a draft whose description starts with the kinds and the
+      # steps. The bot never adds a kind to the list.
+      - name: Do the pinned adapters send only known ACP update kinds
+        id: kinds
+        run: python3 -I packaging/update_kinds.py pr-notice --report "$RUNNER_TEMP/update-kinds.json" --output "$RUNNER_TEMP/kinds-notice" >> "$GITHUB_OUTPUT"
       # The copied manifest against this checkout's verified native steering
       # list (crates/hennery-host/native-steering.json): a Claude pin outside
       # the list opens a draft whose description starts with the steering
-      # steps. The bot never adds a version to the list.
+      # steps, after the kinds notice. The bot never adds a version to the list.
       - name: Decide between a draft and a ready PR
         id: steering
-        run: python3 -I packaging/steering_pin.py pr-body --output "$RUNNER_TEMP/pr-body" >> "$GITHUB_OUTPUT"
+        run: python3 -I packaging/steering_pin.py pr-body --output "$RUNNER_TEMP/pr-body" --notice "$RUNNER_TEMP/kinds-notice" >> "$GITHUB_OUTPUT"
       - name: Commit and open the pin bump PR
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
-          DRAFT: ${{ steps.steering.outputs.draft }}
+          DRAFT: ${{ steps.steering.outputs.draft == 'true' || steps.kinds.outputs.draft == 'true' }}
         run: |
           git switch -c "$BRANCH"
           git config user.name 'github-actions[bot]'

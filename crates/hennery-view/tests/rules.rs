@@ -4,8 +4,8 @@
 use hennery_proto::frames::{PendingKind, PendingReason};
 use hennery_proto::rest::{EventDto, PendingItem, PendingState, StoredBlock};
 use hennery_view::cap::{
-    GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES, PLAN_MAX_ENTRIES,
-    RAW_MAX_BYTES, TEXT_MAX_BYTES,
+    GROUP_MAX_BYTES, GROUP_MAX_ITEMS, GROUP_MAX_QUESTIONS, ID_MAX_BYTES, LABEL_MAX_BYTES, NOTE_MAX_BYTES,
+    PLAN_MAX_ENTRIES, RAW_MAX_BYTES, TEXT_MAX_BYTES,
 };
 use hennery_view::{Body, Fold, Item, Marker, MarkerKind, Pairing, PairingKind, Question, Request, fold};
 use serde_json::{Value, json};
@@ -471,7 +471,7 @@ fn a_plan_keeps_every_step_and_says_when_it_was_cut() {
     let plan = |entries: Vec<Value>| {
         let items = fold(&[acp(1, json!({"sessionUpdate": "plan", "entries": entries}))], &none);
         match &items[0].body {
-            Body::Plan { entries, truncated } => (entries.clone(), *truncated),
+            Body::Plan { entries, truncated, .. } => (entries.clone(), *truncated),
             other => panic!("{other:?}"),
         }
     };
@@ -640,6 +640,79 @@ fn every_collector_and_host_divider_is_a_marker() {
     }
 }
 
+/// The severity and text of the one `notice` marker an update makes.
+fn notice(update: Value) -> (Option<String>, String) {
+    let items = fold(&[acp(1, update)], &none);
+    let [
+        Item {
+            body: Body::Marker(marker),
+            ..
+        },
+    ] = items.as_slice()
+    else {
+        panic!("not one marker: {items:?}")
+    };
+    assert_eq!(marker.marker, MarkerKind::Notice);
+    assert_eq!(marker.reset_at_ms, None);
+    (marker.reason.clone(), marker.text.clone().expect("a notice has a text"))
+}
+
+/// ACP v2's `notice` (every v2 client gets it, whatever it announced): a
+/// marker with its severity and its text, title first. A severity the fold
+/// does not know, or none, reads as info.
+#[test]
+fn a_notice_is_a_marker_with_its_severity_and_text() {
+    let limit = "You've hit your Fable limit · resets 4pm (UTC). Switch to another model, or manage usage credits at https://claude.ai/settings/usage?from=cc_cli_limit_message, to continue.";
+    for (severity, reads) in [
+        (json!("error"), "error"),
+        (json!("warning"), "warning"),
+        (json!("info"), "info"),
+        (json!("catastrophe"), "info"),
+        (json!(7), "info"),
+        (Value::Null, "info"),
+    ] {
+        assert_eq!(
+            notice(json!({"sessionUpdate": "notice", "severity": severity, "title": limit})),
+            (Some(reads.into()), limit.into()),
+            "{severity}"
+        );
+    }
+    assert_eq!(
+        notice(
+            json!({"sessionUpdate": "notice", "severity": "warning", "title": " MCP server \"x\" failed to start ", "description": "Its tools are unavailable.\n"})
+        ),
+        (
+            Some("warning".into()),
+            "MCP server \"x\" failed to start\nIts tools are unavailable.".into()
+        )
+    );
+    assert_eq!(
+        notice(json!({"sessionUpdate": "notice", "severity": "info", "title": "", "description": "only this"})).1,
+        "only this"
+    );
+}
+
+#[test]
+fn a_notices_text_is_capped() {
+    let (_, text) =
+        notice(json!({"sessionUpdate": "notice", "title": "é".repeat(LABEL_MAX_BYTES), "description": "why"}));
+    assert_eq!(text, format!("{}\nwhy", "é".repeat(LABEL_MAX_BYTES / 2)));
+    let (_, text) =
+        notice(json!({"sessionUpdate": "notice", "title": "t", "description": "d".repeat(NOTE_MAX_BYTES * 2)}));
+    assert_eq!(text.len(), NOTE_MAX_BYTES);
+}
+
+/// Nothing to read in it: kept as what it is, with its body.
+#[test]
+fn a_notice_with_no_text_is_unrecognised() {
+    for update in [
+        json!({"sessionUpdate": "notice", "severity": "error"}),
+        json!({"sessionUpdate": "notice", "severity": "error", "title": "  ", "description": 5}),
+    ] {
+        assert_eq!(kinds(&fold(&[acp(1, update)], &none)), ["unrecognised"]);
+    }
+}
+
 #[test]
 fn the_sessions_own_state_makes_no_item() {
     for (kind, body) in [
@@ -675,9 +748,131 @@ fn the_sessions_own_state_makes_no_item() {
         "session_info_update",
         "current_mode_update",
         "config_option_update",
+        "token_usage",
     ] {
         assert_eq!(fold(&[acp(1, json!({"sessionUpdate": update}))], &none), [], "{update}");
     }
+}
+
+/// A `token_usage` (ACP v2: codex-acp 2.18.0 after every model call, with
+/// no `model`; claude-agent-acp 0.120.1 with one; a native subagent's on
+/// its own session) is a count, not conversation: no item, no break in a
+/// run of text. An update of a kind the fold does not know is still shown.
+#[test]
+fn token_usage_makes_no_item_and_does_not_break_a_run() {
+    let mut codex = acp(
+        2,
+        json!({"sessionUpdate": "token_usage", "usage": {"totalTokens": 43093, "inputTokens": 43068, "cachedReadTokens": 42752, "cachedWriteTokens": 0, "outputTokens": 25, "thoughtTokens": 0}}),
+    );
+    codex.body["indexed"] = json!({"acp_protocol": 2, "turn_id": "00000000-0000-7000-8000-000000000005"});
+    let claude = acp(
+        3,
+        json!({"sessionUpdate": "token_usage", "model": "claude-opus-4-5-20251101", "usage": {"totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 1000, "cachedWriteTokens": 200, "thoughtTokens": 10}}),
+    );
+    let mut subagent = acp(
+        4,
+        json!({"sessionUpdate": "token_usage", "usage": {"totalTokens": 5000, "inputTokens": 4900, "cachedReadTokens": 0, "cachedWriteTokens": 0, "outputTokens": 100}}),
+    );
+    subagent.body["payload"]["sessionId"] = json!("sub");
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "hello "),
+            codex,
+            claude,
+            subagent,
+            chunk(5, "agent_message_chunk", "world"),
+            acp(6, json!({"sessionUpdate": "future_usage", "usage": {}})),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "unrecognised"]);
+    assert_eq!(text(&items[0]), "hello world");
+    let Body::Unrecognised(u) = &items[1].body else {
+        panic!()
+    };
+    assert_eq!(u.update_kind, "acp_update/future_usage");
+}
+
+/// One Claude turn as claude-agent-acp 0.119.2 sends it over ACP v2 and
+/// as 0.120.1 does (`token_usage` per model call, `cumulativeUsage` on the
+/// `usage_update`, an idle with `_meta.quota` alone): the same items.
+#[test]
+fn a_claude_turn_folds_the_same_with_or_without_token_usage() {
+    let count = json!({"totalTokens": 1500, "inputTokens": 200, "cachedInputTokens": 1000, "cachedWriteTokens": 200, "outputTokens": 100, "reasoningOutputTokens": 0});
+    let quota = json!({"quota": {"token_count": count, "model_usage": [{"model": "claude-opus-4-5-20251101", "token_count": count}]}});
+    let v2 = |id: i64, update: Value| {
+        let mut event = acp(id, update);
+        event.body["indexed"] = json!({"acp_protocol": 2, "turn_id": "t"});
+        event
+    };
+    let ended = |id: i64| {
+        ev(
+            id,
+            "turn_ended",
+            json!({"kind": "turn_ended", "turn_id": "t", "outcome": "completed"}),
+        )
+    };
+    let older = fold(
+        &[
+            turn(1, "t"),
+            v2(
+                2,
+                json!({"sessionUpdate": "state_update", "state": "running", "background": []}),
+            ),
+            v2(
+                3,
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            ),
+            v2(
+                4,
+                json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.01, "currency": "USD"}}),
+            ),
+            v2(
+                5,
+                json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": [],
+                "usage": {"inputTokens": 200, "outputTokens": 100, "totalTokens": 1500, "cachedReadTokens": 1000, "cachedWriteTokens": 200}, "_meta": quota}),
+            ),
+            ended(6),
+        ],
+        &none,
+    );
+    let newer = fold(
+        &[
+            turn(1, "t"),
+            v2(
+                2,
+                json!({"sessionUpdate": "state_update", "state": "running", "background": []}),
+            ),
+            v2(
+                3,
+                json!({"sessionUpdate": "token_usage", "model": "claude-opus-4-5-20251101",
+                "usage": {"totalTokens": 1500, "inputTokens": 1400, "outputTokens": 100, "cachedReadTokens": 1000, "cachedWriteTokens": 200, "thoughtTokens": 10}}),
+            ),
+            v2(
+                4,
+                json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "hi"}}),
+            ),
+            v2(
+                5,
+                json!({"sessionUpdate": "usage_update", "used": 1500, "size": 200000, "cost": {"amount": 0.01, "currency": "USD"},
+                "cumulativeUsage": {"totalTokens": 900000, "inputTokens": 800000, "outputTokens": 100000, "cachedReadTokens": 700000, "cachedWriteTokens": 50000, "models": []}}),
+            ),
+            v2(
+                6,
+                json!({"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn", "background": [], "_meta": quota}),
+            ),
+            ended(7),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&older), ["user_turn", "message"]);
+    let strip = |items: &[Item]| {
+        items
+            .iter()
+            .map(|item| (item.id.clone(), serde_json::to_value(&item.body).unwrap()))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(strip(&newer), strip(&older));
 }
 
 #[test]
@@ -1512,4 +1707,440 @@ fn native_streamed_text_does_not_spend_one_block_per_fragment() {
         hennery_view::cap::TEXT_MAX_BYTES
     );
     assert_eq!(value["truncated"], true);
+}
+
+/// A stored entity seed from before items named their subagent: read
+/// back by a child's event, the item is the child's all the same. Whose
+/// an item is comes from the event that reads it back, never from the
+/// snapshot (the review's P1: the snapshot made a child's text the
+/// root's again after a turn boundary).
+#[test]
+fn a_seed_without_a_subagent_is_the_childs_when_a_childs_event_reads_it_back() {
+    let mut first = child(
+        acp(
+            2,
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"child "}}),
+        ),
+        "sub",
+    );
+    first.body["indexed"]["acp_protocol"] = json!(2);
+    first.body["_view_entity_prefix"] = json!("lineage");
+    let mut a = Fold::new();
+    a.apply(&turn(1, "A"), &none);
+    a.apply(&first, &none);
+    let (mut seed, _) = a.entity_state(&first).unwrap();
+    assert_eq!(subagent_of(&seed), Some("sub"));
+    // Stored before `Item.subagent` existed.
+    seed.subagent = None;
+    let mut more = child(
+        acp(
+            4,
+            json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"more"}}),
+        ),
+        "sub",
+    );
+    more.body["indexed"]["acp_protocol"] = json!(2);
+    more.body["_view_entity_prefix"] = json!("lineage");
+    more.body["_view_seed"] = serde_json::to_value(&seed).unwrap();
+    let mut b = Fold::new();
+    b.apply(&turn(3, "B"), &none);
+    b.apply(&more, &none);
+    let items = b.take();
+    let item = items.iter().find(|i| i.id == seed.id).unwrap();
+    assert_eq!(subagent_of(item), Some("sub"));
+    assert_eq!(text(item), "child more");
+}
+
+/// Two terminals with the same id, the root's and a child's, neither
+/// enriched with an entity prefix: the child's is keyed under its
+/// lineage, as its enriched events would be, and the root's keeps the
+/// id events without a session id always had.
+#[test]
+fn a_childs_terminal_without_a_prefix_does_not_overwrite_the_roots() {
+    let root = acp(
+        2,
+        json!({"sessionUpdate":"terminal_update","terminalId":"1","command":"root cmd"}),
+    );
+    let sub = child(
+        acp(
+            3,
+            json!({"sessionUpdate":"terminal_update","terminalId":"1","command":"child cmd"}),
+        ),
+        "sub",
+    );
+    let items = fold(&[turn(1, "t1"), root, sub], &none);
+    let terminals: Vec<_> = items
+        .iter()
+        .filter_map(|i| match &i.body {
+            Body::Terminal { command, .. } => Some((i.id.as_str(), subagent_of(i), command.as_deref())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(terminals.len(), 2, "{terminals:?}");
+    assert_eq!(terminals[0], ("acp:v2:terminal:1", None, Some("root cmd")));
+    assert_eq!(terminals[1].1, Some("sub"));
+    assert_eq!(terminals[1].2, Some("child cmd"));
+    assert_ne!(terminals[0].0, terminals[1].0);
+}
+
+/// A subagent's update: under the child's session id, marked by the
+/// collector as a child's (`_view_child`), as `acp_view::Roots` marks it.
+fn child(mut event: EventDto, id: &str) -> EventDto {
+    event.body["payload"]["sessionId"] = json!(id);
+    event.body["_view_child"] = json!(id);
+    event
+}
+
+fn subagent_of(item: &Item) -> Option<&str> {
+    item.subagent.as_deref()
+}
+
+/// Grok Build 1.0.116 streams a background subagent's text as
+/// `agent_message_chunk` under the subagent's session id, without a
+/// `messageId` and over ACP v1. Marked as a child's, the chunk starts the
+/// child's own run: the root's message stays whole, with the child's
+/// entry after it (the order items first appeared), and the child's items
+/// name the subagent they are of.
+#[test]
+fn a_marked_childs_chunk_makes_its_own_message_and_leaves_the_roots_whole() {
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            child(chunk(2, "agent_message_chunk", "[child] "), "sub"),
+            chunk(3, "agent_message_chunk", "goes on"),
+            child(chunk(4, "agent_message_chunk", "more"), "sub"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "message"]);
+    assert_eq!(text(&items[0]), "root goes on");
+    assert_eq!(text(&items[1]), "[child] more");
+    assert_eq!(subagent_of(&items[0]), None);
+    assert_eq!(subagent_of(&items[1]), Some("sub"));
+    assert_eq!(items[1].first_event_id, 2);
+}
+
+/// The collector marks a child by the session's roots; an update it did
+/// not mark is the root's, whatever its session id: nothing of the root's
+/// is ever hidden by a missing root.
+#[test]
+fn an_unmarked_update_under_another_session_id_is_the_roots() {
+    let mut other = chunk(2, "agent_message_chunk", "[child] ");
+    other.body["payload"]["sessionId"] = json!("sub");
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            other,
+            chunk(3, "agent_message_chunk", "goes on"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message"]);
+    assert_eq!(text(&items[0]), "root [child] goes on");
+    assert_eq!(subagent_of(&items[0]), None);
+}
+
+/// A notice from a subagent's session is the subagent's: shown, named as
+/// its own, and it cuts the child's text, never the root's message.
+#[test]
+fn a_childs_notice_is_the_childs_and_leaves_the_roots_message_whole() {
+    let said = |id, title: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "notice", "severity": "error", "title": title}),
+        )
+    };
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            child(chunk(2, "agent_message_chunk", "[child] "), "sub"),
+            child(said(3, "the child's limit"), "sub"),
+            chunk(4, "agent_message_chunk", "goes on"),
+            child(chunk(5, "agent_message_chunk", "[after]"), "sub"),
+            said(6, "the root's limit"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "message", "marker", "message", "marker"]);
+    assert_eq!(text(&items[0]), "root goes on");
+    let notices: Vec<_> = items
+        .iter()
+        .filter_map(|item| match &item.body {
+            Body::Marker(marker) => Some((marker.marker, marker.text.as_deref(), subagent_of(item))),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        notices,
+        [
+            (MarkerKind::Notice, Some("the child's limit"), Some("sub")),
+            (MarkerKind::Notice, Some("the root's limit"), None),
+        ]
+    );
+}
+
+/// Two subagents at once: each has its own run, and each run is whole.
+#[test]
+fn two_children_keep_their_own_runs() {
+    let items = fold(
+        &[
+            child(chunk(1, "agent_message_chunk", "a1 "), "sub-a"),
+            child(chunk(2, "agent_message_chunk", "b1 "), "sub-b"),
+            child(chunk(3, "agent_message_chunk", "a2"), "sub-a"),
+            child(chunk(4, "agent_thought_chunk", "b thinks"), "sub-b"),
+            child(chunk(5, "agent_message_chunk", "b2"), "sub-b"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["message", "message", "thinking", "message"]);
+    assert_eq!(text(&items[0]), "a1 a2");
+    assert_eq!(text(&items[1]), "b1 ");
+    assert_eq!(text(&items[3]), "b2");
+    assert_eq!(subagent_of(&items[2]), Some("sub-b"));
+}
+
+/// An update breaks the run of its own lineage alone: a child's tool call
+/// between the child's chunks splits the child's text, as the root's
+/// tool call splits the root's, and neither splits the other's. A
+/// collector event (a turn's end) breaks every run.
+#[test]
+fn an_update_breaks_its_own_lineages_run_alone() {
+    let call = |id: i64, call: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": call, "title": "Read", "status": "pending"}),
+        )
+    };
+    let items = fold(
+        &[
+            chunk(1, "agent_message_chunk", "root "),
+            child(chunk(2, "agent_message_chunk", "c1 "), "sub"),
+            child(call(3, "c-call"), "sub"),
+            child(chunk(4, "agent_message_chunk", "c2"), "sub"),
+            chunk(5, "agent_message_chunk", "goes on"),
+            call(6, "r-call"),
+            chunk(7, "agent_message_chunk", "root again"),
+            child(chunk(8, "agent_message_chunk", " c3"), "sub"),
+            ev(
+                9,
+                "turn_ended",
+                json!({"kind": "turn_ended", "turn_id": "t", "outcome": "cancelled"}),
+            ),
+            chunk(10, "agent_message_chunk", "after"),
+            child(chunk(11, "agent_message_chunk", "c4"), "sub"),
+        ],
+        &none,
+    );
+    assert_eq!(
+        kinds(&items),
+        [
+            "message",
+            "message",
+            "tool_call",
+            "message",
+            "tool_call",
+            "message",
+            "marker",
+            "message",
+            "message"
+        ]
+    );
+    assert_eq!(text(&items[0]), "root goes on");
+    assert_eq!(text(&items[1]), "c1 ");
+    assert_eq!(text(&items[3]), "c2 c3");
+    assert_eq!(text(&items[5]), "root again");
+    assert_eq!(text(&items[7]), "after");
+    assert_eq!(text(&items[8]), "c4");
+    assert_eq!(subagent_of(&items[2]), Some("sub"));
+    assert_eq!(subagent_of(&items[4]), None);
+}
+
+/// A child's tool call with the root's `toolCallId` (ACP v1, where the id
+/// has no session in it) is its own item, and its updates stay its own.
+#[test]
+fn a_childs_tool_call_does_not_overwrite_the_roots_in_v1() {
+    let call = |id: i64, title: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": title, "status": "pending"}),
+        )
+    };
+    let done = |id: i64| {
+        acp(
+            id,
+            json!({"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "completed"}),
+        )
+    };
+    let items = fold(
+        &[
+            call(1, "root call"),
+            child(call(2, "child call"), "sub"),
+            child(done(3), "sub"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["tool_call", "tool_call"]);
+    let calls: Vec<&hennery_view::ToolCall> = items
+        .iter()
+        .map(|i| match &i.body {
+            Body::ToolCall(c) => c,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(calls[0].title.as_deref(), Some("root call"));
+    assert_eq!(calls[0].status.as_deref(), Some("pending"));
+    assert_eq!(calls[1].title.as_deref(), Some("child call"));
+    assert_eq!(calls[1].status.as_deref(), Some("completed"));
+    assert_ne!(items[0].id, items[1].id);
+    assert_eq!(subagent_of(&items[1]), Some("sub"));
+}
+
+/// A child's plan is its own item: the root's plan is not replaced.
+#[test]
+fn a_childs_plan_does_not_replace_the_roots() {
+    let plan = |id: i64, step: &str| {
+        acp(
+            id,
+            json!({"sessionUpdate": "plan", "entries": [{"content": step, "priority": "high", "status": "pending"}]}),
+        )
+    };
+    let items = fold(
+        &[
+            turn(1, "t1"),
+            plan(2, "root step"),
+            child(plan(3, "child step"), "sub"),
+            plan(4, "root step 2"),
+        ],
+        &none,
+    );
+    assert_eq!(kinds(&items), ["user_turn", "plan", "plan"]);
+    let steps = |item: &Item| match &item.body {
+        Body::Plan { entries, .. } => entries.iter().map(|e| e.content.clone()).collect::<Vec<_>>(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(steps(&items[1]), ["root step 2"]);
+    assert_eq!(steps(&items[2]), ["child step"]);
+    assert_eq!(subagent_of(&items[1]), None);
+    assert_eq!(subagent_of(&items[2]), Some("sub"));
+}
+
+/// A permission a child's tool call asks for is a `pending_opened` of the
+/// collector's: a question, shown as today, the root's to answer.
+#[test]
+fn a_childs_question_is_shown_as_today() {
+    let items = fold(
+        &[
+            turn(1, "t1"),
+            child(
+                acp(
+                    2,
+                    json!({"sessionUpdate": "tool_call", "toolCallId": "c1", "title": "Write", "status": "pending"}),
+                ),
+                "sub",
+            ),
+            opened(3, "p1", "permission"),
+        ],
+        &|id: &str| id == "p1",
+    );
+    assert_eq!(kinds(&items), ["user_turn", "tool_call", "question"]);
+    assert_eq!(question(&items[2]).pending_id, "p1");
+    assert_eq!(subagent_of(&items[2]), None);
+    assert_eq!(subagent_of(&items[1]), Some("sub"));
+}
+
+#[test]
+fn v2_plan_removal_adds_only_scoped_empty_snapshots_in_its_turn() {
+    let v2 = |id, session, update| {
+        let mut event = acp(id, update);
+        event.body["payload"]["sessionId"] = json!(session);
+        event.body["indexed"]["acp_protocol"] = json!(2);
+        event
+    };
+    let plan = v2(
+        2,
+        "root",
+        json!({
+            "sessionUpdate": "plan_update", "plan": {"planId": "p", "entries": [{"content": "step"}]}
+        }),
+    );
+    let remove = |id, session, key| v2(id, session, json!({"sessionUpdate":"plan_removed","planId":key}));
+    let mut f = Fold::new();
+    for event in [turn(1, "t1"), plan, turn(3, "t2")] {
+        f.apply(&event, &none);
+    }
+    let before = f.take();
+    assert!(f.apply(&remove(4, "root", "unknown"), &none));
+    assert!(f.apply(&remove(5, "child", "p"), &none));
+    assert!(f.apply(&remove(6, "root", "p"), &none));
+    assert!(!f.apply(&remove(7, "root", "p"), &none));
+    let after = f.take();
+    assert_eq!(after.len(), 3);
+    let Body::Plan { plan_key: root, .. } = &before[1].body else {
+        panic!("root plan")
+    };
+    for (index, item) in after.iter().enumerate() {
+        assert_eq!(item.turn_id.as_deref(), Some("t2"));
+        let Body::Plan { plan_key, entries, .. } = &item.body else {
+            panic!("plan snapshot")
+        };
+        assert!(entries.is_empty());
+        assert_eq!(plan_key == root, index == 2);
+    }
+}
+
+#[test]
+fn compaction_chunks_and_status_update_the_same_item() {
+    let events = [
+        acp(
+            1,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"orphan","content":{"type":"text","text":"ignored"}}),
+        ),
+        acp(
+            2,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"in_progress"}),
+        ),
+        acp(
+            3,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"first "}}),
+        ),
+        acp(
+            4,
+            json!({"sessionUpdate":"compaction_summary_chunk","compactionId":"c","content":{"type":"text","text":"second"}}),
+        ),
+        acp(
+            5,
+            json!({"sessionUpdate":"compaction_update","compactionId":"c","status":"completed"}),
+        ),
+    ];
+    let items = fold(&events, &none);
+    assert_eq!(kinds(&items), ["compaction"]);
+    let item = serde_json::to_value(&items[0]).unwrap();
+    assert_eq!(item["first_event_id"], 2);
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "first second");
+
+    let replacement = acp(
+        6,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":[{"type":"text","text":"final"}]}),
+    );
+    let clear = acp(
+        7,
+        json!({"sessionUpdate":"compaction_update","compactionId":"c","summary":null}),
+    );
+    let mut f = Fold::new();
+    for event in &events {
+        f.apply(event, &none);
+    }
+    f.take();
+    f.apply(&replacement, &none);
+    let item = serde_json::to_value(&f.take()[0]).unwrap();
+    assert_eq!(item["status"], "completed");
+    assert_eq!(item["summary"], "final");
+    f.apply(&clear, &none);
+    assert_eq!(serde_json::to_value(&f.take()[0]).unwrap()["summary"], "");
+}
+
+#[test]
+fn old_view_indexes_are_invalidated() {
+    assert_eq!(hennery_view::FOLD_VERSION, 14);
 }

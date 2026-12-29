@@ -180,6 +180,15 @@
       ],
       "type": "object"
     },
+    "CompactionStatus": {
+      "enum": [
+        "in_progress",
+        "completed",
+        "failed",
+        "cancelled"
+      ],
+      "type": "string"
+    },
     "ContextEntry": {
       "additionalProperties": false,
       "properties": {
@@ -935,7 +944,7 @@
           "type": "object"
         },
         {
-          "description": "The agent's plan, as its latest update in the group left it.",
+          "description": "A plan as it stood at the end of this turn, or an empty snapshot clearing it.",
           "properties": {
             "entries": {
               "items": {
@@ -947,6 +956,13 @@
               "const": "plan",
               "type": "string"
             },
+            "plan_key": {
+              "description": "Session-scoped identity shared by snapshots of the same ACP plan.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "truncated": {
               "description": "Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.",
               "type": "boolean"
@@ -955,6 +971,36 @@
           "required": [
             "kind",
             "entries"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "One context compaction, with its bounded, optionally streamed summary.",
+          "properties": {
+            "error": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "kind": {
+              "const": "compaction",
+              "type": "string"
+            },
+            "status": {
+              "$ref": "#/$defs/CompactionStatus"
+            },
+            "summary": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "kind",
+            "status",
+            "summary"
           ],
           "type": "object"
         },
@@ -1018,6 +1064,13 @@
         },
         "id": {
           "type": "string"
+        },
+        "subagent": {
+          "description": "The native session id of the subagent whose update made the item,\nwhen it was a subagent's and not the root's (the collector marks a\nchild's update by the session's roots; `subagent` items, the\nroot's announcements of a child, are the root's). Absent for the\nroot's items: a client shows the item as the subagent's, labelled\nfrom the `subagent` item with this `session_id`.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "ts": {
           "description": "When the item's first event was stored (RFC 3339, UTC): a merged\nmessage keeps its first chunk's.",
@@ -1276,6 +1329,11 @@
         {
           "const": "host_note",
           "description": "`reason`: the note's code (`config_failed` and `reapply_failed`: a\nconfig switch did not take); `text`: the note.",
+          "type": "string"
+        },
+        {
+          "const": "notice",
+          "description": "The adapter's own words to the operator (ACP v2 `notice`), such as\nwhy a turn stopped at a usage limit. `reason`: the severity, `info`,\n`warning` or `error`; `text`: the title, then the description on the\nnext line. Plain text from outside.",
           "type": "string"
         },
         {

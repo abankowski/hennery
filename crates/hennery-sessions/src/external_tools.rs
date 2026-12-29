@@ -112,7 +112,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
         ),
         (
             "session_usage",
-            "Read runtime-reported token, cache, context and cost usage for this session. Unknown usage is not estimated; no family data is exposed. The account's plan limits are in usage_limits, not here.",
+            "Read runtime-reported token, cache, context and cost usage for this session. Unknown usage is not estimated; no family data is exposed. The account's plan limits are in usage_limits, not here. Native subagent calls (ACP v2 token_usage, Grok background subagents) are named apart from the turn count under session.subagents; session.reports_calls says whether the runtime reports calls at all. A Grok turn carries precision and cost; session.wakes counts turns Grok ran on after a subagent, session.incomplete the turns it reported as incomplete. A turn that ended without a count carries precision: approximate (summed from its model calls, possibly low); session.approximate counts such turns and their tokens in the total.",
             json!({"session_id":id}),
             vec!["session_id"],
             false,
@@ -120,7 +120,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
         ),
         (
             "session_queue",
-            "Inspect this client's queued/running operations for one session. Prompt text requires transcript consent. Cursor is the last position.",
+            "Inspect this client's queued/running operations for one session. Prompt text requires transcript consent. continues marks a continuation after a usage limit that waits until its scheduled_at. Cursor is the last position.",
             json!({"session_id":id,"after":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":50}}),
             vec!["session_id"],
             true,
@@ -292,7 +292,8 @@ pub(crate) async fn invoke(state: &AppState, identity: &ExternalIdentity, name: 
             state.store.external_read_in(&conn, identity, &q.session_id, false)?;
             let mut stmt = conn.prepare(
                 "SELECT o.position,o.id,o.tool,COALESCE(steer.state,o.state),COALESCE(steer.turn_id,o.turn_id),
-                   o.args,o.request_id IS NULL,json_extract(o.result,'$.delivery'),json_extract(o.result,'$.admission')
+                   o.args,o.request_id IS NULL,json_extract(o.result,'$.delivery'),json_extract(o.result,'$.admission'),
+                   json_extract(o.result,'$.continues')
                  FROM external_operations o LEFT JOIN external_steering_receipts steer
                    ON steer.owner_id=o.owner_id AND steer.id=o.id
                  WHERE o.owner_id = ?1 AND o.client_id=?2 AND o.session_id=?3 AND o.position>?4
@@ -326,10 +327,15 @@ pub(crate) async fn invoke(state: &AppState, identity: &ExternalIdentity, name: 
                 let delivery = row.get::<_, Option<String>>(7)?.or_else(|| {
                     (tool == "session_prompt" && turn.is_some() && status != "queued").then(|| "turn".into())
                 });
-                operations.push(json!({"position":pos,"operation_id":row.get::<_,String>(1)?,"tool":tool,
+                let mut operation = json!({"position":pos,"operation_id":row.get::<_,String>(1)?,"tool":tool,
                     "state":status,"turn_id":turn,
                     "delivery":delivery,"admission":row.get::<_,Option<String>>(8)?,
-                    "withdrawable":status=="queued"&&row.get::<_,bool>(6)?,"text":excerpt,"text_truncated":full.is_some_and(|s|s.len()>512)}));
+                    "withdrawable":status=="queued"&&row.get::<_,bool>(6)?,"text":excerpt,"text_truncated":full.is_some_and(|s|s.len()>512)});
+                if let Some(continues) = row.get::<_, Option<String>>(9)? {
+                    operation["continues"] = serde_json::from_str(&continues)?;
+                    crate::external_continuation::public(&mut operation);
+                }
+                operations.push(operation);
                 position = Some(pos);
             }
             let next = position.filter(|_| operations.len() == q.limit as usize);
@@ -514,12 +520,13 @@ pub(crate) async fn execute(state: &AppState, command: &Command, args: Value) ->
             let mut conn = state.store.conn();
             let tx = conn.transaction()?;
             state.store.external_guard_in(&tx, command, None)?;
-            let old:Option<(String,String)>=tx.query_row("SELECT tool,args FROM external_operations WHERE owner_id = ?1 AND client_id=?2 AND session_id=?3 AND id=?4 AND state='queued' AND request_id IS NULL",params![state.store.owner_id(),command.client_id,command.session_id,q.operation_id],|r|Ok((r.get(0)?,r.get(1)?))).optional()?;
-            let (tool, args) = old.ok_or_else(|| anyhow::anyhow!("not_queued"))?;
+            let old:Option<(String,String,bool)>=tx.query_row("SELECT tool,args,digest='continuation' FROM external_operations WHERE owner_id = ?1 AND client_id=?2 AND session_id=?3 AND id=?4 AND state='queued' AND request_id IS NULL",params![state.store.owner_id(),command.client_id,command.session_id,q.operation_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+            let (tool, args, generated) = old.ok_or_else(|| anyhow::anyhow!("not_queued"))?;
             if command.tool == "operation_cancel" {
                 tx.execute("UPDATE external_operations SET state='cancelled',code='client_cancelled',args=json_object() WHERE owner_id = ?1 AND id=?2",params![state.store.owner_id(),q.operation_id])?;
+                crate::external_continuation::announce_in(&tx, state.store.owner_id(), &q.operation_id)?;
             } else {
-                ensure!(tool == "session_prompt", "not_editable");
+                ensure!(tool == "session_prompt" && !generated, "not_editable");
                 let mut args: Value = serde_json::from_str(&args)?;
                 args["text"] = json!(q.text);
                 tx.execute(

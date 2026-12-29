@@ -2231,6 +2231,13 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
         let owner = h.state.store.owner_id().to_owned();
         let mut conn = rusqlite::Connection::open(h.dir.path().join("collector.db")).unwrap();
         let tx = conn.transaction().unwrap();
+        // Under the root's own id: an update under any other id is a
+        // subagent's, whose calls are keyed apart from the turn's.
+        let root: String = tx
+            .query_row("SELECT agent_session_id FROM sessions WHERE id = ?1", [&session], |r| {
+                r.get(0)
+            })
+            .unwrap();
         let write = |kind: &str, body: Value| {
             tx.execute(
                 "INSERT INTO events(session_id, host_seq, kind, body, ts, owner_id)
@@ -2246,7 +2253,7 @@ async fn session_read_walks_a_turn_of_any_length_by_entries() {
         for n in 0..count {
             write(
                 "acp_update",
-                json!({"kind":"acp_update","indexed":{},"payload":{"sessionId":"a",
+                json!({"kind":"acp_update","indexed":{},"payload":{"sessionId":root,
                     "update":{"sessionUpdate":"tool_call","toolCallId":format!("c{n}"),"title":"Run","status":"completed"}}}),
             );
         }
@@ -2399,5 +2406,65 @@ async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
         assert_eq!(h.read_refused(json!({"session_id":session})).await, "index_unavailable");
         assert_eq!(generation(), 3, "rebuilt once more, not per request");
     }
+    h.finish().await;
+}
+
+/// The whole way with a real host: the limit ends the client's turn, the
+/// collector restarts, the session is parked for being idle, and at the reset
+/// it wakes and the client's continuation is sent once, as the client's. It
+/// meets the limit again; switched off, the next one is never sent.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_limited_turn_of_a_client_continues_after_the_reset_until_the_hat_is_switched_off() {
+    let mut h = Harness::new(FakeScript {
+        prompt_error: Some("Usage limit reached. Try again in 5 seconds.".into()),
+        ..Default::default()
+    })
+    .await;
+    let hat = h.state.hosts.host("host").unwrap().unwrap().default_hat_id;
+    h.state.store.hat_auto_continue(&hat, Some(true)).unwrap();
+    let session = h.create("create").await["session_id"].as_str().unwrap().to_owned();
+    let args = json!({"request_key":"work","session_id":session,"text":"a long task"});
+    let work = h.rpc("session_prompt", args).await;
+    let work = h.done(work["operation_id"].as_str().unwrap()).await;
+    assert_eq!(work["outcome"], "failed");
+    let next = work["result"]["continuation"].clone();
+    assert_eq!(next["state"], "queued", "{work}");
+    assert!(next["scheduled_at"].is_string(), "{work}");
+
+    h.restart_collector().await;
+    h.action("session_park", "park", &session).await;
+    // An idle park, which the harness turns off, leaves no hold behind.
+    rusqlite::Connection::open(h.dir.path().join("collector.db"))
+        .unwrap()
+        .execute("UPDATE sessions SET prompt_queue_held=0", [])
+        .unwrap();
+    assert_eq!(h.log("session/prompt"), 1, "not before the reset");
+
+    let next = h.done(next["operation_id"].as_str().unwrap()).await;
+    assert_eq!(next["outcome"], "failed", "{next}");
+    assert_eq!(next["result"]["continues"]["operation_id"], work["operation_id"]);
+    assert_eq!((h.log("session/load"), h.log("session/prompt")), (1, 2));
+    let origin: String = rusqlite::Connection::open(h.dir.path().join("collector.db"))
+        .unwrap()
+        .query_row(
+            "SELECT input_origin FROM turns WHERE turn_id=?1",
+            [next["turn_id"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let origin: Value = serde_json::from_str(&origin).unwrap();
+    assert_eq!(origin["kind"], "external_client");
+
+    let third = next["result"]["continuation"].clone();
+    assert_eq!(third["state"], "queued", "{next}");
+    h.state.store.hat_auto_continue(&hat, Some(false)).unwrap();
+    tokio::time::sleep(Duration::from_secs(6)).await;
+    let args = json!({"operation_id":third["operation_id"]});
+    let third = h.rpc("operation_get", args).await;
+    assert_eq!(
+        (&third["state"], &third["code"]),
+        (&json!("cancelled"), &json!("auto_continue_off"))
+    );
+    assert_eq!(h.log("session/prompt"), 2);
     h.finish().await;
 }

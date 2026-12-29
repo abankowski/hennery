@@ -31,6 +31,9 @@ on:
       - crates/hennery-host/native-steering.json
       - packaging/steering_pin.py
       - packaging/tests/test_steering_pin.py
+      - crates/hennery-view/update-kinds.json
+      - packaging/update_kinds.py
+      - packaging/tests/test_update_kinds.py
   push:
     branches: [main]
     paths:
@@ -50,6 +53,9 @@ on:
       - crates/hennery-host/native-steering.json
       - packaging/steering_pin.py
       - packaging/tests/test_steering_pin.py
+      - crates/hennery-view/update-kinds.json
+      - packaging/update_kinds.py
+      - packaging/tests/test_update_kinds.py
 
 permissions:
   contents: read
@@ -82,6 +88,13 @@ jobs:
       # host's own test says the same thing, but ~40 minutes into `rust`.
       - name: The pinned Claude adapter has a verified native ACP v2 steering strategy
         run: python3 -I packaging/steering_pin.py check
+      # Still before any toolchain: the adapter packages the manifest pins (the
+      # adapter only, never the CLI), each checked against its pinned size and
+      # digest and read as text in memory, must send no `sessionUpdate` kind
+      # outside crates/hennery-view/update-kinds.json. A new kind would reach
+      # users as "Unsupported update". Nothing is executed or kept.
+      - name: The pinned adapters send no ACP update kind Hennery does not know
+        run: python3 -I packaging/update_kinds.py check
       - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master @ 2026-09-12
         with:
           toolchain: stable

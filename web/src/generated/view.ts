@@ -28,15 +28,28 @@ ts: string,
  * the session's events ever made from 1 in the order each first
  * appeared: on an entry page (`EntryPage`) only.
  */
-entry?: number, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
+entry?: number,
+/**
+ * The native session id of the subagent whose update made the item,
+ * when it was a subagent's and not the root's (the collector marks a
+ * child's update by the session's roots; `subagent` items, the
+ * root's announcements of a child, are the root's). Absent for the
+ * root's items: a client shows the item as the subagent's, labelled
+ * from the `subagent` item with this `session_id`.
+ */
+subagent?: string, } & ({ "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
 /**
  * A text block went past `TEXT_MAX_BYTES` and was cut there.
  */
 truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "subagent" } & NativeSubagent | { "kind": "session_message" } & SessionMessage | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
 /**
+ * Session-scoped identity shared by snapshots of the same ACP plan.
+ */
+plan_key?: string,
+/**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
-truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised);
+truncated?: boolean, } | { "kind": "compaction", status: CompactionStatus, summary: string, error?: string, truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised);
 
 export type Body = { "kind": "artifact", artifact: ArtifactRevision, } | { "kind": "plugin_context", startup: StartupRecord, } | { "kind": "user_turn", content: Array<StoredBlock>, origin?: InputOrigin,
 /**
@@ -44,9 +57,13 @@ export type Body = { "kind": "artifact", artifact: ArtifactRevision, } | { "kind
  */
 truncated?: boolean, } | { "kind": "message" } & Text | { "kind": "thinking" } & Text | { "kind": "tool_call" } & ToolCall | { "kind": "subagent" } & NativeSubagent | { "kind": "session_message" } & SessionMessage | { "kind": "terminal", terminal_id: string, command: string | null, cwd: string | null, output: string, exit_code: number | null, signal: string | null, } | { "kind": "plan", entries: Array<PlanEntry>,
 /**
+ * Session-scoped identity shared by snapshots of the same ACP plan.
+ */
+plan_key?: string,
+/**
  * Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
  */
-truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised;
+truncated?: boolean, } | { "kind": "compaction", status: CompactionStatus, summary: string, error?: string, truncated?: boolean, } | { "kind": "question" } & Question | { "kind": "marker" } & Marker | { "kind": "unrecognised" } & Unrecognised;
 
 export type Text = { text: string,
 /**
@@ -113,6 +130,8 @@ priority?: string,
  * `pending`, `in_progress` or `completed`, as the agent sent it.
  */
 status?: string, };
+
+export type CompactionStatus = "in_progress" | "completed" | "failed" | "cancelled";
 
 export type Question = { pending_id: string, question_kind: PendingKind, request: Request,
 /**
@@ -205,7 +224,7 @@ about_turn?: string,
  */
 reset_at_ms?: number, };
 
-export type MarkerKind = "parked" | "resumed" | "closed" | "host_restarted" | "host_offline" | "host_back" | "turn_interrupted" | "turn_failed" | "turn_cancelled" | "turn_not_delivered" | "start_not_delivered" | "start_failed" | "adapter_exited" | "transcript_gap" | "host_note" | "conflict" | "hat_reassigned" | "elided";
+export type MarkerKind = "parked" | "resumed" | "closed" | "host_restarted" | "host_offline" | "host_back" | "turn_interrupted" | "turn_failed" | "turn_cancelled" | "turn_not_delivered" | "start_not_delivered" | "start_failed" | "adapter_exited" | "transcript_gap" | "host_note" | "notice" | "conflict" | "hat_reassigned" | "elided";
 
 export type Unrecognised = {
 /**

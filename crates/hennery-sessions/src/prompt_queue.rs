@@ -2,6 +2,7 @@
 use crate::{
     content::{Checked, MAX_TEXT_TOTAL},
     delegation_queue::{MAX_QUEUE, MAX_QUEUE_BYTES},
+    external_continuation::{self, Scope},
     hub::Hub,
     store::{Store, now},
 };
@@ -29,6 +30,19 @@ fn retryable_failure(code: Option<&str>) -> bool {
         )
     )
 }
+
+/// What a continuation says, whoever's it is.
+pub(crate) const CONTINUE_TEXT: &str = "Continue the interrupted task from where you left off.";
+/// `session_operations.digest` of a generated continuation, and of one the
+/// operator edited or retried, which is their own message from then on. An
+/// ordinary operator prompt has none.
+const CONTINUATION: &str = "continuation";
+const TAKEN_OVER: &str = "continuation-edited";
+/// A generated row: `q` its queue row, `o` its operation, ?3 the first mark
+/// above and ?4 the generated payload. A row without a mark is known by its text
+/// only while never refused, which is one an older collector scheduled: a refusal
+/// delays an ordinary message too, and that must never be deleted.
+const GENERATED: &str = "(o.digest=?3 OR (o.digest='' AND q.busy_refusals=0 AND q.retry_after>0 AND q.payload=?4))";
 
 pub(crate) fn bounds(
     tx: &Transaction<'_>,
@@ -201,6 +215,7 @@ impl Store {
             )
             .optional()?;
         let Some(current) = current else { return Ok(None) };
+        let mut dropped = Vec::new();
         if let Some(enabled) = change
             && enabled != current
         {
@@ -212,13 +227,21 @@ impl Store {
                 },
                 params![self.owner_id(), hat],
             )?;
+            if !enabled {
+                // The operator's queue keeps its messages. A client's
+                // continuation runs on this switch alone, so it ends with it.
+                dropped = self.abandon_unsent_continuations_in(&tx, hat)?;
+                external_continuation::cancel_in(&tx, self.owner_id(), Scope::Hat(hat), "auto_continue_off")?;
+            }
         }
         tx.commit()?;
+        self.remove_files(&conn, &dropped);
         Ok(Some(change.unwrap_or(current)))
     }
 
     // Only applied failures reach this path. Never convert peer, work or
-    // external input into operator authority, or release an explicit park.
+    // external input into operator authority, or release an explicit park. A
+    // turn of an external client is continued by that client, in its ledger.
     pub(crate) fn auto_continue_in(
         &self,
         tx: &Transaction<'_>,
@@ -228,18 +251,28 @@ impl Store {
         error: &str,
         ts: &str,
     ) -> Result<()> {
-        let enabled: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM sessions s
-             JOIN hat_auto_continue a ON a.owner_id=s.owner_id AND a.hat_id=s.hat_id
-             JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id
-             WHERE s.owner_id=?1 AND s.id=?2 AND t.turn_id=?3 AND s.prompt_queue_held=0
-             AND json_extract(t.input_origin,'$.kind')='operator')",
-            params![self.owner_id(), session, turn],
-            |r| r.get(0),
-        )?;
-        if enabled && let Some(at) = hennery_view::limit::reset_at_ms(error, ts) {
-            match self.insert_followup_in(tx, session, &Self::continuation_prompt()?, Some((event, at))) {
-                Ok(_) => (),
+        let origin: Option<String> = tx
+            .query_row(
+                "SELECT json_extract(t.input_origin,'$.kind') FROM sessions s
+                 JOIN hat_auto_continue a ON a.owner_id=s.owner_id AND a.hat_id=s.hat_id
+                 JOIN turns t ON t.owner_id=s.owner_id AND t.session_id=s.id
+                 WHERE s.owner_id=?1 AND s.id=?2 AND t.turn_id=?3 AND s.prompt_queue_held=0
+                 AND json_extract(t.input_origin,'$.kind') IN ('operator','external_client')",
+                params![self.owner_id(), session, turn],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if let Some(origin) = origin
+            && let Some(at) = hennery_view::limit::reset_at_ms(error, ts)
+        {
+            let scheduled = if origin == "operator" {
+                self.insert_followup_in(tx, session, &Self::continuation_prompt()?, Some((event, at)))
+                    .map(|_| ())
+            } else {
+                self.schedule_external_continuation_in(tx, session, turn, event, at)
+            };
+            match scheduled {
+                Ok(()) => (),
                 Err(err)
                     if matches!(
                         err.to_string().as_str(),
@@ -251,9 +284,115 @@ impl Store {
         Ok(())
     }
 
+    /// A newer message takes the place of the generated continuation, which is
+    /// deleted unless the host already has it. A schedule the operator edited is
+    /// their own message: it stays, first in order, and no longer waits.
+    /// Returns the configuration a deleted one was held for, by a session that
+    /// has not confirmed it since its resume: its replacement is held for it too.
+    pub(crate) fn supersede_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+        external_continuation::cancel_in(tx, self.owner_id(), Scope::Session(session), "superseded")?;
+        self.replace_generated_in(tx, session)
+    }
+
+    /// The part of the operator's own queue: a client's continuation stays.
+    fn replace_generated_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+        self.mark_continuation_in(tx, session)?;
+        let held = tx
+            .query_row(
+                "SELECT q.required_config FROM session_dispatch_queue q
+                 JOIN session_operations o ON o.owner_id=q.owner_id AND o.operation_id=q.operation_id
+                 WHERE q.owner_id=?1 AND q.target_id=?2 AND q.state='waiting_config' AND o.digest=?3",
+                params![self.owner_id(), session, CONTINUATION],
+                |r| r.get(0),
+            )
+            .optional()?;
+        self.delete_continuation_in(tx, session, true)?;
+        Ok(held)
+    }
+
+    /// The same for an external client's prompt, which waits in its own ledger
+    /// and has no configuration gate there. A continuation held for one stays as
+    /// that gate; once it is confirmed, `dispatch_operator_prompt_with_request`
+    /// deletes it instead of sending it.
+    pub(crate) fn supersede_for_external_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
+        external_continuation::cancel_in(tx, self.owner_id(), Scope::Session(session), "superseded")?;
+        self.mark_continuation_in(tx, session)?;
+        self.delete_continuation_in(tx, session, false)
+    }
+
+    fn mark_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
+        tx.execute(
+            &format!(
+                "UPDATE session_operations SET digest=?3 WHERE owner_id=?1 AND operation_id IN (
+                     SELECT q.operation_id FROM session_dispatch_queue q
+                     JOIN session_operations o ON o.owner_id=q.owner_id AND o.operation_id=q.operation_id
+                     WHERE q.owner_id=?1 AND q.target_id=?2 AND q.origin='operator' AND o.tool='operator_prompt'
+                     AND q.state IN ('queued','waiting_config') AND {GENERATED})"
+            ),
+            params![self.owner_id(), session, CONTINUATION, Self::continuation_payload()?],
+        )?;
+        Ok(())
+    }
+
+    fn delete_continuation_in(&self, tx: &Transaction<'_>, session: &str, held: bool) -> Result<()> {
+        // Generated text alone: no attachment, receipt or standalone link goes with it.
+        tx.execute(
+            "DELETE FROM session_dispatch_queue WHERE owner_id=?1 AND target_id=?2
+             AND (state='queued' OR (?4 AND state='waiting_config')) AND operation_id IN (
+                 SELECT operation_id FROM session_operations WHERE owner_id=?1 AND child_id=?2 AND digest=?3)",
+            params![self.owner_id(), session, CONTINUATION, held],
+        )?;
+        tx.execute(
+            "DELETE FROM session_operations WHERE owner_id=?1 AND child_id=?2 AND digest=?3 AND tool='operator_prompt'
+             AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id=?1
+                 AND q.operation_id=session_operations.operation_id)",
+            params![self.owner_id(), session, CONTINUATION],
+        )?;
+        // `state` is named for the trigger that announces a changed queue.
+        tx.execute(
+            "UPDATE session_dispatch_queue SET retry_after=0,state=state WHERE owner_id=?1 AND target_id=?2
+             AND origin='operator' AND state IN ('queued','waiting_config') AND busy_refusals=0 AND retry_after>0",
+            params![self.owner_id(), session],
+        )?;
+        Ok(())
+    }
+
+    /// A prompt a client sent, not the continuation that waits for a reset.
+    fn external_prompt_waits_in(&self, tx: &Transaction<'_>, session: &str) -> Result<bool> {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id=?1 AND session_id=?2
+             AND tool='session_prompt' AND state='queued' AND digest<>?3)",
+            params![self.owner_id(), session, CONTINUATION],
+            |r| r.get(0),
+        )?)
+    }
+
+    /// A continuation the host gave back unsent is not tried again before a
+    /// message that came while it was out. Another session's message also comes
+    /// back this way, and says nothing about what a client continues.
+    pub(crate) fn yield_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
+        self.mark_continuation_in(tx, session)?;
+        let newer: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM session_dispatch_queue q
+             JOIN session_operations o ON o.owner_id=q.owner_id AND o.operation_id=q.operation_id
+             WHERE q.owner_id=?1 AND q.target_id=?2 AND q.origin='operator' AND q.state IN ('queued','waiting_config')
+             AND json_extract(q.input_origin,'$.kind')='operator' AND o.digest<>?3)",
+            params![self.owner_id(), session, CONTINUATION],
+            |r| r.get(0),
+        )?;
+        if newer || self.external_prompt_waits_in(tx, session)? {
+            self.replace_generated_in(tx, session)?;
+        }
+        Ok(())
+    }
+
+    fn continuation_payload() -> Result<String> {
+        Ok(serde_json::to_string(&Self::continuation_prompt()?.stored)?)
+    }
+
     fn continuation_prompt() -> Result<Checked> {
         crate::content::check(vec![serde_json::json!({
-            "type":"text", "text":"Continue the interrupted task from where you left off."
+            "type":"text", "text":CONTINUE_TEXT
         })])
         .map_err(|_| anyhow::anyhow!("invalid continuation"))
     }
@@ -290,7 +429,15 @@ impl Store {
         if let Some(receipt) = crate::prompt_receipts::lookup_in(&tx, self.owner_id(), session, key)? {
             return Ok(receipt);
         }
+        let held = if peer.is_none() && continuation.is_none() {
+            self.supersede_continuation_in(&tx, session)?
+        } else {
+            None
+        };
         let id = self.insert_followup_in(&tx, session, prompt, continuation)?;
+        if let Some(required) = held {
+            self.hold_for_configuration_in(&tx, &id, &required)?;
+        }
         if let Some(peer) = peer {
             self.bind_peer_message_in(&tx, peer, &id)?;
         }
@@ -329,13 +476,24 @@ impl Store {
         Ok(receipt)
     }
 
-    fn insert_followup_in(
+    /// Keep the gate of a session still confirming its resumed configuration.
+    fn hold_for_configuration_in(&self, tx: &Transaction<'_>, id: &str, required: &str) -> Result<()> {
+        tx.execute(
+            "UPDATE session_dispatch_queue SET state='waiting_config',required_config=?3
+             WHERE owner_id=?1 AND operation_id=?2",
+            params![self.owner_id(), id, required],
+        )?;
+        Ok(())
+    }
+
+    /// Whether the session takes a follow-up now, and a continuation of the
+    /// failed turn of event `continuation.0` at the time beside it.
+    pub(crate) fn ensure_followup_in(
         &self,
         tx: &Transaction<'_>,
         session: &str,
-        prompt: &Checked,
         continuation: Option<(i64, i64)>,
-    ) -> Result<String> {
+    ) -> Result<()> {
         let revoked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN hosts h ON h.owner_id=s.owner_id AND h.id=s.host_id WHERE s.owner_id = ?1 AND s.id=?2 AND h.revoked_at IS NOT NULL)",params![self.owner_id(),session],|r|r.get(0))?;
         ensure!(!revoked, "host_revoked");
         let eligible: bool = tx.query_row(
@@ -357,20 +515,38 @@ impl Store {
                  AND NOT EXISTS(SELECT 1 FROM events n WHERE n.owner_id=?1 AND n.session_id=?2 AND n.event_id>?3
                      AND n.applied=1 AND n.kind IN ('user_turn','turn_started','turn_ended','hat_reassigned'))
                  AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id=?1 AND q.target_id=?2
-                     AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering','uncertain')))",
+                     AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering','uncertain'))
+                 AND NOT EXISTS(SELECT 1 FROM external_operations x WHERE x.owner_id=?1 AND x.session_id=?2
+                     AND x.tool='session_prompt' AND x.state='queued'))",
                 params![self.owner_id(), session, event, at_ms],
                 |r| r.get(0),
             )?;
             ensure!(current, "continuation_unavailable");
         }
+        Ok(())
+    }
+
+    fn insert_followup_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        prompt: &Checked,
+        continuation: Option<(i64, i64)>,
+    ) -> Result<String> {
+        self.ensure_followup_in(tx, session, continuation)?;
         let payload = serde_json::to_string(&prompt.stored)?;
         let image_bytes = prompt.images.iter().map(|i| i.bytes.len() as i64).sum::<i64>();
         bounds(tx, self.owner_id(), session, "", payload.len() as i64, image_bytes)?;
         let id = uuid::Uuid::now_v7().to_string();
         tx.execute(
             "INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state)
-             VALUES (?1,?2,?3,?3,'','operator_prompt',?2,'queued')",
-            params![self.owner_id(), session, id],
+             VALUES (?1,?2,?3,?3,?4,'operator_prompt',?2,'queued')",
+            params![
+                self.owner_id(),
+                session,
+                id,
+                if continuation.is_some() { CONTINUATION } else { "" }
+            ],
         )?;
         // Operator input has no delegation grant. The current configuration is
         // retained only for the existing automatic-resume confirmation gate.
@@ -435,8 +611,14 @@ impl Store {
                     .into(),
                     retryable: (state == "failed" && unsent_operator && retryable_failure(code.as_deref()))
                         .then_some(true),
+                    external_client: None,
                 })
             })
+            .chain(
+                self.queued_external_continuations_in(&conn, session)?
+                    .into_iter()
+                    .map(Ok),
+            )
             .collect()
     }
 
@@ -466,16 +648,22 @@ impl Store {
         ).optional()?;
         let host = host.context("queue_retry_session_unavailable")?;
         ensure!(hub.is_ready(&host), "host_offline");
+        let held = self.supersede_continuation_in(&tx, session)?;
         bounds(&tx, self.owner_id(), session, id, bytes, attachment_bytes)?;
+        // Retried by the operator, a failed continuation is their message.
         tx.execute(
-            "UPDATE session_operations SET state='queued',code=NULL WHERE owner_id = ?1 AND operation_id=?2",
-            params![self.owner_id(), id],
+            "UPDATE session_operations SET state='queued',code=NULL,digest=CASE WHEN digest=?3 THEN ?4 ELSE digest END
+             WHERE owner_id = ?1 AND operation_id=?2",
+            params![self.owner_id(), id, CONTINUATION, TAKEN_OVER],
         )?;
         tx.execute(
             "UPDATE session_dispatch_queue SET state='queued',failed_at=NULL,busy_refusals=0,retry_after=0
              WHERE owner_id = ?1 AND operation_id=?2",
             params![self.owner_id(), id],
         )?;
+        if let Some(required) = held {
+            self.hold_for_configuration_in(&tx, id, &required)?;
+        }
         tx.commit()?;
         Ok(())
     }
@@ -498,11 +686,21 @@ impl Store {
                 .filter(|b| matches!(b, StoredBlock::Image { .. } | StoredBlock::File { .. })),
         );
         ensure!(!text.trim().is_empty() || content.len() > 1, "empty_prompt");
+        self.mark_continuation_in(&tx, session)?;
         let payload = serde_json::to_string(&content)?;
         bounds(&tx, self.owner_id(), session, id, payload.len() as i64, image_bytes)?;
         tx.execute(
             "UPDATE session_dispatch_queue SET payload=?4,input_origin=json_object('kind','operator') WHERE owner_id = ?1 AND target_id=?2 AND operation_id=?3",
             params![self.owner_id(), session, id, payload],
+        )?;
+        // Edited, a scheduled continuation is the operator's own message, also
+        // when its words are the generated ones again. An unmarked row still
+        // scheduled is one that an older collector let them edit before.
+        tx.execute(
+            "UPDATE session_operations SET digest=?4 WHERE owner_id=?1 AND operation_id=?2
+             AND (digest=?3 OR (digest='' AND EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id=?1
+                 AND q.operation_id=?2 AND q.busy_refusals=0 AND q.retry_after>0)))",
+            params![self.owner_id(), id, CONTINUATION, TAKEN_OVER],
         )?;
         tx.commit()?;
         Ok(())
@@ -517,7 +715,10 @@ impl Store {
              AND state IN ('queued','waiting_config','failed','uncertain')",params![self.owner_id(),session,id],
         )?;
         if changed == 0 {
-            return Ok(false);
+            let scope = Scope::Item { session, id };
+            let cancelled = external_continuation::cancel_in(&tx, self.owner_id(), scope, "operator_cancelled")?;
+            tx.commit()?;
+            return Ok(cancelled > 0);
         }
         self.cancel_standalone_prompt_in(&tx, session, id)?;
         tx.execute("DELETE FROM session_operations WHERE owner_id = ?1 AND caller_id=?2 AND operation_id=?3 AND tool='operator_prompt'",params![self.owner_id(),session,id])?;
@@ -694,6 +895,20 @@ impl Store {
                 return Ok(false);
             };
         }
+        // Known before its first refusal, which would make an unmarked one
+        // look like an ordinary message.
+        self.mark_continuation_in(&tx, session)?;
+        let generated: bool = tx.query_row(
+            "SELECT digest=?3 FROM session_operations WHERE owner_id=?1 AND operation_id=?2",
+            params![self.owner_id(), id, CONTINUATION],
+            |r| r.get(0),
+        )?;
+        if generated && self.external_prompt_waits_in(&tx, session)? {
+            // It was kept only as that prompt's configuration gate, now open.
+            self.supersede_continuation_in(&tx, session)?;
+            tx.commit()?;
+            return Ok(false);
+        }
         let Some(input_origin) = self.independent_origin_in(&tx, session, &id)? else {
             tx.commit()?;
             return Ok(false);
@@ -853,6 +1068,7 @@ impl Store {
                 "DELETE FROM turns WHERE owner_id = ?1 AND turn_id=?2 AND state='not_delivered'",
                 params![self.owner_id(), turn],
             )?;
+            self.yield_continuation_in(&tx, &session)?;
         } else {
             self.fail_operator_item_in(&tx, &operation, code)?;
             self.fail_operator_queue_in(&tx, &session, code)?;

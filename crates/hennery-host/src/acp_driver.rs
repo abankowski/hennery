@@ -1,5 +1,6 @@
 //! Version boundary for the session actor. Actor-facing catalogue types stay
 //! stable while v2 wire notifications remain verbatim for persisted projections.
+use crate::limit_stop::{LimitStop, Stop};
 use agent_client_protocol::{
     Agent, ConnectionTo, Error, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, PreparedRequest, UntypedMessage,
 };
@@ -9,7 +10,7 @@ use std::{
     future::Future,
     marker::PhantomData,
     sync::{
-        Arc, LazyLock, Mutex,
+        Arc, LazyLock, Mutex, MutexGuard,
         atomic::{AtomicU16, Ordering},
     },
 };
@@ -24,55 +25,36 @@ struct Completion {
 #[derive(Default)]
 struct CarriedUsage {
     seen: bool,
-    incomplete: bool,
-    usage: Option<Box<hennery_proto::usage::TurnUsage>>,
+    sum: hennery_proto::usage::TurnSum,
 }
 impl CarriedUsage {
     fn add(&mut self, update: &Value) {
         self.seen = true;
         let response = json!({"stopReason":"end_turn","usage":update.get("usage"),"_meta":update.get("_meta")});
-        let usage = serde_json::from_value(response)
-            .ok()
-            .and_then(|r| crate::usage::from_response(&r, crate::profile::Profile::Claude));
-        let Some(next) = usage else {
-            self.incomplete = true;
-            return;
-        };
-        if let Some(total) = &mut self.usage {
-            if !total.tokens.add(&next.tokens) {
-                self.incomplete = true;
-            }
-            if total.models.is_empty() || next.models.is_empty() {
-                total.models.clear();
-            } else {
-                for model in next.models {
-                    if let Some(old) = total.models.iter_mut().find(|old| old.model == model.model) {
-                        if !old.tokens.add(&model.tokens) {
-                            self.incomplete = true;
-                        }
-                    } else {
-                        total.models.push(model);
-                    }
-                }
-                if total.models.len() > 32 {
-                    total.models.clear();
-                }
-            }
-        } else {
-            self.usage = Some(next);
-        }
+        let (source, verified) = crate::usage::source_of(crate::profile::Profile::Claude);
+        self.sum.add(&response, source, verified);
     }
     fn finish(mut self, update: &Value) -> Value {
         let mut result = json!({"stopReason":update["stopReason"].as_str().unwrap_or("end_turn"),"usage":update.get("usage"),"_meta":update.get("_meta")});
         if !self.seen {
+            // A `usage` that is there but does not parse would reach the
+            // actor as none (the schema's `DefaultOnError`), and the quota
+            // would then stand in for it: it stays unknown instead.
+            if result
+                .get("usage")
+                .is_some_and(|usage| !usage.is_null() && crate::usage::standard(usage).is_none())
+            {
+                without_counts(&mut result);
+            }
             return result;
         }
         self.add(update);
-        if self.incomplete {
+        if self.sum.incomplete {
             result["usage"] = Value::Null;
+            without_counts(&mut result);
             return result;
         }
-        if let Some(usage) = self.usage {
+        if let Some(usage) = self.sum.usage {
             result["usage"] = token_wire(&usage.tokens, false);
             let mut meta = update
                 .get("_meta")
@@ -95,6 +77,19 @@ impl CarriedUsage {
         result
     }
 }
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
+}
+/// Drop the quota's counts, and nothing else of `_meta`: with no `usage`
+/// beside them, the last segment's counts would be read as the turn's.
+fn without_counts(result: &mut Value) {
+    if let Some(quota) = result.pointer_mut("/_meta/quota").and_then(Value::as_object_mut) {
+        quota.remove("token_count");
+        quota.remove("model_usage");
+    }
+}
 fn token_wire(tokens: &hennery_proto::usage::TokenUsage, quota: bool) -> Value {
     let mut value = json!({"inputTokens":tokens.input_tokens,"outputTokens":tokens.output_tokens,"totalTokens":tokens.total_tokens});
     if let Some(n) = tokens.cache_read_tokens {
@@ -110,7 +105,13 @@ fn token_wire(tokens: &hennery_proto::usage::TokenUsage, quota: bool) -> Value {
 struct Lifecycle {
     pending: BTreeMap<String, Completion>,
     deliveries: BTreeMap<String, usize>,
-    idle: BTreeMap<String, Value>,
+    /// An idle kept while a steered message is unanswered, with what `limit`
+    /// said at that idle.
+    idle: BTreeMap<String, (Value, Option<Stop>)>,
+    /// The root session's usage limit, and what it said when the turn ended:
+    /// updates after that end belong to no turn.
+    limit: LimitStop,
+    ended_by_limit: Option<Stop>,
 }
 
 /// A locally verified reason to restart the adapter with v1, before creating
@@ -233,6 +234,20 @@ impl Driver {
         self.root_session.lock().expect("root session lock").clone()
     }
 
+    /// The usage limit that ended the turn just completed, as its error.
+    pub fn limit_stop(&self) -> Option<String> {
+        let lifecycle = self.lifecycle.lock().expect("lifecycle lock");
+        lifecycle.ended_by_limit.as_ref().map(|stop| stop.error.clone())
+    }
+
+    /// The turn just completed was recorded as ended by its limit.
+    pub fn confirm_limit(&self) {
+        let mut lifecycle = self.lifecycle.lock().expect("lifecycle lock");
+        if let Some(stop) = lifecycle.ended_by_limit.clone() {
+            lifecycle.limit.confirm(stop);
+        }
+    }
+
     pub fn version(&self) -> u16 {
         self.version.load(Ordering::SeqCst)
     }
@@ -243,18 +258,25 @@ impl Driver {
     /// Called after the notification was queued to the actor: its final update
     /// must be emitted before the actor reports completion of a submitted turn.
     pub fn observe(&self, payload: &Value) {
-        if self.version() != 2 || payload["update"]["sessionUpdate"] != "state_update" {
+        if self.version() != 2 {
             return;
         }
         let Some(session) = payload["sessionId"].as_str() else {
             return;
         };
         let update = &payload["update"];
+        let root = self.root_session().as_deref() == Some(session);
+        if update["sessionUpdate"] != "state_update" {
+            if root {
+                self.lifecycle.lock().expect("lifecycle lock").limit.observe(update);
+            }
+            return;
+        }
         let mut lifecycle = self.lifecycle.lock().expect("lifecycle lock");
         if matches!(update["state"].as_str(), Some("running" | "requires_action")) {
             let previous = lifecycle.idle.remove(session);
             if let Some(completion) = lifecycle.pending.get_mut(session) {
-                if let Some(previous) = previous {
+                if let Some((previous, _)) = previous {
                     completion.carried.add(&previous["update"]);
                 }
                 completion.started = true;
@@ -264,17 +286,27 @@ impl Driver {
         if update["state"] != "idle" {
             return;
         }
+        let limit = lifecycle.limit.stop().filter(|_| root);
         if lifecycle.deliveries.get(session).copied().unwrap_or(0) > 0 {
             if !lifecycle.idle.contains_key(session) || update.get("stopReason").is_some() {
-                lifecycle.idle.insert(session.into(), payload.clone());
+                lifecycle.idle.insert(session.into(), (payload.clone(), limit));
             }
             return;
         }
+        self.complete(lifecycle, session, update, limit);
+    }
+
+    /// The idle that ends the session's submitted turn, and the limit that did.
+    /// Under the caller's lock, so no delivery begins in between.
+    fn complete(&self, mut lifecycle: MutexGuard<'_, Lifecycle>, session: &str, update: &Value, limit: Option<Stop>) {
         let reason = update.get("stopReason").and_then(Value::as_str);
         if !lifecycle.pending.get(session).is_some_and(|p| p.started) {
             return;
         }
         let completion = lifecycle.pending.remove(session);
+        if self.root_session().as_deref() == Some(session) {
+            lifecycle.ended_by_limit = limit;
+        }
         drop(lifecycle);
         if let Some(completion) = completion {
             let reason = reason.unwrap_or("end_turn");
@@ -329,7 +361,7 @@ impl NativeDelivery {
         } else {
             None
         };
-        if accepted && let Some(idle) = idle.as_ref() {
+        if accepted && let Some((idle, _)) = idle.as_ref() {
             // Its SDK echo precedes the next running snapshot. Do not finish
             // on the boundary of the old turn that preceded that echo.
             if let Some(completion) = lifecycle.pending.get_mut(&self.session) {
@@ -341,9 +373,8 @@ impl NativeDelivery {
             return;
         }
         lifecycle.deliveries.remove(&self.session);
-        drop(lifecycle);
-        if !accepted && let Some(idle) = idle {
-            self.driver.observe(&idle);
+        if !accepted && let Some((idle, limit)) = idle {
+            self.driver.complete(lifecycle, &self.session, &idle["update"], limit);
         }
     }
 }
@@ -419,6 +450,10 @@ impl<T: JsonRpcResponse> Request<T> {
             let mut lifecycle = driver.lifecycle.lock().expect("lifecycle lock");
             if lifecycle.pending.contains_key(&session) {
                 return Box::pin(std::future::ready(Err(Error::invalid_request())));
+            }
+            if driver.root_session().as_deref() == Some(session.as_str()) {
+                lifecycle.limit.begin(unix_now());
+                lifecycle.ended_by_limit = None;
             }
             lifecycle.pending.insert(
                 session,
@@ -1010,6 +1045,214 @@ mod tests {
         task.abort();
     }
 
+    /// A prompt on `s`, acknowledged, then `updates` on the wire (each
+    /// `(sessionId, update)`), and the response the idle among them ends it
+    /// with, as the actor reads it.
+    async fn turn_of(
+        driver: &Driver,
+        writer: &mut DuplexStream,
+        reader: &mut BufReader<DuplexStream>,
+        updates: Vec<(&str, Value)>,
+    ) -> Option<Box<hennery_proto::usage::TurnUsage>> {
+        let command = driver.clone();
+        let mut prompt = tokio::spawn(async move {
+            command
+                .send_request(agent_client_protocol::v1::schema::PromptRequest::new("s", vec![]))
+                .block_task()
+                .await
+        });
+        let request = read(reader).await;
+        write(
+            writer,
+            json!({"jsonrpc":"2.0","id":request["id"],"result":{"messageId":"m"}}),
+        )
+        .await;
+        for (session, update) in updates {
+            let idle = update["state"] == "idle";
+            write(
+                writer,
+                json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":update}}),
+            )
+            .await;
+            if !idle {
+                // Only the root's idle ends the turn: a `token_usage`, a
+                // `usage_update` or a subagent's update does not.
+                assert!(
+                    tokio::time::timeout(std::time::Duration::from_millis(30), &mut prompt)
+                        .await
+                        .is_err(),
+                    "{update}"
+                );
+            }
+        }
+        let response = tokio::time::timeout(std::time::Duration::from_secs(2), &mut prompt)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        crate::usage::from_response(&response, crate::profile::Profile::Claude, false)
+    }
+
+    /// claude-agent-acp 0.119.2 ends a v2 turn with `usage` and `_meta.quota`
+    /// in its idle; 0.120.1 reports each model call as `token_usage` (with
+    /// `model`), the session's running total as `cumulativeUsage` on
+    /// `usage_update`, and the idle carries `_meta.quota` alone. The same
+    /// turn counts the same either way, from the idle, and a running total
+    /// is never added as an increment.
+    #[tokio::test]
+    async fn a_claude_turn_counts_the_same_with_usage_in_its_idle_or_token_usage_before_it() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        let count = json!({"totalTokens":1500,"inputTokens":200,"cachedInputTokens":1000,"cachedWriteTokens":200,"outputTokens":100,"reasoningOutputTokens":0});
+        let quota = json!({"quota":{"token_count":count,"model_usage":[{"model":"claude-opus-4-5-20251101","token_count":count}]}});
+        let older = turn_of(
+            &driver,
+            &mut writer,
+            &mut reader,
+            vec![
+                ("s", json!({"sessionUpdate":"state_update","state":"running","background":[]})),
+                ("s", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}})),
+                ("s", json!({"sessionUpdate":"usage_update","used":1500,"size":200000,"cost":{"amount":0.01,"currency":"USD"}})),
+                ("s", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[],
+                    "usage":{"inputTokens":200,"outputTokens":100,"totalTokens":1500,"cachedReadTokens":1000,"cachedWriteTokens":200},"_meta":quota})),
+            ],
+        )
+        .await
+        .expect("0.119.2 reports usage");
+        let newer = turn_of(
+            &driver,
+            &mut writer,
+            &mut reader,
+            vec![
+                ("s", json!({"sessionUpdate":"state_update","state":"running","background":[]})),
+                ("s", json!({"sessionUpdate":"token_usage","model":"claude-opus-4-5-20251101",
+                    "usage":{"totalTokens":1500,"inputTokens":1400,"outputTokens":100,"cachedReadTokens":1000,"cachedWriteTokens":200,"thoughtTokens":10}})),
+                ("s", json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"hi"}})),
+                ("s", json!({"sessionUpdate":"usage_update","used":1500,"size":200000,"cost":{"amount":0.01,"currency":"USD"},
+                    "cumulativeUsage":{"totalTokens":900000,"inputTokens":800000,"outputTokens":100000,"cachedReadTokens":700000,"cachedWriteTokens":50000,
+                        "models":[{"model":"claude-opus-4-5-20251101","usage":{"totalTokens":900000,"inputTokens":800000,"outputTokens":100000,"cachedReadTokens":700000,"cachedWriteTokens":50000}}]}})),
+                ("s", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[],"_meta":quota})),
+            ],
+        )
+        .await
+        .expect("0.120.1 reports usage");
+        assert_eq!(newer, older);
+        assert_eq!(newer.tokens.total_tokens, 1500);
+        assert_eq!(newer.tokens.input_tokens, 200);
+        assert_eq!(newer.models.len(), 1);
+        task.abort();
+    }
+
+    /// codex-acp 2.18.0 (ACP v2): `token_usage` after each model call, the
+    /// root's and its native subagents' on their own sessions, and an idle
+    /// with `_meta.quota` alone. The turn counts its quota, which is the
+    /// root's reading as before the bump; the subagent's count is not added.
+    #[tokio::test]
+    async fn a_codex_turn_counts_its_quota_and_a_subagent_token_usage_adds_nothing() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        let count = json!({"totalTokens":43093,"inputTokens":316,"cachedInputTokens":42752,"cacheWriteInputTokens":0,"outputTokens":25,"reasoningOutputTokens":0});
+        let call = json!({"sessionUpdate":"token_usage","usage":{"totalTokens":43093,"inputTokens":43068,"cachedReadTokens":42752,"cachedWriteTokens":0,"outputTokens":25,"thoughtTokens":0}});
+        let usage = turn_of(
+            &driver,
+            &mut writer,
+            &mut reader,
+            vec![
+                ("s", json!({"sessionUpdate":"state_update","state":"running","background":[]})),
+                ("s", call.clone()),
+                ("sub", json!({"sessionUpdate":"token_usage","usage":{"totalTokens":5000,"inputTokens":4900,"cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":100,"thoughtTokens":0}})),
+                ("sub", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[]})),
+                ("s", json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[],
+                    "_meta":{"quota":{"token_count":count,"model_usage":[{"model":"gpt-5.2-codex","token_count":count}]}}})),
+            ],
+        )
+        .await
+        .expect("2.18.0 reports usage");
+        assert_eq!(usage.tokens.total_tokens, 43093);
+        assert_eq!(usage.tokens.input_tokens, 316);
+        assert_eq!(usage.tokens.cache_read_tokens, Some(42752));
+        assert_eq!(usage.models[0].model, "gpt-5.2-codex");
+        // Codex before its first model call: `token_count` is null, so the
+        // count is unknown, not zero.
+        let unknown = turn_of(
+            &driver,
+            &mut writer,
+            &mut reader,
+            vec![
+                (
+                    "s",
+                    json!({"sessionUpdate":"state_update","state":"running","background":[]}),
+                ),
+                (
+                    "s",
+                    json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[],
+                    "_meta":{"quota":{"token_count":null,"model_usage":[]}}}),
+                ),
+            ],
+        )
+        .await;
+        assert!(unknown.is_none());
+        task.abort();
+    }
+
+    /// Two steered turns whose idles carry `_meta.quota` alone sum as those
+    /// with `usage` do; a quota with a null count makes the sum unknown.
+    #[test]
+    fn native_usage_sums_quota_only_idles() {
+        let idle = |total: u64, input: u64, output: u64| {
+            json!({"stopReason":"end_turn","_meta":{"quota":{"token_count":{"totalTokens":total,"inputTokens":input,"cachedInputTokens":0,"cachedWriteTokens":0,"outputTokens":output,"reasoningOutputTokens":0},
+                "model_usage":[{"model":"m","token_count":{"totalTokens":total,"inputTokens":input,"cachedInputTokens":0,"cachedWriteTokens":0,"outputTokens":output,"reasoningOutputTokens":0}}]}}})
+        };
+        let mut usage = CarriedUsage::default();
+        usage.add(&idle(5, 2, 3));
+        let result = usage.finish(&idle(4, 1, 3));
+        assert_eq!(result["usage"]["totalTokens"], 9);
+        assert_eq!(result["usage"]["cachedReadTokens"], 0);
+        assert_eq!(result["_meta"]["quota"]["token_count"]["totalTokens"], 9);
+        assert_eq!(
+            result["_meta"]["quota"]["model_usage"][0]["token_count"]["inputTokens"],
+            3
+        );
+        // An incomplete sum is unknown all the way through `from_response`:
+        // the last idle's quota counts go, the rest of its `_meta` stays.
+        let mut missing = CarriedUsage::default();
+        missing.add(&json!({"stopReason":"end_turn","_meta":{"quota":{"token_count":null,"model_usage":[]}}}));
+        let mut last = idle(4, 1, 3);
+        last["_meta"]["quota"]["plan"] = json!("pro");
+        last["_meta"]["other"] = json!(1);
+        let result = missing.finish(&last);
+        assert!(result["usage"].is_null());
+        assert_eq!(result["_meta"]["quota"], json!({"plan":"pro"}));
+        assert_eq!(result["_meta"]["other"], 1);
+        assert!(turn_usage(result).is_none());
+    }
+
+    /// What the actor reads from a finished response.
+    fn turn_usage(result: Value) -> Option<Box<hennery_proto::usage::TurnUsage>> {
+        let response: agent_client_protocol::v1::schema::PromptResponse = serde_json::from_value(result).unwrap();
+        crate::usage::from_response(&response, crate::profile::Profile::Claude, false)
+    }
+
+    /// A `usage` that is there but malformed is unknown, as before: the
+    /// schema reads it as none, so the quota beside it must not count. A
+    /// null `usage` is none, and the quota counts.
+    #[test]
+    fn a_malformed_usage_in_an_idle_counts_nothing_and_a_null_one_counts_its_quota() {
+        let count = json!({"totalTokens":5,"inputTokens":2,"cachedInputTokens":0,"cachedWriteTokens":0,"outputTokens":3,"reasoningOutputTokens":0});
+        let meta = json!({"quota":{"token_count":count,"model_usage":[{"model":"m","token_count":count}]},"other":1});
+        let malformed = CarriedUsage::default()
+            .finish(&json!({"stopReason":"end_turn","usage":{"inputTokens":"many"},"_meta":meta}));
+        assert_eq!(malformed["_meta"], json!({"quota":{},"other":1}));
+        assert!(turn_usage(malformed).is_none());
+        let inconsistent = CarriedUsage::default().finish(
+            &json!({"stopReason":"end_turn","usage":{"inputTokens":5,"outputTokens":5,"totalTokens":1},"_meta":meta}),
+        );
+        assert!(turn_usage(inconsistent).is_none());
+        let null = CarriedUsage::default().finish(&json!({"stopReason":"end_turn","usage":null,"_meta":meta}));
+        assert_eq!(null["_meta"], meta);
+        assert_eq!(turn_usage(null).unwrap().tokens.total_tokens, 5);
+    }
+
     #[tokio::test]
     async fn generic_invalid_params_is_not_a_reason_to_retry_v1() {
         let (driver, mut writer, mut reader, task) = fixture(true, true).await;
@@ -1147,5 +1390,79 @@ mod tests {
         assert_eq!(value["configOptions"][0]["id"], "model");
         assert_eq!(value["configOptions"][0]["options"][0]["group"], "g");
         assert_eq!(value["_meta"]["configId"], "keep");
+    }
+
+    /// The turn ended at the idle: what comes while the answer to a steered
+    /// message is awaited is after it, also when that message is refused.
+    #[tokio::test]
+    async fn an_idle_kept_for_a_refused_delivery_keeps_the_limit_it_ended_with() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        *driver.root_session.lock().unwrap() = Some("s".into());
+        let window = |status: &str| {
+            json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+                "status":status,"rateLimitType":"seven_day","resetsAt":253_402_300_799_i64}}})
+        };
+        let signals = [
+            window("rejected"),
+            json!({"sessionUpdate":"notice","severity":"error","title":"words"}),
+        ];
+        let withdrawn = [window("allowed")];
+        for (before, after, limited) in [(&signals[..], &withdrawn[..], true), (&[], &signals[..], false)] {
+            let response = driver
+                .send_request(agent_client_protocol::v1::schema::PromptRequest::new("s", vec![]))
+                .block_task();
+            let request = read(&mut reader).await;
+            write(
+                &mut writer,
+                json!({"jsonrpc":"2.0","id":request["id"],"result":{"messageId":"m"}}),
+            )
+            .await;
+            let native = driver.begin_native_delivery("s").unwrap();
+            let observe = |update: &Value| driver.observe(&json!({"sessionId":"s","update":update}));
+            observe(&json!({"sessionUpdate":"state_update","state":"running"}));
+            before.iter().for_each(observe);
+            observe(&json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn"}));
+            after.iter().for_each(observe);
+            native.finish(false);
+            tokio::time::timeout(std::time::Duration::from_secs(2), response)
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(driver.limit_stop().is_some(), limited);
+        }
+        task.abort();
+    }
+
+    /// The adapter of 27 December 2026 ended a turn at a limit with a plain
+    /// `end_turn`. A subagent's limit, on its own session, ends its own work
+    /// and not the root's turn.
+    #[tokio::test]
+    async fn only_the_roots_own_signals_mark_a_turn_ended_by_a_limit() {
+        let (driver, mut writer, mut reader, task) = fixture(true, false).await;
+        initialize(&driver, &mut writer, &mut reader, 2).await.unwrap();
+        *driver.root_session.lock().unwrap() = Some("s".into());
+        let state = |state: &str| ("s", json!({"sessionUpdate":"state_update","state":state}));
+        let rejected = json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+            "status":"rejected","rateLimitType":"seven_day","resetsAt":253_402_300_799_i64}}});
+        let notice = json!({"sessionUpdate":"notice","severity":"error","title":"words"});
+        let work = json!({"sessionUpdate":"agent_message_chunk","messageId":"m","content":{"type":"text","text":"hi"}});
+        for (session, last, limited) in [
+            ("s", None, true),
+            ("child", None, false),
+            ("s", Some(("s", work.clone())), false),
+            ("s", Some(("child", work.clone())), true),
+        ] {
+            let mut updates = vec![state("running"), (session, rejected.clone()), (session, notice.clone())];
+            updates.extend(last.clone());
+            updates.push(state("idle"));
+            turn_of(&driver, &mut writer, &mut reader, updates).await;
+            assert_eq!(driver.limit_stop().is_some(), limited, "{session} {last:?}");
+            // The next turn does some work and ends well.
+            let updates = vec![state("running"), ("s", work.clone()), state("idle")];
+            turn_of(&driver, &mut writer, &mut reader, updates).await;
+            assert_eq!(driver.limit_stop(), None);
+        }
+        task.abort();
     }
 }

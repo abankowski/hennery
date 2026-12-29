@@ -36,6 +36,15 @@ pub struct Item {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(type = "number", optional)]
     pub entry: Option<i64>,
+    /// The native session id of the subagent whose update made the item,
+    /// when it was a subagent's and not the root's (the collector marks a
+    /// child's update by the session's roots; `subagent` items, the
+    /// root's announcements of a child, are the root's). Absent for the
+    /// root's items: a client shows the item as the subagent's, labelled
+    /// from the `subagent` item with this `session_id`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub subagent: Option<String>,
     #[serde(flatten)]
     pub body: Body,
 }
@@ -78,10 +87,25 @@ pub enum Body {
         exit_code: Option<i64>,
         signal: Option<String>,
     },
-    /// The agent's plan, as its latest update in the group left it.
+    /// A plan as it stood at the end of this turn, or an empty snapshot clearing it.
     Plan {
         entries: Vec<PlanEntry>,
+        /// Session-scoped identity shared by snapshots of the same ACP plan.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        plan_key: Option<String>,
         /// Steps past `PLAN_MAX_ENTRIES` were left out, or a step was cut.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        #[ts(optional, as = "Option<bool>")]
+        truncated: bool,
+    },
+    /// One context compaction, with its bounded, optionally streamed summary.
+    Compaction {
+        status: CompactionStatus,
+        summary: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        error: Option<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         #[ts(optional, as = "Option<bool>")]
         truncated: bool,
@@ -93,6 +117,15 @@ pub enum Body {
     /// An update the fold does not know, or could not read: never dropped
     /// (client view spec D3). Shown collapsed, its JSON as text.
     Unrecognised(Unrecognised),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+#[serde(rename_all = "snake_case")]
+pub enum CompactionStatus {
+    InProgress,
+    Completed,
+    Failed,
+    Cancelled,
 }
 
 /// Merged text, cut at `TEXT_MAX_BYTES`.
@@ -410,6 +443,11 @@ pub enum MarkerKind {
     /// `reason`: the note's code (`config_failed` and `reapply_failed`: a
     /// config switch did not take); `text`: the note.
     HostNote,
+    /// The adapter's own words to the operator (ACP v2 `notice`), such as
+    /// why a turn stopped at a usage limit. `reason`: the severity, `info`,
+    /// `warning` or `error`; `text`: the title, then the description on the
+    /// next line. Plain text from outside.
+    Notice,
     /// `reason`: the seq; `text`: the body received, as JSON text.
     Conflict,
     /// `from` and `to`: hat ids.
@@ -450,6 +488,7 @@ mod tests {
             turn_id: Some("t1".into()),
             ts: "2026-10-02T08:00:00.000Z".into(),
             entry: None,
+            subagent: None,
             body: Body::ToolCall(ToolCall {
                 tool_call_id: "c1".into(),
                 tool_kind: Some("edit".into()),

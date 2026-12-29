@@ -14,6 +14,7 @@ mod lock;
 mod log;
 mod login;
 mod oauth_callback;
+mod recount;
 mod revoked;
 mod runtime;
 mod service;
@@ -160,6 +161,10 @@ struct CollectorCli {
 enum CollectorCommand {
     /// Exit 0 if the collector answers `/healthz`, else 1 (for containers).
     Healthcheck(HealthcheckArgs),
+    /// Count the turns stored without a token count from the events in the
+    /// database (Codex and Claude over ACP v2, from before 0.20). A preview
+    /// unless `--write`; the collector must be stopped first.
+    RecountUsage(recount::RecountArgs),
 }
 
 #[derive(Args)]
@@ -365,6 +370,10 @@ async fn main() -> std::process::ExitCode {
             command: Some(CollectorCommand::Healthcheck(args)),
             ..
         }) => Ok(collector_healthcheck(args)),
+        Command::Collector(CollectorCli {
+            command: Some(CollectorCommand::RecountUsage(args)),
+            ..
+        }) => recount::run(args, &mut std::io::stdout(), &mut std::io::stderr()).map(|()| std::process::ExitCode::SUCCESS),
         Command::Collector(CollectorCli {
             run: args,
             command: None,

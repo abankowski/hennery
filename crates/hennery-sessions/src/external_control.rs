@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::Poll,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
 
@@ -68,6 +68,13 @@ pub(crate) struct Receipt {
 pub(crate) struct Runtime {
     started: AtomicBool,
     flights: Mutex<HashSet<String>>,
+    /// Hosts that a continuation is being sent to.
+    continuing: Mutex<HashSet<String>>,
+    /// Continuations tried in vain, and when each is tried again.
+    deferred: Mutex<HashMap<String, Instant>>,
+    /// Hosts that did not answer in time, until they do, and when a
+    /// continuation asks each again.
+    silent: Mutex<HashMap<String, Instant>>,
     permits: Arc<Semaphore>,
     pub(crate) reads: Arc<Semaphore>,
     pub(crate) answer_connections: Mutex<HashMap<String, u64>>,
@@ -77,15 +84,95 @@ impl Default for Runtime {
         Self {
             started: AtomicBool::new(false),
             flights: Mutex::default(),
+            continuing: Mutex::default(),
+            deferred: Mutex::default(),
+            silent: Mutex::default(),
             permits: Arc::new(Semaphore::new(4)),
             reads: Arc::new(Semaphore::new(4)),
             answer_connections: Mutex::default(),
         }
     }
 }
+/// How many of the worker's four places continuations take at most. The rest
+/// are always free of them, for what clients ask for.
+const CONTINUATION_PLACES: usize = 2;
+/// A continuation that its host or session could not take is tried again after this.
+const HOST_RETRY: Duration = Duration::from_secs(5);
+/// A host that did not answer in time is asked again after this many timeouts.
+const SILENT_TIMEOUTS: u32 = 4;
+
+impl Runtime {
+    fn defer(&self, command: &Command) {
+        let mut deferred = self.deferred.lock().expect("external operations");
+        deferred.insert(command.operation_id.clone(), Instant::now() + HOST_RETRY);
+    }
+    /// `host` let a request time out: its continuations wait, whoever asked.
+    pub(crate) fn silent(&self, host: &str, wait: Duration) {
+        let mut silent = self.silent.lock().expect("external operations");
+        silent.insert(host.to_owned(), Instant::now() + wait);
+    }
+    fn answered(&self, host: &str) {
+        self.silent.lock().expect("external operations").remove(host);
+    }
+}
+/// The clients' operations that the worker may start now.
+fn ready_commands(state: &AppState) -> Result<Vec<(Command, Value)>> {
+    let flights = state
+        .external_commands
+        .flights
+        .lock()
+        .expect("external operations")
+        .clone();
+    state
+        .store
+        .external_pending_where(|command, host| host.is_none() && !flights.contains(&command.operation_id))
+}
+/// The continuations that the worker may start now, each with its host: one of
+/// a host at a time, and a host that was silent the last time after the others.
+pub(crate) fn ready_continuations(state: &AppState) -> Result<Vec<(Command, Value, String)>> {
+    let runtime = &state.external_commands;
+    let busy = runtime.continuing.lock().expect("external operations").clone();
+    let free = CONTINUATION_PLACES.saturating_sub(busy.len());
+    if free == 0 {
+        return Ok(Vec::new());
+    }
+    let now = Instant::now();
+    let deferred = {
+        let mut deferred = runtime.deferred.lock().expect("external operations");
+        deferred.retain(|_, until| *until > now);
+        deferred.clone()
+    };
+    let silent = runtime.silent.lock().expect("external operations").clone();
+    // Whether a host can take one, asked once however many wait for it.
+    let mut hosts: HashMap<String, bool> = HashMap::new();
+    let mut chosen = Vec::new();
+    let commands = state.store.external_pending_where(|command, host| {
+        let Some(host) = host.filter(|_| !deferred.contains_key(&command.operation_id)) else {
+            return false;
+        };
+        let open = hosts.entry(host.to_owned()).or_insert_with(|| {
+            !busy.contains(host) && silent.get(host).is_none_or(|until| *until <= now) && state.hub.is_ready(host)
+        });
+        let take = std::mem::replace(open, false);
+        if take {
+            chosen.push(host.to_owned());
+        }
+        take
+    })?;
+    let mut ready: Vec<_> = commands
+        .into_iter()
+        .zip(chosen)
+        .map(|((command, args), host)| (command, args, host))
+        .collect();
+    ready.sort_by_key(|(_, _, host)| silent.contains_key(host));
+    ready.truncate(free);
+    Ok(ready)
+}
 struct Flight {
     runtime: Arc<Runtime>,
     id: String,
+    /// The host of a continuation.
+    host: Option<String>,
 }
 impl Drop for Flight {
     fn drop(&mut self) {
@@ -94,6 +181,13 @@ impl Drop for Flight {
             .lock()
             .expect("external operations")
             .remove(&self.id);
+        if let Some(host) = &self.host {
+            self.runtime
+                .continuing
+                .lock()
+                .expect("external operations")
+                .remove(host);
+        }
     }
 }
 
@@ -309,7 +403,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
             ),
             (
                 "session_prompt",
-                "Send text or sealed image uploads. Default auto can steer the current attached turn. Queue waits for a new turn. Parked sessions resume with current grant and source-policy checks. Poll operation_get for the actual turn_id and result.delivery (steering or turn). Confirmed steering admission stays running until the target turn ends.",
+                "Send text or sealed image uploads. Default auto can steer the current attached turn. Queue waits for a new turn. Parked sessions resume with current grant and source-policy checks. Poll operation_get for the actual turn_id and result.delivery (steering or turn). Confirmed steering admission stays running until the target turn ends. If a usage limit ends the turn, the hat may continue it after the reset: result.continuation then has the scheduled operation, so do not send another prompt to continue. A new prompt replaces it.",
                 json!({"request_key":id,"session_id":id,"delivery":{"type":"string","enum":["auto","queue"],"default":"auto"},"text":{"type":"string","maxLength":32768},"attachments":{"type":"array","items":id,"maxItems":20}}),
                 vec!["request_key", "session_id"],
                 false,
@@ -351,7 +445,7 @@ pub(crate) fn tools(identity: &ExternalIdentity) -> Vec<Value> {
             ),
             (
                 "operation_get",
-                "Recover this client's operation by operation_id or request_key (exactly one). Returns current delivery/turn status without executing again.",
+                "Recover this client's operation by operation_id or request_key (exactly one). Returns current delivery/turn status without executing again. result.continuation names the operation that continues this turn after a usage limit, with its scheduled_at, state and code.",
                 json!({"operation_id":id,"request_key":id}),
                 vec![],
                 true,
@@ -691,6 +785,9 @@ fn read_indexed(
     )
 }
 
+/// How often the worker looks for a waiting continuation that lost what it needs.
+const CONTINUATION_PASS: Duration = Duration::from_secs(5);
+
 pub fn after_startup(state: &AppState) {
     if state.external_commands.started.swap(true, Ordering::AcqRel) {
         return;
@@ -704,6 +801,7 @@ pub fn after_startup(state: &AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut withdrawn: Option<Instant> = None;
         loop {
             tokio::select! {biased;()=state.shutdown.cancelled()=>break,_=tick.tick()=>{}}
             if let Err(error) = crate::external_tools::dispatch_answers(&state) {
@@ -715,11 +813,21 @@ pub fn after_startup(state: &AppState) {
             if let Err(error) = state.store.external_settle_operations() {
                 tracing::warn!(code=%error_code(&error),"external operation settlement deferred");
             }
-            let pending = match state.store.external_pending() {
-                Ok(p) => p,
-                Err(_) => continue,
+            if withdrawn.is_none_or(|at| at.elapsed() >= CONTINUATION_PASS) {
+                if let Err(error) = state.store.settle_external_continuations() {
+                    tracing::warn!(code=%error_code(&error),"continuation settlement deferred");
+                }
+                withdrawn = Some(Instant::now());
+            }
+            let Ok(commands) = ready_commands(&state) else { continue };
+            let Ok(continuations) = ready_continuations(&state) else {
+                continue;
             };
-            for (mut command, args) in pending {
+            let commands = commands.into_iter().map(|(command, args)| (command, args, None));
+            let continuations = continuations
+                .into_iter()
+                .map(|(command, args, host)| (command, args, Some(host)));
+            for (mut command, args, host) in commands.chain(continuations) {
                 let runtime = state.external_commands.clone();
                 let Ok(permit) = runtime.permits.clone().try_acquire_owned() else {
                     break;
@@ -732,12 +840,17 @@ pub fn after_startup(state: &AppState) {
                 {
                     continue;
                 }
+                if let Some(host) = &host {
+                    let mut continuing = runtime.continuing.lock().expect("external operations");
+                    continuing.insert(host.clone());
+                }
                 let state = state.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let _flight = Flight {
                         runtime,
                         id: command.operation_id.clone(),
+                        host,
                     };
                     tokio::select! {biased;()=state.shutdown.cancelled()=>{},result=execute(&state,&mut command,args)=>{
                         if let Err(error)=result {let _=state.store.external_finish(&command,"failed",Some(&error_code(&error)),None);}
@@ -747,10 +860,19 @@ pub fn after_startup(state: &AppState) {
         }
     });
 }
+fn silent(state: &AppState, host: &str) {
+    state
+        .external_commands
+        .silent(host, state.probe_timeout * SILENT_TIMEOUTS);
+}
 async fn resolved(state: &AppState, host: &str, path: &str) -> Result<()> {
-    let p = crate::resolve::resolve_on_host(state, host, path)
-        .await
-        .map_err(|_| anyhow::anyhow!("resolve_unavailable"))?;
+    let answer = crate::resolve::resolve_on_host(state, host, path).await;
+    match &answer {
+        Ok(_) => state.external_commands.answered(host),
+        Err(crate::resolve::NotResolved::NoAnswer) => silent(state, host),
+        Err(_) => {}
+    }
+    let p = answer.map_err(|_| anyhow::anyhow!("resolve_unavailable"))?;
     ensure!(p.is_dir && p.exists && p.canonical == path, "cwd_moved");
     Ok(())
 }
@@ -811,7 +933,8 @@ pub(crate) async fn response_value(response: Response) -> Result<(bool, Value)> 
     let value = serde_json::from_slice(&bytes).unwrap_or_else(|_| json!({"code":"operation_failed"}));
     Ok((success, value))
 }
-async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result<()> {
+pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result<()> {
+    let continuation = state.store.is_external_continuation(command)?;
     if command.tool == "session_prompt" {
         let s = state
             .store
@@ -839,8 +962,20 @@ async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result
         if s.lifecycle == "active" && state.store.prompt_must_queue(&s.id)? {
             return Ok(());
         }
+        // Its reset is hours after the turn: a host that is away by then is
+        // waited for. A prompt the client just sent is answered instead.
+        if continuation && !state.hub.is_ready(&s.host_id) {
+            state.external_commands.defer(command);
+            return Ok(());
+        }
     }
-    preflight(state, command, &args).await?;
+    match preflight(state, command, &args).await {
+        Err(error) if continuation && error.to_string() == "resolve_unavailable" => {
+            state.external_commands.defer(command);
+            return Ok(());
+        }
+        checked => checked?,
+    }
     if command.tool == "session_prompt"
         && state
             .store
@@ -852,7 +987,21 @@ async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result
         )
         .await?;
         if !success {
+            if matches!(value["code"].as_str(), Some("no_answer" | "delivery_unknown"))
+                && let Some(prompt) = &command.resolved_prompt
+            {
+                silent(state, &prompt.host);
+            }
+            // Still `starting`: the next handshake says what became of it.
             if value["code"] == "delivery_unknown" {
+                return Ok(());
+            }
+            if continuation
+                && value["code"]
+                    .as_str()
+                    .is_some_and(crate::external_continuation::resume_waits)
+            {
+                state.external_commands.defer(command);
                 return Ok(());
             }
             anyhow::bail!("resume_failed");
@@ -934,6 +1083,11 @@ async fn execute(state: &AppState, command: &mut Command, args: Value) -> Result
     let code = value["code"]
         .as_str()
         .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    if code == Some("delivery_unknown")
+        && let Some(prompt) = &command.resolved_prompt
+    {
+        silent(state, &prompt.host);
+    }
     let status = if success {
         if command.tool == "session_prompt" {
             "running"
@@ -961,62 +1115,8 @@ mod tests {
     use super::*;
     use crate::{
         external_clients::{NewClient, RootGrant},
-        store::Store,
+        external_fixture::world,
     };
-    use hennery_kernel::{
-        hosts::{Enrollment, Hosts},
-        operator::Operator,
-    };
-    fn world() -> (tempfile::TempDir, AppState, ExternalIdentity) {
-        let dir = tempfile::tempdir().unwrap();
-        let db = dir.path().join("db");
-        let hosts = Hosts::open(&db).unwrap();
-        hosts
-            .register(
-                "host",
-                &Enrollment {
-                    public_key: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".into(),
-                    name: "test".into(),
-                    platform: "test".into(),
-                    host_version: "test".into(),
-                },
-                0,
-            )
-            .unwrap();
-        let hat = hosts.host("host").unwrap().unwrap().default_hat_id;
-        let state = AppState::new(Store::open(&db).unwrap(), hosts, Operator::open(&db).unwrap());
-        state
-            .store
-            .create_session("session", "host", "fake", "/project", &hat, None)
-            .unwrap();
-        state
-            .store
-            .ingest("session", 1, &SessionBody::session_started("start", "agent"))
-            .unwrap();
-        let (_, token) = state
-            .store
-            .issue_external_client(&NewClient {
-                scope: None,
-                label: "test".into(),
-                hat_id: hat,
-                roots: vec![RootGrant {
-                    host_id: "host".into(),
-                    root: "/project".into(),
-                }],
-                read_metadata: true,
-                read_transcript: true,
-                control_sessions: true,
-                existing_sessions: true,
-                session_capacity: None,
-                expires_in_days: 1,
-                never_expires: false,
-                inbox_worker: false,
-                read_events: false,
-            })
-            .unwrap();
-        let identity = state.store.authenticate_external(&token).unwrap().unwrap();
-        (dir, state, identity)
-    }
     fn world_with_capacity(capacity: u32) -> (tempfile::TempDir, AppState, ExternalIdentity) {
         let (dir, state, _) = world();
         let hat = state.hosts.host("host").unwrap().unwrap().default_hat_id;
@@ -1289,6 +1389,277 @@ mod tests {
         let current = state.store.authenticate_external(&token).unwrap().unwrap();
         assert_eq!(current.client.scope.hat_ids, [original]);
         assert!(state.store.external_roots(&legacy).is_ok());
+    }
+
+    /// End a turn on a limit and schedule its continuation in an hour.
+    fn schedule_after_limit(state: &AppState, seq: u64) -> Result<()> {
+        use hennery_proto::frames::TurnOutcome;
+        let turn = format!("limited-{seq}");
+        let content = [json!({"type":"text","text":"work"})];
+        assert!(state.store.open_turn("session", &turn, &content)?);
+        let facts = [
+            SessionBody::TurnStarted {
+                turn_id: turn.clone(),
+                request_id: turn.clone(),
+            },
+            SessionBody::TurnEnded {
+                turn_id: turn,
+                outcome: TurnOutcome::Failed,
+                error: None,
+                usage: None,
+                stop_reason: None,
+            },
+        ];
+        for (at, fact) in facts.iter().enumerate() {
+            state.store.ingest("session", seq + at as u64, fact)?;
+        }
+        let events = state.store.events("session", 0, 100)?;
+        let event = events.iter().rfind(|e| e.kind == "turn_ended").unwrap().event_id;
+        state
+            .store
+            .schedule_continuation("session", event, (hennery_kernel::secret::unix_now() + 3600) * 1000)
+    }
+    fn external_prompt(state: &AppState, identity: &ExternalIdentity, key: &str) -> Receipt {
+        let args = json!({"request_key":key,"session_id":"session","text":key});
+        state
+            .store
+            .external_admit(identity, "session_prompt", key, &args)
+            .unwrap()
+    }
+
+    #[test]
+    fn an_external_prompt_replaces_the_scheduled_continuation() {
+        let (_dir, state, identity) = world();
+        schedule_after_limit(&state, 2).unwrap();
+        let prompt = external_prompt(&state, &identity, "now");
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+        let pending = state.store.external_pending().unwrap();
+        assert_eq!(pending.len(), 1, "it does not wait for the reset");
+        assert_eq!(pending[0].0.operation_id, prompt.operation_id);
+    }
+
+    #[test]
+    fn other_external_operations_and_replays_leave_the_schedule() {
+        let (_dir, state, identity) = world();
+        let first = external_prompt(&state, &identity, "same");
+        state
+            .store
+            .conn()
+            .execute("UPDATE external_operations SET state='completed'", [])
+            .unwrap();
+        schedule_after_limit(&state, 2).unwrap();
+        assert_eq!(
+            external_prompt(&state, &identity, "same").operation_id,
+            first.operation_id
+        );
+        let args = json!({"request_key":"park","session_id":"session"});
+        state
+            .store
+            .external_admit(&identity, "session_park", "park", &args)
+            .unwrap();
+        assert_eq!(state.store.operator_prompt_queue("session").unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_external_prompt_waits_behind_a_schedule_the_operator_edited() {
+        let (_dir, state, identity) = world();
+        schedule_after_limit(&state, 2).unwrap();
+        let id = state.store.operator_prompt_queue("session").unwrap()[0].id.clone();
+        state
+            .store
+            .edit_operator_prompt("session", &id, "my own words")
+            .unwrap();
+        external_prompt(&state, &identity, "after");
+        let queue = state.store.operator_prompt_queue("session").unwrap();
+        assert_eq!(queue[0].id, id);
+        assert_eq!(queue[0].reason, None, "released from its time");
+        assert!(state.store.operator_dispatch_ready("session").unwrap());
+        assert!(state.store.external_pending().unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_limit_schedules_nothing_ahead_of_a_waiting_external_prompt() {
+        let (_dir, state, identity) = world();
+        external_prompt(&state, &identity, "already-here");
+        let error = schedule_after_limit(&state, 2).unwrap_err();
+        assert_eq!(error.to_string(), "continuation_unavailable");
+        assert_eq!(state.store.external_pending().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_refused_continuation_yields_to_a_waiting_external_prompt() {
+        use hennery_proto::frames::{AgentIsolation, Capabilities, CollectorFrame};
+        let (_dir, state, identity) = world();
+        let (mailbox, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let socket = state
+            .hub
+            .register("host", mailbox, Capabilities(vec![]), AgentIsolation::default())
+            .unwrap();
+        state.hub.mark_ready("host", socket.conn_id);
+        schedule_after_limit(&state, 2).unwrap();
+        state
+            .store
+            .conn()
+            .execute("UPDATE session_dispatch_queue SET retry_after=1", [])
+            .unwrap();
+        assert!(
+            state
+                .store
+                .dispatch_operator_prompt("session", &state.hub, &mut None, None)
+                .unwrap()
+        );
+        let CollectorFrame::Prompt { request_id, .. } = frames.try_recv().unwrap() else {
+            panic!("expected the continuation")
+        };
+        external_prompt(&state, &identity, "newer");
+        assert_eq!(state.store.operator_prompt_queue("session").unwrap().len(), 1);
+        state
+            .store
+            .reject_operator_prompt("host", &request_id, "turn_in_progress")
+            .unwrap();
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+        assert_eq!(state.store.external_pending().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn an_external_prompt_waits_for_the_configuration_of_a_resuming_session() {
+        use hennery_proto::{
+            delegation_host::{
+                CatalogFreshness, ConfigCompleteness, ConfigEvidence, HostCatalog, SecurityClassification,
+            },
+            frames::{AgentIsolation, Capabilities, SessionConfig},
+        };
+        let (_dir, state, identity) = world();
+        let (mailbox, mut frames) = tokio::sync::mpsc::unbounded_channel();
+        let socket = state
+            .hub
+            .register("host", mailbox, Capabilities(vec![]), AgentIsolation::default())
+            .unwrap();
+        state.hub.mark_ready("host", socket.conn_id);
+        schedule_after_limit(&state, 2).unwrap();
+        let required = SessionConfig {
+            model: Some("asked-for-at-the-resume".into()),
+            ..Default::default()
+        };
+        state
+            .store
+            .conn()
+            .execute(
+                "UPDATE session_dispatch_queue SET state='waiting_config',retry_after=1,required_config=?1",
+                [serde_json::to_string(&required).unwrap()],
+            )
+            .unwrap();
+        external_prompt(&state, &identity, "after");
+        let catalog = HostCatalog {
+            saved_at: None,
+            agent: "fake".into(),
+            adapter_revision: "fixture".into(),
+            freshness: CatalogFreshness::Fresh,
+            config_options: vec![],
+            defaults: SessionConfig::default(),
+            security: SecurityClassification {
+                known: true,
+                axes: Default::default(),
+            },
+        };
+        for (model, confirmed) in [("another", false), ("asked-for-at-the-resume", true)] {
+            assert!(state.store.external_pending().unwrap().is_empty(), "{model}");
+            let evidence = ConfigEvidence {
+                attach_generation: 1,
+                config_revision: 1,
+                completeness: ConfigCompleteness::Complete,
+                actual: SessionConfig {
+                    model: Some(model.into()),
+                    ..Default::default()
+                },
+            };
+            state
+                .store
+                .conn()
+                .execute(
+                    "INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config,launch_sent,evidence)
+                     VALUES (?1,'session',1,'{}',1,?2) ON CONFLICT(owner_id,session_id) DO UPDATE SET
+                     attach_generation=1,evidence=excluded.evidence",
+                    rusqlite::params![state.store.owner_id(), serde_json::to_string(&evidence).unwrap()],
+                )
+                .unwrap();
+            let sent = state
+                .store
+                .dispatch_operator_prompt("session", &state.hub, &mut None, Some(&catalog))
+                .unwrap();
+            assert!(!sent && frames.try_recv().is_err(), "the continuation is never sent");
+            assert_eq!(state.store.external_pending().unwrap().len(), usize::from(confirmed));
+        }
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_external_prompt_returned_to_the_queue_replaces_a_schedule_made_meanwhile() {
+        let (_dir, state, identity) = world();
+        external_prompt(&state, &identity, "started");
+        let (command, _) = state.store.external_pending().unwrap().remove(0);
+        assert!(state.store.external_begin(&command).unwrap());
+        schedule_after_limit(&state, 2).unwrap();
+        state.store.external_finish(&command, "queued", None, None).unwrap();
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+        assert_eq!(state.store.external_pending().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn external_steering_returned_to_the_queue_replaces_a_schedule() {
+        use hennery_proto::frames::SteeringOutcome;
+        let (_dir, state, identity) = world();
+        let prompt = external_prompt(&state, &identity, "steered");
+        let pending = json!({"delivery":"steering","admission":"pending"}).to_string();
+        state
+            .store
+            .conn()
+            .execute(
+                "UPDATE external_operations SET state='running',request_id='steer',steering_turn='limited-2',result=?1",
+                [pending],
+            )
+            .unwrap();
+        schedule_after_limit(&state, 2).unwrap();
+        let mut conn = state.store.conn();
+        let tx = conn.transaction().unwrap();
+        state
+            .store
+            .settle_external_steering_in(&tx, "session", "steer", &SteeringOutcome::PromptRequired)
+            .unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+        let pending = state.store.external_pending().unwrap();
+        assert_eq!(pending[0].0.operation_id, prompt.operation_id);
+    }
+
+    #[test]
+    fn retrying_a_failed_message_replaces_the_schedule() {
+        use hennery_proto::frames::{AgentIsolation, Capabilities};
+        let (_dir, state, _) = world();
+        let (mailbox, _frames) = tokio::sync::mpsc::unbounded_channel();
+        let socket = state
+            .hub
+            .register("host", mailbox, Capabilities(vec![]), AgentIsolation::default())
+            .unwrap();
+        state.hub.mark_ready("host", socket.conn_id);
+        let content = crate::content::check(vec![json!({"type":"text","text":"try me again"})]).unwrap();
+        let failed = [(); 2].map(|()| state.store.enqueue_operator_prompt("session", &content).unwrap());
+        state
+            .store
+            .fail_unavailable_operator_queue("session", "host_offline")
+            .unwrap();
+        schedule_after_limit(&state, 2).unwrap();
+        for id in failed.iter().rev() {
+            state.store.retry_operator_prompt("session", id, &state.hub).unwrap();
+        }
+        let queue = state.store.operator_prompt_queue("session").unwrap();
+        let queue: Vec<_> = queue.into_iter().map(|item| (item.id, item.state)).collect();
+        assert_eq!(
+            queue,
+            failed.map(|id| (id, "queued".to_owned())),
+            "in their first order"
+        );
     }
 
     #[tokio::test]

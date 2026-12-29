@@ -6419,6 +6419,26 @@
       ],
       "type": "object"
     },
+    "Precision": {
+      "description": "How far a turn's count can be trusted (usage marks, 2026-12-27).",
+      "oneOf": [
+        {
+          "const": "exact",
+          "description": "The adapter's summary of the whole turn.",
+          "type": "string"
+        },
+        {
+          "const": "approximate",
+          "description": "Summed from the adapter's per-call reports; the turn had no summary.",
+          "type": "string"
+        },
+        {
+          "const": "incomplete",
+          "description": "The adapter's own summary, which it says covers only part of the turn.",
+          "type": "string"
+        }
+      ]
+    },
     "Project": {
       "description": "One git repository `list_projects` found under a workspace root (ACP\ncore §7).",
       "properties": {
@@ -6921,6 +6941,13 @@
             "$ref": "#/$defs/StoredBlock"
           },
           "type": "array"
+        },
+        "external_client": {
+          "description": "The external client whose own continuation this is, after a usage limit\nended its turn. The operator can remove it, not edit or steer it.",
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "id": {
           "type": "string"
@@ -9267,6 +9294,131 @@
         }
       ]
     },
+    "SubagentCalls": {
+      "description": "Model calls of a turn's native subagents, as the `token_usage` updates\non their own ACP v2 sessions report them (codex-acp 2.18.0,\nclaude-agent-acp 0.120.1). A call without tokens is never reported, so\n`calls` is at least one wherever this appears.",
+      "properties": {
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        }
+      },
+      "required": [
+        "calls",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "SubagentCounted": {
+      "description": "How a turn's subagent calls relate to the turn's own numbers, read from\nthe idle's shape at the turn's end (subagent usage design, 2026-12-26).",
+      "oneOf": [
+        {
+          "const": "apart",
+          "description": "In neither `tokens` nor `models`: the rows add up to the count\nexactly (Codex: one row equal to `token_count`).",
+          "type": "string"
+        },
+        {
+          "const": "within",
+          "description": "Already in the `models` rows, which exceed the count by at least the\ncalls (Claude: `result.modelUsage` counts its subagents).",
+          "type": "string"
+        },
+        {
+          "const": "unknown",
+          "description": "The shape does not say: no rows, no count, rows exceeding the count\nby less than the calls, or calls carried from before the turn.",
+          "type": "string"
+        }
+      ]
+    },
+    "SubagentTotals": {
+      "description": "A session's (or family's) subagent calls: everything reported, and by\nhow it relates to the counts. `pending` are the calls reported after\nthe last turn ended, which the next turn to end takes.",
+      "properties": {
+        "apart": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "pending": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "turns": {
+          "description": "Turns with any subagent call.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "unknown": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "within": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentCalls"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "required": [
+        "calls",
+        "turns",
+        "tokens"
+      ],
+      "type": "object"
+    },
+    "SubagentUsage": {
+      "description": "A turn's subagent calls and how they relate to its count.",
+      "properties": {
+        "calls": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "counted": {
+          "$ref": "#/$defs/SubagentCounted"
+        },
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        }
+      },
+      "required": [
+        "calls",
+        "tokens",
+        "counted"
+      ],
+      "type": "object"
+    },
     "TextRole": {
       "enum": [
         "user",
@@ -9359,6 +9511,27 @@
       ],
       "type": "object"
     },
+    "TurnCost": {
+      "description": "What the runtime priced one turn or run at (Grok's `costUsdTicks`): its\nown valuation, not a bill. `partial` is the runtime's own word that the\nprice covers only part of the work.",
+      "properties": {
+        "amount": {
+          "format": "double",
+          "type": "number"
+        },
+        "currency": {
+          "type": "string"
+        },
+        "partial": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "amount",
+        "currency",
+        "partial"
+      ],
+      "type": "object"
+    },
     "TurnOutcome": {
       "description": "How a turn ended. Exactly one `turn_ended` per accepted turn (ACP core §4.4).",
       "enum": [
@@ -9371,15 +9544,41 @@
     },
     "TurnUsage": {
       "properties": {
+        "cost": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnCost"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The runtime's own price for the turn, when it gave one."
+        },
         "models": {
           "items": {
             "$ref": "#/$defs/ModelUsage"
           },
           "type": "array"
         },
+        "precision": {
+          "$ref": "#/$defs/Precision",
+          "description": "How far the count can be trusted; exact unless the adapter said\notherwise."
+        },
         "source": {
-          "description": "Adapter profile, not an asserted billing identity.",
+          "description": "Adapter profile, not an asserted billing identity; `grok` when the\nadapter advertised `grokShell` and the count is its `_meta.usage`.",
           "type": "string"
+        },
+        "subagents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentUsage"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The turn's subagent calls, when any were reported (ACP v2)."
         },
         "tokens": {
           "$ref": "#/$defs/TokenUsage"
@@ -9389,6 +9588,24 @@
         "source",
         "tokens",
         "models"
+      ],
+      "type": "object"
+    },
+    "TurnsSubtotal": {
+      "description": "Turns under one precision mark, and what they add to the total.",
+      "properties": {
+        "tokens": {
+          "$ref": "#/$defs/TokenUsage"
+        },
+        "turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "turns",
+        "tokens"
       ],
       "type": "object"
     },
@@ -9592,6 +9809,17 @@
     },
     "UsageTotals": {
       "properties": {
+        "approximate": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnsSubtotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Turns in `tokens` whose count was summed from per-call reports."
+        },
         "cost": {
           "anyOf": [
             {
@@ -9601,6 +9829,17 @@
               "type": "null"
             }
           ]
+        },
+        "incomplete": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/TurnsSubtotal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Turns in `tokens` whose adapter said the count covers only part of\nthe turn."
         },
         "models": {
           "items": {
@@ -9616,11 +9855,27 @@
           "minimum": 0,
           "type": "integer"
         },
+        "reports_calls": {
+          "default": false,
+          "description": "The adapter has reported model calls one by one (ACP v2\n`token_usage`, root or subagent). False: no `subagents` means\nunknown, not none.",
+          "type": "boolean"
+        },
         "since": {
           "type": [
             "string",
             "null"
           ]
+        },
+        "subagents": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SubagentTotals"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Subagent calls, when any were reported; not in `tokens` or `models`\nwhen `apart`."
         },
         "tokens": {
           "anyOf": [
@@ -9633,6 +9888,13 @@
           ]
         },
         "turns": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "wakes": {
+          "default": 0,
+          "description": "Runs the agent made on its own after a subagent woke it (Grok),\ncounted in `tokens` and `models` but in no turn.",
           "format": "uint64",
           "minimum": 0,
           "type": "integer"

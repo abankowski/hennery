@@ -19,6 +19,20 @@ fn identity(metadata: &std::fs::Metadata) -> Identity {
     (metadata.dev(), metadata.ino())
 }
 
+/// The database must be one regular file under one name: a symlink would
+/// lock and secure another path than SQLite writes, a hard link would let
+/// a second writer in under another name. `metadata` is the path's own
+/// (`symlink_metadata`), not its target's.
+pub fn sole_regular_file(metadata: &std::fs::Metadata, path: &Path) -> Result<()> {
+    anyhow::ensure!(metadata.is_file(), "a symlink is refused: {}", path.display());
+    anyhow::ensure!(
+        metadata.nlink() == 1,
+        "hard-linked databases are refused: {}",
+        path.display()
+    );
+    Ok(())
+}
+
 /// Reentrant on one thread so a store can call a second module while it
 /// owns the gate. Guards cannot cross an await or move to another thread.
 #[derive(Debug, Default)]
@@ -81,8 +95,7 @@ impl Coordination {
             let mut owners = registry().lock().expect("writer registry");
             match std::fs::symlink_metadata(path) {
                 Ok(metadata) => {
-                    anyhow::ensure!(metadata.is_file(), "a symlink is refused: {}", path.display());
-                    anyhow::ensure!(metadata.nlink() == 1, "hard-linked databases are refused");
+                    sole_regular_file(&metadata, path)?;
                     if let Some(entry) = owners.get(&identity(&metadata)) {
                         if let Some(owner) = entry.upgrade() {
                             drop(owners);
@@ -148,40 +161,10 @@ impl Coordination {
     }
 
     fn first(file: std::fs::File, path: &Path, id: Identity) -> Result<Self> {
-        // Darwin SQLite may itself use flock on its database. Ownership
-        // therefore has a distinct private sidecar, never the SQLite file.
-        let canonical = path.canonicalize()?;
-        let mut lock_path = canonical.as_os_str().to_os_string();
-        lock_path.push(".writer.lock");
-        let lock_file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW)
-            .open(lock_path)?;
-        anyhow::ensure!(
-            lock_file.metadata()?.nlink() == 1,
-            "hard-linked writer locks are refused"
-        );
-        // SAFETY: lock_file owns this descriptor; released when the handle closes.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        while unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
-            let err = std::io::Error::last_os_error();
-            if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
-                if std::time::Instant::now() < deadline {
-                    std::thread::sleep(std::time::Duration::from_millis(20));
-                    continue;
-                }
-                bail!("another process owns this database writer");
-            }
-            return Err(err).context("acquire database writer ownership");
-        }
         Ok(Self {
             gate: Arc::default(),
             _database: Some(file),
-            _ownership: Some(lock_file),
+            _ownership: Some(lock_writer(path)?),
             identity: Some(id),
             files: Mutex::default(),
         })
@@ -238,6 +221,64 @@ impl Coordination {
     }
 }
 
+/// The writer lock of the database at `path`: `<canonical>.writer.lock`,
+/// flocked exclusively, with a short wait for a writer on its way out.
+/// Darwin SQLite may itself use flock on its database, so ownership has a
+/// distinct private sidecar, never the SQLite file. Held while the
+/// returned handle lives.
+fn lock_writer(path: &Path) -> Result<std::fs::File> {
+    let canonical = path.canonicalize()?;
+    let mut lock_path = canonical.as_os_str().to_os_string();
+    lock_path.push(".writer.lock");
+    let lock_file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(lock_path)?;
+    anyhow::ensure!(
+        lock_file.metadata()?.nlink() == 1,
+        "hard-linked writer locks are refused"
+    );
+    // SAFETY: lock_file owns this descriptor; released when the handle closes.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while unsafe { libc::flock(lock_file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
+        let err = std::io::Error::last_os_error();
+        if err.raw_os_error() == Some(libc::EWOULDBLOCK) {
+            if std::time::Instant::now() < deadline {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                continue;
+            }
+            bail!("another process owns this database writer");
+        }
+        return Err(err).context("acquire database writer ownership");
+    }
+    Ok(lock_file)
+}
+
+/// The writer lock of an existing database, for a process that writes to
+/// it without being a writer through `db::open`: an operator command that
+/// opens the database itself. The same lock the collector holds
+/// (`lock_writer`) and the same file identity checks (`sole_regular_file`:
+/// no symlink, no hard link), so neither writes beside the other; the
+/// database must be there already (nothing is created but the lock
+/// sidecar) and nothing is migrated. Held while the value lives.
+#[derive(Debug)]
+pub struct WriterLock {
+    _lock: std::fs::File,
+}
+impl WriterLock {
+    pub fn acquire(path: &Path) -> Result<Self> {
+        let metadata = std::fs::symlink_metadata(path).with_context(|| format!("lock {}", path.display()))?;
+        sole_regular_file(&metadata, path)?;
+        Ok(Self {
+            _lock: lock_writer(path)?,
+        })
+    }
+}
+
 impl Drop for Coordination {
     fn drop(&mut self) {
         if let Some(id) = self.identity {
@@ -280,6 +321,57 @@ mod tests {
         assert_eq!((metadata.st_dev, metadata.st_ino), (identity.st_dev, identity.st_ino));
         assert_eq!(metadata.st_nlink, 0);
         drop(owner);
+    }
+
+    /// The lock an operator command takes is the writer's own: a writer
+    /// through `db::open` keeps it out, it keeps a writer out, and it
+    /// makes no database where there is none.
+    #[test]
+    fn the_writer_lock_is_exclusive_with_a_writer_and_makes_no_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hennery.db");
+        let err = WriterLock::acquire(&path).unwrap_err();
+        assert!(format!("{err:#}").contains("hennery.db"), "{err:#}");
+        assert!(!path.exists(), "no database was made");
+        let writer = crate::db::open(&path).unwrap();
+        writer.execute_batch("CREATE TABLE t(x)").unwrap();
+        let err = WriterLock::acquire(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("another process owns this database writer"),
+            "{err:#}"
+        );
+        drop(writer);
+        let lock = WriterLock::acquire(&path).unwrap();
+        let err = crate::db::open(&path).unwrap_err();
+        assert!(
+            err.to_string().contains("another process owns this database writer"),
+            "{err:#}"
+        );
+        drop(lock);
+        crate::db::open(&path).unwrap();
+    }
+
+    /// The lock is of one file: a hard link or a symlink to the database
+    /// would lock another path and write beside the writer. Both are
+    /// refused, as `Coordination::acquire` refuses them.
+    #[test]
+    fn the_writer_lock_refuses_a_hard_link_and_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("hennery.db");
+        crate::db::open(&path)
+            .unwrap()
+            .execute_batch("CREATE TABLE t(x)")
+            .unwrap();
+        let link = dir.path().join("elsewhere.db");
+        std::os::unix::fs::symlink(&path, &link).unwrap();
+        let err = WriterLock::acquire(&link).unwrap_err();
+        assert!(err.to_string().contains("symlink"), "{err:#}");
+        std::fs::remove_file(&link).unwrap();
+        std::fs::hard_link(&path, &link).unwrap();
+        let err = WriterLock::acquire(&link).unwrap_err();
+        assert!(err.to_string().contains("hard-linked"), "{err:#}");
+        std::fs::remove_file(&link).unwrap();
+        WriterLock::acquire(&path).unwrap();
     }
 
     #[test]
