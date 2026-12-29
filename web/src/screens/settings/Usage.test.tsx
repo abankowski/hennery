@@ -28,7 +28,7 @@ const USAGE: UsageAccounts = {
     { hat_id: WORK.id, host_id: 'host-2', agent: 'codex', session_id: 's4', observed_at: at(-1) },
   ],
   hosts: [
-    { host_id: 'host-2', hat_ids: [WORK.id], agents: [{ agent: 'claude', account_id: 'claude:robot@example.com' }, { agent: 'codex' }] },
+    { host_id: 'host-2', hat_ids: [WORK.id], agents: [{ agent: 'claude', account_id: 'claude:robot@example.com' }, { agent: 'codex' }, { agent: 'grok' }] },
     { host_id: 'host-1', hat_ids: [PERSONAL.id, WORK.id], agents: [{ agent: 'claude', account_id: 'claude:me@example.com' }, { agent: 'codex', account_id: 'codex:me@example.com' }] },
     { host_id: 'host-3', hat_ids: [PERSONAL.id], agents: [] },
   ],
@@ -60,14 +60,17 @@ describe('the Usage page', () => {
     // The host runs an older version: said once, by name.
     expect(screen.getByText('laptop runs an older host and reports no limits.')).toBeVisible()
     const table = screen.getByRole('table', { name: 'Accounts by host' })
-    expect(within(table).getAllByRole('columnheader').map(h => h.textContent)).toEqual(['Host', 'Claude', 'Codex', 'Hats'])
-    const rows = within(table).getAllByRole('row').slice(1).map(r => within(r).getAllByRole('cell').map(c => c.textContent))
-    expect(rows).toEqual([
-      ['Team, robot@example.com', 'Not signed in', 'Work'],
-      ['No reading yet', 'No reading yet', 'Personal'],
-      ['Max, me@example.com', 'Plus, me@example.com', 'PersonalWork'],
+    expect(within(table).getAllByRole('columnheader').map(h => h.textContent)).toEqual(['Agent', 'Account'])
+    // A group per host with its hats, and a row in it for every agent seen anywhere.
+    const groups = within(table).getAllByRole('rowgroup').slice(1).map(g => [
+      [...g.querySelectorAll('.use-host, .use-host-hats > *')].map(e => e.textContent),
+      ...within(g).getAllByRole('row').slice(1).map(r => [...r.children].map(c => c.textContent)),
     ])
-    expect(within(table).getAllByRole('rowheader').map(h => h.textContent)).toEqual(['host-2', 'host-3', 'laptop'])
+    expect(groups).toEqual([
+      [['host-2', 'Work'], ['Claude', 'Team, robot@example.com'], ['Codex', 'Not signed in'], ['Grok', 'Not signed in']],
+      [['host-3', 'Personal'], ['Claude', 'No reading yet'], ['Codex', 'No reading yet'], ['Grok', 'No reading yet']],
+      [['laptop', 'Personal', 'Work'], ['Claude', 'Max, me@example.com'], ['Codex', 'Plus, me@example.com'], ['Grok', 'No reading yet']],
+    ])
     // Nothing failed: once the read on opening is over, the status line is
     // empty and the button is at rest.
     expect(await screen.findByRole('button', { name: 'Refresh' })).toBeEnabled()

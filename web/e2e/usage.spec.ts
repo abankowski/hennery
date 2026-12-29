@@ -121,7 +121,8 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
         await page.emulateMedia({ colorScheme: appearance })
       }
       const table = page.getByRole('table', { name: 'Accounts by host' })
-      await expect(table.getByRole('row').filter({ hasText: 'dev-box' })).toContainText('Max, me@example.com')
+      await expect(table.getByRole('rowgroup').filter({ hasText: 'dev-box' })).toContainText('Max, me@example.com')
+      expect(await table.evaluate(t => t.scrollWidth <= t.parentElement!.clientWidth)).toBe(true)
       // Refresh shows it is running, then the same card, and the failure again.
       const refresh = page.getByRole('button', { name: 'Refresh', exact: true })
       await refresh.click()

@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Show accounts by host in Settings › Usage. An account is signed in on a host, not in a hat, yet each card listed every hat with the same hosts after it. A card now lists the hosts the account is signed in on, each once, with the hats a session there can get: the host's default hat and those its path rules name. The table below has a row per host, with its account per agent and its hats. The rail's hat letters and a card's warning name the same hats, so a hat that cannot run on an account's host is no longer named. `GET /api/usage/accounts` gains `hosts`, and an account's `hats` follows it.
+- Show accounts by host in Settings › Usage. An account is signed in on a host, not in a hat, yet each card listed every hat with the same hosts after it. A card now lists the hosts the account is signed in on, each once, with the hats a session there can get: the host's default hat and those its path rules name. The table below has a group per host, with its hats and a row per agent, so it no longer scrolls sideways however many agents there are. The rail's hat letters and a card's warning name the same hats, so a hat that cannot run on an account's host is no longer named. `GET /api/usage/accounts` gains `hosts`, and an account's `hats` follows it.
 
 ## 0.21.0
 

@@ -148,7 +148,7 @@ function Card({ account, hosts, hatOf, hostName, now }: { account: AccountUsage;
   </section>
 }
 
-/** Which account each host uses, a column per agent, and the hats that use it there. */
+/** Which account each host uses: a group per host, headed by its name and hats, with a row per agent, so any number of agents fits a phone. */
 function HostTable({ usage, hatOf, hostName }: { usage: UsageAccounts; hatOf: (id: string) => HatItem | undefined; hostName: (id: string) => string }) {
   const agents = [...new Set(['claude', 'codex', ...usage.hosts.flatMap(h => h.agents.map(a => a.agent))])]
   const cell = (row: HostAgentAccount | undefined) => {
@@ -160,8 +160,11 @@ function HostTable({ usage, hatOf, hostName }: { usage: UsageAccounts; hatOf: (i
   return <section className="use-table-sec" aria-labelledby="use-table-h">
     <div className="ui-group-head"><h2 id="use-table-h">Which account each host uses</h2><p>Every hat of a host uses the accounts signed in there. To change one, sign in to another account on that host. A host's hats are its default hat and those with a folder on it.</p></div>
     <div className="use-table-wrap"><table className="tbl" aria-label="Accounts by host">
-      <thead><tr><th scope="col">Host</th>{agents.map(a => <th key={a} scope="col">{agentName(a)}</th>)}<th scope="col">Hats</th></tr></thead>
-      <tbody>{byName(usage.hosts, hostName).map(h => <tr key={h.host_id}><th scope="row">{hostName(h.host_id)}</th>{agents.map(a => <td key={a}>{cell(h.agents.find(r => r.agent === a))}</td>)}<td><HatChips ids={h.hat_ids} hatOf={hatOf} /></td></tr>)}</tbody>
+      <thead><tr><th scope="col">Agent</th><th scope="col">Account</th></tr></thead>
+      {byName(usage.hosts, hostName).map(h => <tbody key={h.host_id}>
+        <tr className="use-host-row"><th scope="rowgroup" colSpan={2}><span><span className="use-host">{hostName(h.host_id)}</span><HatChips ids={h.hat_ids} hatOf={hatOf} /></span></th></tr>
+        {agents.map(a => <tr key={a}><th scope="row">{agentName(a)}</th><td>{cell(h.agents.find(r => r.agent === a))}</td></tr>)}
+      </tbody>)}
     </table></div>
   </section>
 }
