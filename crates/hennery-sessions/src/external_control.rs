@@ -68,6 +68,8 @@ pub(crate) struct Receipt {
 pub(crate) struct Runtime {
     started: AtomicBool,
     flights: Mutex<HashSet<String>>,
+    /// Continuations that wait for a host, and when each is tried again.
+    deferred: Mutex<HashMap<String, Instant>>,
     permits: Arc<Semaphore>,
     pub(crate) reads: Arc<Semaphore>,
     pub(crate) answer_connections: Mutex<HashMap<String, u64>>,
@@ -77,11 +79,39 @@ impl Default for Runtime {
         Self {
             started: AtomicBool::new(false),
             flights: Mutex::default(),
+            deferred: Mutex::default(),
             permits: Arc::new(Semaphore::new(4)),
             reads: Arc::new(Semaphore::new(4)),
             answer_connections: Mutex::default(),
         }
     }
+}
+/// A connected host that does not answer is asked again after this.
+const HOST_RETRY: Duration = Duration::from_secs(5);
+/// One that went away with a resume may still be starting the session when it
+/// is back, and says so itself; only then is it asked again.
+const RESUME_RETRY: Duration = Duration::from_secs(90);
+
+impl Runtime {
+    fn defer(&self, command: &Command, wait: Duration) {
+        let mut deferred = self.deferred.lock().expect("external operations");
+        deferred.insert(command.operation_id.clone(), Instant::now() + wait);
+    }
+}
+/// What the worker may start now. A continuation whose host is away, or was
+/// just asked in vain, leaves its place to other sessions and clients.
+fn ready_commands(state: &AppState) -> Result<Vec<(Command, Value)>> {
+    let runtime = &state.external_commands;
+    let mut skipped = runtime.flights.lock().expect("external operations").clone();
+    {
+        let mut deferred = runtime.deferred.lock().expect("external operations");
+        let now = Instant::now();
+        deferred.retain(|_, until| *until > now);
+        skipped.extend(deferred.keys().cloned());
+    }
+    state.store.external_pending_where(|command, host| {
+        !skipped.contains(&command.operation_id) && host.is_none_or(|host| state.hub.is_ready(host))
+    })
 }
 struct Flight {
     runtime: Arc<Runtime>,
@@ -725,7 +755,7 @@ pub fn after_startup(state: &AppState) {
                 }
                 withdrawn = Some(Instant::now());
             }
-            let pending = match state.store.external_pending() {
+            let pending = match ready_commands(&state) {
                 Ok(p) => p,
                 Err(_) => continue,
             };
@@ -853,11 +883,15 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
         // Its reset is hours after the turn: a host that is away by then is
         // waited for. A prompt the client just sent is answered instead.
         if continuation && !state.hub.is_ready(&s.host_id) {
+            state.external_commands.defer(command, HOST_RETRY);
             return Ok(());
         }
     }
     match preflight(state, command, &args).await {
-        Err(error) if continuation && error.to_string() == "resolve_unavailable" => return Ok(()),
+        Err(error) if continuation && error.to_string() == "resolve_unavailable" => {
+            state.external_commands.defer(command, HOST_RETRY);
+            return Ok(());
+        }
         checked => checked?,
     }
     if command.tool == "session_prompt"
@@ -877,6 +911,11 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
                         .as_str()
                         .is_some_and(crate::external_continuation::resume_waits))
             {
+                if continuation {
+                    let handed = value["code"] == "delivery_unknown";
+                    let wait = if handed { RESUME_RETRY } else { HOST_RETRY };
+                    state.external_commands.defer(command, wait);
+                }
                 return Ok(());
             }
             anyhow::bail!("resume_failed");

@@ -1448,4 +1448,80 @@ mod tests {
         state.shutdown.cancel();
         assert_eq!(verdicts(&state), cancelled("grant_changed"));
     }
+
+    /// The worker takes 32 operations at a time, four at once.
+    #[tokio::test]
+    async fn waiting_for_hosts_does_not_hold_up_another_client() {
+        use hennery_proto::frames::{AgentIsolation, Capabilities};
+        for connected in [false, true] {
+            let (_dir, state, ..) = limited();
+            if connected {
+                // Ready, but it answers nothing about a path.
+                let (mailbox, _) = tokio::sync::mpsc::unbounded_channel();
+                let socket = state
+                    .hub
+                    .register("host", mailbox, Capabilities(vec![]), AgentIsolation::default())
+                    .unwrap();
+                state.hub.mark_ready("host", socket.conn_id);
+            }
+            for n in 1..40 {
+                let id = format!("s{n}");
+                let store = &state.store;
+                store
+                    .create_session(&id, "host", "fake", "/project", &hat(&state), None)
+                    .unwrap();
+                store
+                    .ingest(&id, 1, &SessionBody::session_started("start", format!("agent{n}")))
+                    .unwrap();
+                state
+                    .store
+                    .conn()
+                    .execute(
+                        "INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,state,args,created_at,target_hat_id,result)
+                         SELECT owner_id,?1,client_id,revision,'continuation:'||?1,digest,tool,?1,state,json_set(args,'$.session_id',?1),created_at,target_hat_id,
+                             json_set(result,'$.continues.turn_id',?1)
+                         FROM external_operations WHERE digest='continuation' AND session_id='session'",
+                        [&id],
+                    )
+                    .unwrap();
+            }
+            reset_passed(&state);
+            // Another client, as this one is at its bound of 32.
+            let client = crate::external_clients::NewClient {
+                scope: None,
+                label: "other".into(),
+                hat_id: hat(&state),
+                roots: vec![crate::external_clients::RootGrant {
+                    host_id: "host".into(),
+                    root: "/project".into(),
+                }],
+                read_metadata: true,
+                read_transcript: false,
+                control_sessions: true,
+                existing_sessions: true,
+                session_capacity: None,
+                expires_in_days: 1,
+                never_expires: false,
+                inbox_worker: false,
+                read_events: false,
+            };
+            let (_, token) = state.store.issue_external_client(&client).unwrap();
+            let identity = state.store.authenticate_external(&token).unwrap().unwrap();
+            let args = json!({"session_id":"session","request_key":"other"});
+            let store = &state.store;
+            let other = store
+                .external_admit(&identity, "session_archive", "other", &args)
+                .unwrap();
+            crate::external_control::after_startup(&state);
+            let answered = tokio::time::timeout(std::time::Duration::from_secs(4), async {
+                while receipt(&state, &identity, &other.operation_id)["state"] == "queued" {
+                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+                }
+            });
+            let answered = answered.await.is_ok();
+            state.shutdown.cancel();
+            assert!(answered, "host connected: {connected}");
+            assert!(verdicts(&state).iter().all(|(state, _)| state == "queued"));
+        }
+    }
 }
