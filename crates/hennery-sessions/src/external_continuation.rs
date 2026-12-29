@@ -1080,4 +1080,84 @@ mod tests {
             assert_eq!(verdicts(&state), waiting(), "reconciled: {reconciled}");
         }
     }
+
+    fn resume(state: &AppState, command: &Command) -> crate::store::ResumeRequest {
+        let context = crate::store::McpContext::NONE;
+        let store = &state.store;
+        store
+            .request_resume_authorized("session", &hat(state), context, Some(command))
+            .unwrap()
+    }
+
+    fn reopened(dir: &tempfile::TempDir) -> crate::store::Store {
+        let store = crate::store::Store::open(&dir.path().join("db")).unwrap();
+        store.external_recover_operations().unwrap();
+        store.external_settle_operations().unwrap();
+        store
+    }
+
+    /// The collector stops after the resume was confirmed and before the
+    /// prompt's turn, or before the turn's handoff. Neither sent the prompt.
+    #[test]
+    fn a_restart_before_the_handoff_returns_a_prompt_to_the_queue_with_its_text() {
+        for (ordinary, opened) in [(false, false), (true, false), (false, true), (true, true)] {
+            let (dir, state, identity) = if ordinary {
+                let (dir, state, identity) = world();
+                prompt(&state, &identity, "work");
+                (dir, state, identity)
+            } else {
+                let (dir, state, identity, _) = limited();
+                reset_passed(&state);
+                (dir, state, identity)
+            };
+            sql(&state, "UPDATE sessions SET lifecycle='parked'");
+            let (mut command, args) = state.store.external_pending().unwrap().remove(0);
+            let crate::store::ResumeRequest::Starting { mcp, .. } = resume(&state, &command) else {
+                panic!("not starting")
+            };
+            let request = mcp.request_id();
+            {
+                let conn = state.store.conn();
+                state.store.external_handoff_in(&conn, &command, "resume").unwrap();
+                state.store.external_request_in(&conn, &command, &request).unwrap();
+            }
+            ingest(&state, &SessionBody::session_started(request, "agent"));
+            assert!(state.store.external_begin(&command).unwrap());
+            if opened {
+                command.turn_id = Some("unsent".into());
+                let content = vec![json!({"type":"text","text":args["text"]})];
+                let content = crate::content::check(content).unwrap();
+                let store = &state.store;
+                store
+                    .open_prompt_authorized("session", "unsent", &content, &mut None, None, Some(&command))
+                    .unwrap();
+            }
+            let store = reopened(&dir);
+            let read = receipt(&state, &identity, &command.operation_id);
+            assert_eq!((&read["state"], &read["turn_id"]), (&json!("queued"), &Value::Null));
+            assert_eq!(read["result"].get("delivery"), None, "{read}");
+            let pending = store.external_pending().unwrap();
+            assert_eq!(pending.len(), 1, "ordinary {ordinary}, opened {opened}");
+            assert_eq!(pending[0].1, args);
+        }
+    }
+
+    /// An older collector left it `uncertain` and without its text.
+    #[test]
+    fn a_prompt_stuck_after_its_resume_no_longer_holds_the_session() {
+        let (dir, state, identity) = world();
+        let stuck = prompt(&state, &identity, "stuck");
+        sql(
+            &state,
+            "UPDATE external_operations SET state='uncertain',code='delivery_unknown',args='{}',request_id='resume'",
+        );
+        let newer = prompt(&state, &identity, "newer");
+        let store = reopened(&dir);
+        let read = receipt(&state, &identity, &stuck);
+        assert_eq!(
+            (&read["state"], &read["code"]),
+            (&json!("failed"), &json!("not_delivered"))
+        );
+        assert_eq!(store.external_pending().unwrap()[0].0.operation_id, newer);
+    }
 }

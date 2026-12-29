@@ -659,10 +659,13 @@ impl Store {
             .map(|(c, s)| Ok((c, serde_json::from_str(&s)?)))
             .collect::<Result<Vec<_>>>()
     }
+    /// The request a prompt had until now was its session's resume, which is
+    /// confirmed: from here `request_id` is the prompt's own handoff alone.
     pub(crate) fn external_begin(&self, command: &Command) -> Result<bool> {
         let conn = self.conn();
         let begun = conn.execute(
-            "UPDATE external_operations SET state='running' WHERE owner_id = ?1 AND id=?2 AND state='queued'",
+            "UPDATE external_operations SET state='running',request_id=CASE WHEN tool='session_prompt' THEN NULL ELSE request_id END
+             WHERE owner_id = ?1 AND id=?2 AND state='queued'",
             params![self.owner_id(), command.operation_id],
         )? == 1;
         if begun {
@@ -687,7 +690,9 @@ impl Store {
             WHEN ?5 IS NOT NULL AND tool='session_prompt' AND json_extract(result,'$.delivery')='turn'
             THEN json_patch(?5,json_object('delivery','turn','turn_id',turn_id))
             WHEN ?5 IS NOT NULL AND tool IN ('session_create','session_clone') AND result IS NOT NULL
-            THEN json_patch(result,?5) ELSE COALESCE(?5,result) END,args=CASE WHEN ?3='queued' THEN args ELSE json_object() END WHERE owner_id = ?1 AND id=?2 AND state IN ('queued','running','uncertain')",params![self.owner_id(),command.operation_id,state,code,result.map(serde_json::to_string).transpose()?])?;
+            THEN json_patch(result,?5) WHEN ?3='queued' THEN NULL ELSE COALESCE(?5,result) END,
+            turn_id=CASE WHEN ?3='queued' THEN NULL ELSE turn_id END,request_id=CASE WHEN ?3='queued' THEN NULL ELSE request_id END,
+            args=CASE WHEN ?3='queued' THEN args ELSE json_object() END WHERE owner_id = ?1 AND id=?2 AND state IN ('queued','running','uncertain')",params![self.owner_id(),command.operation_id,state,code,result.map(serde_json::to_string).transpose()?])?;
         if changed > 0 && state == "queued" && command.tool == "session_prompt" {
             // A continuation scheduled while this prompt was `running` saw none waiting.
             self.supersede_for_external_in(&tx, &command.session_id)?;
@@ -696,6 +701,11 @@ impl Store {
         Ok(())
     }
     pub(crate) fn external_recover_operations(&self) -> Result<()> {
+        // A prompt is with the host only once its turn is open and handed over.
+        // Without a turn, the request is its session's resume: an older
+        // collector left it there, and such a prompt held the session for good.
+        const UNSENT: &str = "(request_id IS NULL OR (tool='session_prompt' AND turn_id IS NULL
+            AND steering_turn IS NULL AND json_extract(result,'$.delivery') IS NULL))";
         // A queued prompt can be attaching before its prompt admission. Keep
         // its payload after a handed resume; retire a proven-unsent attach
         // rather than leaving starting forever after a crash before handoff.
@@ -718,22 +728,29 @@ impl Store {
             // A committed archive fact is delivery evidence even when the process
             // stopped before publishing its terminal receipt. No host handoff is needed.
             conn.execute("UPDATE external_operations SET state='completed',code=NULL,args=json_object(),result=CASE WHEN tool='session_close' THEN json_object('session_id',session_id,'lifecycle','archived') ELSE json_object('lifecycle','archived') END WHERE owner_id = ?1 AND state IN ('queued','running','uncertain') AND tool IN ('session_archive','session_close') AND EXISTS(SELECT 1 FROM events e WHERE e.owner_id = ?1 AND e.event_id=external_operations.intent_event AND e.session_id=external_operations.session_id AND (e.kind='session_archived' OR (external_operations.tool='session_close' AND e.kind='operator_closed' AND EXISTS(SELECT 1 FROM events a WHERE a.owner_id = ?1 AND a.session_id=e.session_id AND a.kind='session_archived' AND a.event_id>e.event_id))))", [self.owner_id()])?;
-            conn.execute("UPDATE external_operations SET state='uncertain',args=CASE WHEN json_extract(result,'$.admission')='pending' THEN args ELSE json_object() END,steering_deadline=NULL,code='delivery_unknown' WHERE owner_id = ?1 AND state='running' AND COALESCE(json_extract(result,'$.admission'),'')<>'confirmed'",[self.owner_id()])?;
+            conn.execute(&format!("UPDATE external_operations SET state='uncertain',args=CASE WHEN json_extract(result,'$.admission')='pending'
+                OR (tool='session_prompt' AND {UNSENT}) THEN args ELSE json_object() END,steering_deadline=NULL,code='delivery_unknown' WHERE owner_id = ?1 AND state='running' AND COALESCE(json_extract(result,'$.admission'),'')<>'confirmed'"),[self.owner_id()])?;
         }
         let unsent = {
             let conn = self.conn();
-            let mut stmt=conn.prepare("SELECT id,client_id,revision,tool,session_id,turn_id FROM external_operations WHERE owner_id = ?1 AND state='uncertain' AND request_id IS NULL AND NOT (tool='session_answer' AND EXISTS(SELECT 1 FROM answer_queue q WHERE q.owner_id = ?1 AND q.session_id=external_operations.session_id AND json_extract(q.input_origin,'$.operation_id')=external_operations.id))")?;
-            stmt.query_map([self.owner_id()], command_row)?
-                .collect::<rusqlite::Result<Vec<_>>>()?
+            let mut stmt=conn.prepare(&format!("SELECT id,client_id,revision,tool,session_id,turn_id,tool='session_prompt' AND args<>json_object()
+                AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.turn_id=external_operations.turn_id AND t.state<>'sent')
+                FROM external_operations WHERE owner_id = ?1 AND state='uncertain' AND {UNSENT} AND NOT (tool='session_answer' AND EXISTS(SELECT 1 FROM answer_queue q WHERE q.owner_id = ?1 AND q.session_id=external_operations.session_id AND json_extract(q.input_origin,'$.operation_id')=external_operations.id))"))?;
+            stmt.query_map([self.owner_id()], |r| Ok((command_row(r)?, r.get(6)?)))?
+                .collect::<rusqlite::Result<Vec<(Command, bool)>>>()?
         };
-        for command in unsent {
+        for (command, kept) in unsent {
             let transition = if matches!(command.tool.as_str(), "session_create" | "session_clone") {
                 "start"
             } else {
                 command.tool.strip_prefix("session_").unwrap_or_default()
             };
             self.external_unsent(&command, transition)?;
-            self.external_finish(&command, "failed", Some("not_delivered"), None)?;
+            if kept {
+                self.external_finish(&command, "queued", None, None)?;
+            } else {
+                self.external_finish(&command, "failed", Some("not_delivered"), None)?;
+            }
         }
         Ok(())
     }
