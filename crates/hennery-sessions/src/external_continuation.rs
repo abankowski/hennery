@@ -1545,6 +1545,84 @@ mod tests {
         assert_eq!(verdicts(&state), cancelled("grant_changed"));
     }
 
+    /// Another session on `host` whose continuation is like the first one's.
+    fn one_more(state: &AppState, host: &str, id: &str) {
+        let store = &state.store;
+        store
+            .create_session(id, host, "fake", "/project", &hat(state), None)
+            .unwrap();
+        store
+            .ingest(id, 1, &SessionBody::session_started("start", format!("agent-{id}")))
+            .unwrap();
+        store
+            .conn()
+            .execute(
+                "INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,state,args,created_at,target_hat_id,result)
+                 SELECT owner_id,?1,client_id,revision,'continuation:'||?1,digest,tool,?1,state,json_set(args,'$.session_id',?1),created_at,target_hat_id,
+                     json_set(result,'$.continues.turn_id',?1)
+                 FROM external_operations WHERE digest='continuation' AND session_id='session'",
+                [id],
+            )
+            .unwrap();
+    }
+
+    /// A second host in the same hat, that the client may use too.
+    fn second_host(state: &AppState) {
+        let enrollment = hennery_kernel::hosts::Enrollment {
+            public_key: "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c".into(),
+            name: "second".into(),
+            platform: "test".into(),
+            host_version: "test".into(),
+        };
+        state.hosts.register("second", &enrollment, 0).unwrap();
+        for change in [
+            "UPDATE hosts SET default_hat_id=(SELECT default_hat_id FROM hosts WHERE id='host')",
+            "INSERT INTO external_client_roots(owner_id,client_id,host_id,root)
+             SELECT owner_id,client_id,'second',root FROM external_client_roots",
+        ] {
+            sql(state, change);
+        }
+    }
+
+    /// Another client: the first may be at its bound of 32 operations.
+    fn other_client(state: &AppState) -> ExternalIdentity {
+        let client = crate::external_clients::NewClient {
+            scope: None,
+            label: "other".into(),
+            hat_id: hat(state),
+            roots: vec![crate::external_clients::RootGrant {
+                host_id: "host".into(),
+                root: "/project".into(),
+            }],
+            read_metadata: true,
+            read_transcript: false,
+            control_sessions: true,
+            existing_sessions: true,
+            session_capacity: None,
+            expires_in_days: 1,
+            never_expires: false,
+            inbox_worker: false,
+            read_events: false,
+        };
+        let (_, token) = state.store.issue_external_client(&client).unwrap();
+        state.store.authenticate_external(&token).unwrap().unwrap()
+    }
+
+    /// Whether the worker takes an operation of `client` within `limit`.
+    async fn served(state: &AppState, client: &ExternalIdentity, key: &str, limit: std::time::Duration) -> bool {
+        let args = json!({"session_id":"session","request_key":key});
+        let operation = state
+            .store
+            .external_admit(client, "session_archive", key, &args)
+            .unwrap();
+        let taken = tokio::time::timeout(limit, async {
+            while receipt(state, client, &operation.operation_id)["state"] == "queued" {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
+        });
+        taken.await.is_ok()
+    }
+
     /// The worker takes 32 operations at a time, four at once.
     #[tokio::test]
     async fn waiting_for_hosts_does_not_hold_up_another_client() {
@@ -1552,7 +1630,7 @@ mod tests {
         for connected in [false, true] {
             let (_dir, state, ..) = limited();
             if connected {
-                // Ready, but it answers nothing about a path.
+                // Ready, but it cannot resolve a path.
                 let (mailbox, _) = tokio::sync::mpsc::unbounded_channel();
                 let socket = state
                     .hub
@@ -1561,64 +1639,119 @@ mod tests {
                 state.hub.mark_ready("host", socket.conn_id);
             }
             for n in 1..40 {
-                let id = format!("s{n}");
-                let store = &state.store;
-                store
-                    .create_session(&id, "host", "fake", "/project", &hat(&state), None)
-                    .unwrap();
-                store
-                    .ingest(&id, 1, &SessionBody::session_started("start", format!("agent{n}")))
-                    .unwrap();
-                state
-                    .store
-                    .conn()
-                    .execute(
-                        "INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,state,args,created_at,target_hat_id,result)
-                         SELECT owner_id,?1,client_id,revision,'continuation:'||?1,digest,tool,?1,state,json_set(args,'$.session_id',?1),created_at,target_hat_id,
-                             json_set(result,'$.continues.turn_id',?1)
-                         FROM external_operations WHERE digest='continuation' AND session_id='session'",
-                        [&id],
-                    )
-                    .unwrap();
+                one_more(&state, "host", &format!("s{n}"));
             }
             reset_passed(&state);
-            // Another client, as this one is at its bound of 32.
-            let client = crate::external_clients::NewClient {
-                scope: None,
-                label: "other".into(),
-                hat_id: hat(&state),
-                roots: vec![crate::external_clients::RootGrant {
-                    host_id: "host".into(),
-                    root: "/project".into(),
-                }],
-                read_metadata: true,
-                read_transcript: false,
-                control_sessions: true,
-                existing_sessions: true,
-                session_capacity: None,
-                expires_in_days: 1,
-                never_expires: false,
-                inbox_worker: false,
-                read_events: false,
-            };
-            let (_, token) = state.store.issue_external_client(&client).unwrap();
-            let identity = state.store.authenticate_external(&token).unwrap().unwrap();
-            let args = json!({"session_id":"session","request_key":"other"});
-            let store = &state.store;
-            let other = store
-                .external_admit(&identity, "session_archive", "other", &args)
-                .unwrap();
+            let other = other_client(&state);
             crate::external_control::after_startup(&state);
-            let answered = tokio::time::timeout(std::time::Duration::from_secs(4), async {
-                while receipt(&state, &identity, &other.operation_id)["state"] == "queued" {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                }
-            });
-            let answered = answered.await.is_ok();
+            let answered = served(&state, &other, "other", std::time::Duration::from_secs(4)).await;
             state.shutdown.cancel();
             assert!(answered, "host connected: {connected}");
             assert!(verdicts(&state).iter().all(|(state, _)| state == "queued"));
         }
+    }
+
+    /// A connected host that takes the question about a path and never answers.
+    #[tokio::test]
+    async fn a_silent_host_holds_up_neither_clients_nor_another_host() {
+        use hennery_proto::frames::{AgentIsolation, Capabilities, Capability, CollectorFrame, HostFrame};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let timeout = std::time::Duration::from_secs(2);
+        let (_dir, mut state, ..) = limited();
+        state.probe_timeout = timeout;
+        for n in 1..8 {
+            one_more(&state, "host", &format!("s{n}"));
+        }
+        second_host(&state);
+        one_more(&state, "second", "healthy");
+        reset_passed(&state);
+        let asked = std::sync::Arc::new(AtomicUsize::new(0));
+        for host in ["host", "second"] {
+            let (mailbox, mut frames) = tokio::sync::mpsc::unbounded_channel();
+            let capabilities = Capabilities(vec![Capability::ResolvePath]);
+            let socket = state
+                .hub
+                .register(host, mailbox, capabilities, AgentIsolation::default())
+                .unwrap();
+            state.hub.mark_ready(host, socket.conn_id);
+            let (state, asked) = (state.clone(), asked.clone());
+            tokio::spawn(async move {
+                while let Some(frame) = frames.recv().await {
+                    let CollectorFrame::ResolvePath { request_id, path } = frame else {
+                        continue;
+                    };
+                    if host == "host" {
+                        asked.fetch_add(1, Ordering::SeqCst);
+                        continue;
+                    }
+                    let answer = HostFrame::ResolvedPath {
+                        request_id,
+                        canonical: path,
+                        exists: true,
+                        is_dir: true,
+                    };
+                    state.hub.probe_reply(host, socket.conn_id, answer);
+                }
+            });
+        }
+        let other = other_client(&state);
+        let started = std::time::Instant::now();
+        crate::external_control::after_startup(&state);
+        while asked.load(Ordering::SeqCst) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        // While it is silent, and after its first timeout too.
+        let mut key = 0;
+        while started.elapsed() < timeout * 2 {
+            key += 1;
+            assert!(
+                served(&state, &other, &format!("other-{key}"), timeout / 2).await,
+                "{key}"
+            );
+            if key == 1 {
+                let sent = "SELECT state<>'queued' FROM external_operations WHERE id='healthy'";
+                while !state.store.conn().query_row(sent, [], |r| r.get::<_, bool>(0)).unwrap() {
+                    assert!(started.elapsed() < timeout, "it waits for the silent host");
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+        state.shutdown.cancel();
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "one at a time, and not again at once");
+        let waiting = "SELECT count(*) FROM external_operations WHERE digest='continuation' AND state='queued'";
+        let waiting: i64 = state.store.conn().query_row(waiting, [], |r| r.get(0)).unwrap();
+        assert_eq!(waiting, 8);
+    }
+
+    #[tokio::test]
+    async fn a_host_that_was_silent_is_asked_later_and_after_the_others() {
+        use hennery_proto::frames::{AgentIsolation, Capabilities};
+        let (_dir, state, ..) = limited();
+        one_more(&state, "host", "same");
+        second_host(&state);
+        one_more(&state, "second", "healthy");
+        reset_passed(&state);
+        let mut mailboxes = Vec::new();
+        for host in ["host", "second"] {
+            let (mailbox, frames) = tokio::sync::mpsc::unbounded_channel();
+            mailboxes.push(frames);
+            let socket = state
+                .hub
+                .register(host, mailbox, Capabilities(vec![]), AgentIsolation::default())
+                .unwrap();
+            state.hub.mark_ready(host, socket.conn_id);
+        }
+        let ready = || -> Vec<String> {
+            let ready = crate::external_control::ready_continuations(&state).unwrap();
+            ready.into_iter().map(|(command, ..)| command.session_id).collect()
+        };
+        assert_eq!(ready(), ["session", "healthy"], "one of a host, oldest first");
+        let runtime = &state.external_commands;
+        runtime.silent("host", std::time::Duration::from_secs(60));
+        assert_eq!(ready(), ["healthy"]);
+        runtime.silent("host", std::time::Duration::ZERO);
+        assert_eq!(ready(), ["healthy", "session"]);
     }
 
     #[test]

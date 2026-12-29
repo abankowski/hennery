@@ -669,7 +669,7 @@ impl Store {
     /// would be in the way of every client again at the next tick.
     pub(crate) fn external_pending_where(
         &self,
-        take: impl Fn(&Command, Option<&str>) -> bool,
+        mut take: impl FnMut(&Command, Option<&str>) -> bool,
     ) -> Result<Vec<(Command, Value)>> {
         let conn = self.conn();
         // A continuation waits for its reset, and for the operator who parked the session.

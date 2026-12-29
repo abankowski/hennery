@@ -68,8 +68,13 @@ pub(crate) struct Receipt {
 pub(crate) struct Runtime {
     started: AtomicBool,
     flights: Mutex<HashSet<String>>,
-    /// Continuations that wait for a host, and when each is tried again.
+    /// Hosts that a continuation is being sent to.
+    continuing: Mutex<HashSet<String>>,
+    /// Continuations tried in vain, and when each is tried again.
     deferred: Mutex<HashMap<String, Instant>>,
+    /// Hosts that did not answer in time, until they do, and when a
+    /// continuation asks each again.
+    silent: Mutex<HashMap<String, Instant>>,
     permits: Arc<Semaphore>,
     pub(crate) reads: Arc<Semaphore>,
     pub(crate) answer_connections: Mutex<HashMap<String, u64>>,
@@ -79,40 +84,95 @@ impl Default for Runtime {
         Self {
             started: AtomicBool::new(false),
             flights: Mutex::default(),
+            continuing: Mutex::default(),
             deferred: Mutex::default(),
+            silent: Mutex::default(),
             permits: Arc::new(Semaphore::new(4)),
             reads: Arc::new(Semaphore::new(4)),
             answer_connections: Mutex::default(),
         }
     }
 }
-/// A connected host that does not answer is asked again after this.
+/// How many of the worker's four places continuations take at most. The rest
+/// are always free of them, for what clients ask for.
+const CONTINUATION_PLACES: usize = 2;
+/// A continuation that its host or session could not take is tried again after this.
 const HOST_RETRY: Duration = Duration::from_secs(5);
+/// A host that did not answer in time is asked again after this many timeouts.
+const SILENT_TIMEOUTS: u32 = 4;
 
 impl Runtime {
     fn defer(&self, command: &Command) {
         let mut deferred = self.deferred.lock().expect("external operations");
         deferred.insert(command.operation_id.clone(), Instant::now() + HOST_RETRY);
     }
-}
-/// What the worker may start now. A continuation whose host is away, or was
-/// just asked in vain, leaves its place to other sessions and clients.
-fn ready_commands(state: &AppState) -> Result<Vec<(Command, Value)>> {
-    let runtime = &state.external_commands;
-    let mut skipped = runtime.flights.lock().expect("external operations").clone();
-    {
-        let mut deferred = runtime.deferred.lock().expect("external operations");
-        let now = Instant::now();
-        deferred.retain(|_, until| *until > now);
-        skipped.extend(deferred.keys().cloned());
+    /// `host` let a request time out: its continuations wait, whoever asked.
+    pub(crate) fn silent(&self, host: &str, wait: Duration) {
+        let mut silent = self.silent.lock().expect("external operations");
+        silent.insert(host.to_owned(), Instant::now() + wait);
     }
-    state.store.external_pending_where(|command, host| {
-        !skipped.contains(&command.operation_id) && host.is_none_or(|host| state.hub.is_ready(host))
-    })
+    fn answered(&self, host: &str) {
+        self.silent.lock().expect("external operations").remove(host);
+    }
+}
+/// The clients' operations that the worker may start now.
+fn ready_commands(state: &AppState) -> Result<Vec<(Command, Value)>> {
+    let flights = state
+        .external_commands
+        .flights
+        .lock()
+        .expect("external operations")
+        .clone();
+    state
+        .store
+        .external_pending_where(|command, host| host.is_none() && !flights.contains(&command.operation_id))
+}
+/// The continuations that the worker may start now, each with its host: one of
+/// a host at a time, and a host that was silent the last time after the others.
+pub(crate) fn ready_continuations(state: &AppState) -> Result<Vec<(Command, Value, String)>> {
+    let runtime = &state.external_commands;
+    let busy = runtime.continuing.lock().expect("external operations").clone();
+    let free = CONTINUATION_PLACES.saturating_sub(busy.len());
+    if free == 0 {
+        return Ok(Vec::new());
+    }
+    let now = Instant::now();
+    let deferred = {
+        let mut deferred = runtime.deferred.lock().expect("external operations");
+        deferred.retain(|_, until| *until > now);
+        deferred.clone()
+    };
+    let silent = runtime.silent.lock().expect("external operations").clone();
+    // Whether a host can take one, asked once however many wait for it.
+    let mut hosts: HashMap<String, bool> = HashMap::new();
+    let mut chosen = Vec::new();
+    let commands = state.store.external_pending_where(|command, host| {
+        let Some(host) = host.filter(|_| !deferred.contains_key(&command.operation_id)) else {
+            return false;
+        };
+        let open = hosts.entry(host.to_owned()).or_insert_with(|| {
+            !busy.contains(host) && silent.get(host).is_none_or(|until| *until <= now) && state.hub.is_ready(host)
+        });
+        let take = std::mem::replace(open, false);
+        if take {
+            chosen.push(host.to_owned());
+        }
+        take
+    })?;
+    let mut ready: Vec<_> = commands
+        .into_iter()
+        .zip(chosen)
+        .map(|((command, args), host)| (command, args, host))
+        .collect();
+    ready.sort_by_key(|(_, _, host)| silent.contains_key(host));
+    ready.truncate(free);
+    Ok(ready)
 }
 struct Flight {
     runtime: Arc<Runtime>,
     id: String,
+    /// The host of a continuation.
+    host: Option<String>,
 }
 impl Drop for Flight {
     fn drop(&mut self) {
@@ -121,6 +181,13 @@ impl Drop for Flight {
             .lock()
             .expect("external operations")
             .remove(&self.id);
+        if let Some(host) = &self.host {
+            self.runtime
+                .continuing
+                .lock()
+                .expect("external operations")
+                .remove(host);
+        }
     }
 }
 
@@ -752,11 +819,15 @@ pub fn after_startup(state: &AppState) {
                 }
                 withdrawn = Some(Instant::now());
             }
-            let pending = match ready_commands(&state) {
-                Ok(p) => p,
-                Err(_) => continue,
+            let Ok(commands) = ready_commands(&state) else { continue };
+            let Ok(continuations) = ready_continuations(&state) else {
+                continue;
             };
-            for (mut command, args) in pending {
+            let commands = commands.into_iter().map(|(command, args)| (command, args, None));
+            let continuations = continuations
+                .into_iter()
+                .map(|(command, args, host)| (command, args, Some(host)));
+            for (mut command, args, host) in commands.chain(continuations) {
                 let runtime = state.external_commands.clone();
                 let Ok(permit) = runtime.permits.clone().try_acquire_owned() else {
                     break;
@@ -769,12 +840,17 @@ pub fn after_startup(state: &AppState) {
                 {
                     continue;
                 }
+                if let Some(host) = &host {
+                    let mut continuing = runtime.continuing.lock().expect("external operations");
+                    continuing.insert(host.clone());
+                }
                 let state = state.clone();
                 tokio::spawn(async move {
                     let _permit = permit;
                     let _flight = Flight {
                         runtime,
                         id: command.operation_id.clone(),
+                        host,
                     };
                     tokio::select! {biased;()=state.shutdown.cancelled()=>{},result=execute(&state,&mut command,args)=>{
                         if let Err(error)=result {let _=state.store.external_finish(&command,"failed",Some(&error_code(&error)),None);}
@@ -784,10 +860,19 @@ pub fn after_startup(state: &AppState) {
         }
     });
 }
+fn silent(state: &AppState, host: &str) {
+    state
+        .external_commands
+        .silent(host, state.probe_timeout * SILENT_TIMEOUTS);
+}
 async fn resolved(state: &AppState, host: &str, path: &str) -> Result<()> {
-    let p = crate::resolve::resolve_on_host(state, host, path)
-        .await
-        .map_err(|_| anyhow::anyhow!("resolve_unavailable"))?;
+    let answer = crate::resolve::resolve_on_host(state, host, path).await;
+    match &answer {
+        Ok(_) => state.external_commands.answered(host),
+        Err(crate::resolve::NotResolved::NoAnswer) => silent(state, host),
+        Err(_) => {}
+    }
+    let p = answer.map_err(|_| anyhow::anyhow!("resolve_unavailable"))?;
     ensure!(p.is_dir && p.exists && p.canonical == path, "cwd_moved");
     Ok(())
 }
@@ -902,6 +987,11 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
         )
         .await?;
         if !success {
+            if matches!(value["code"].as_str(), Some("no_answer" | "delivery_unknown"))
+                && let Some(prompt) = &command.resolved_prompt
+            {
+                silent(state, &prompt.host);
+            }
             // Still `starting`: the next handshake says what became of it.
             if value["code"] == "delivery_unknown" {
                 return Ok(());
@@ -993,6 +1083,11 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
     let code = value["code"]
         .as_str()
         .filter(|s| s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
+    if code == Some("delivery_unknown")
+        && let Some(prompt) = &command.resolved_prompt
+    {
+        silent(state, &prompt.host);
+    }
     let status = if success {
         if command.tool == "session_prompt" {
             "running"
