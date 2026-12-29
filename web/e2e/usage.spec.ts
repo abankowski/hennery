@@ -77,6 +77,7 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
       await expect(card).toBeVisible()
       await expect(card.getByRole('meter', { name: '5 hours' })).toHaveAttribute('aria-valuenow', '62')
       await expect(card.getByText(/^Reported /)).toBeVisible()
+      await expect(card.getByRole('list', { name: 'Hosts signed in to Claude Max' }).getByRole('listitem')).toHaveText([/^dev-box/])
       expect(await (await context.request.get(`${collector.origin}/api/sessions`)).json()).toMatchObject({ sessions: [] })
       // Codex with no bought credits: the week at 4% is its only meter, the
       // credits no limit, no warning; and it is not first, Claude's 62% is.
@@ -119,7 +120,7 @@ for (const [width, appearance] of [[1280, 'light'], [390, 'dark']] as const) {
         }
         await page.emulateMedia({ colorScheme: appearance })
       }
-      const table = page.getByRole('table', { name: 'Accounts by hat' })
+      const table = page.getByRole('table', { name: 'Accounts by host' })
       await expect(table.getByRole('row').filter({ hasText: 'dev-box' })).toContainText('Max, me@example.com')
       // Refresh shows it is running, then the same card, and the failure again.
       const refresh = page.getByRole('button', { name: 'Refresh', exact: true })

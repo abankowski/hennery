@@ -1,7 +1,7 @@
 {
   "$defs": {
     "AccountHat": {
-      "description": "A hat that uses an account, on which hosts (redesign 2026-12 §8).",
+      "description": "A hat that can use an account, on which hosts (redesign 2026-12 §8):\n`UsageAccounts.hosts` seen from the hat.",
       "properties": {
         "hat_id": {
           "type": "string"
@@ -3400,6 +3400,53 @@
         "host_ids",
         "created_at",
         "updated_at"
+      ],
+      "type": "object"
+    },
+    "HostAccounts": {
+      "description": "A host with the accounts its agents are signed in to, and the hats that\nuse them there. A login belongs to the host, never to a hat.",
+      "properties": {
+        "agents": {
+          "description": "The agents with a reading, by agent id.",
+          "items": {
+            "$ref": "#/$defs/HostAgentAccount"
+          },
+          "type": "array"
+        },
+        "hat_ids": {
+          "description": "The hats a new session there can get: the host's default hat and\nthose its path rules name.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "host_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "host_id",
+        "hat_ids",
+        "agents"
+      ],
+      "type": "object"
+    },
+    "HostAgentAccount": {
+      "description": "The account an agent is signed in to on a host.",
+      "properties": {
+        "account_id": {
+          "description": "An `AccountUsage.id`; absent when nobody is signed in, as far as the\nlast reading says.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "agent"
       ],
       "type": "object"
     },
@@ -9807,6 +9854,14 @@
         "hats": {
           "items": {
             "$ref": "#/$defs/HatAccount"
+          },
+          "type": "array"
+        },
+        "hosts": {
+          "default": [],
+          "description": "Every host not revoked, with the accounts signed in there.",
+          "items": {
+            "$ref": "#/$defs/HostAccounts"
           },
           "type": "array"
         },

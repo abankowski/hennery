@@ -722,6 +722,32 @@ impl Hosts {
         Ok(Some(rules_of(&conn, self.owner_id(), host_id)?))
     }
 
+    /// The hats a new session on each host can get, by host id: the host's
+    /// default hat and the hats its path rules name (`resolve`), without
+    /// one frozen for its purge; oldest hat first. Revoked hosts are not in.
+    /// Needs no look at the host lists: neither a default nor a rule names a
+    /// hat not allowed on its host (`set_hat_hosts`).
+    pub fn hats_by_host(&self) -> Result<BTreeMap<String, Vec<String>>> {
+        let conn = self.conn();
+        let mut stmt = conn.prepare(
+            "SELECT h.id, t.id FROM hosts h
+             JOIN hats t ON t.owner_id = h.owner_id
+              AND (t.id = h.default_hat_id
+                   OR EXISTS (SELECT 1 FROM hat_path_rules r
+                              WHERE r.owner_id = h.owner_id AND r.host_id = h.id AND r.hat_id = t.id))
+             WHERE h.owner_id = ?1 AND h.revoked_at IS NULL
+               AND NOT EXISTS (SELECT 1 FROM purged_hats p WHERE p.hat_id = t.id AND p.owner_id = ?1)
+             ORDER BY h.id, t.created_at, t.id",
+        )?;
+        let rows = stmt.query_map([self.owner_id()], |r| Ok((r.get::<_, String>(0)?, r.get(1)?)))?;
+        let mut by_host: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rows {
+            let (host, hat) = row?;
+            by_host.entry(host).or_default().push(hat);
+        }
+        Ok(by_host)
+    }
+
     /// Replace a host's path rules with `rules`, in one transaction (kernel
     /// spec §8: the full set). Each prefix must already be canonical and
     /// each hat the owner's; no two rules share a prefix. `/` is refused:

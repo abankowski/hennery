@@ -320,6 +320,19 @@ fn a_path_resolves_through_its_hosts_rules_to_a_hat() {
     );
     // Another host: its own default hat, none of host-1's rules.
     hosts.update_host("host-2", None, Some(&secret)).unwrap();
+    // The hats a session on each host can get: its default and its rules'.
+    let mut by_host = hosts.hats_by_host().unwrap();
+    by_host.values_mut().for_each(|hats| hats.sort());
+    let mut all = vec![personal.clone(), acme.clone(), secret.clone()];
+    all.sort();
+    assert_eq!(
+        by_host,
+        [
+            ("host-1".to_string(), all),
+            ("host-2".to_string(), vec![secret.clone()])
+        ]
+        .into()
+    );
     assert_eq!(
         resolved("host-2", "/p/acme/x"),
         Resolution {
@@ -579,6 +592,15 @@ fn a_hat_limited_to_some_hosts_is_refused_on_the_others() {
     let list = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
     assert_eq!(hosts.hat(&work).unwrap().unwrap().allowed_hosts, None);
 
+    // Where a new session can get the hat, as Usage shows it.
+    let runs_on = || -> Vec<String> {
+        let by_host = hosts.hats_by_host().unwrap();
+        by_host
+            .into_iter()
+            .filter_map(|(host, hats)| hats.contains(&work).then_some(host))
+            .collect()
+    };
+
     // Used on h2 as its default and in a rule: the list must have it.
     assert_eq!(hosts.update_host("h2", None, Some(&work)).unwrap(), HostChange::Done);
     stored(hosts.replace_path_rules("h2", &[rule("/p/work", &work)]).unwrap());
@@ -594,6 +616,7 @@ fn a_hat_limited_to_some_hosts_is_refused_on_the_others() {
         None,
         "nothing changed"
     );
+    assert_eq!(runs_on(), ["h2"]);
 
     let personal = hosts.default_hat_for_new_hosts().unwrap();
     hosts.update_host("h2", None, Some(&personal)).unwrap();
@@ -616,6 +639,7 @@ fn a_hat_limited_to_some_hosts_is_refused_on_the_others() {
     );
     stored(hosts.replace_path_rules("h1", &[rule("/p/work", &work)]).unwrap());
     assert_eq!(hosts.update_host("h1", None, Some(&work)).unwrap(), HostChange::Done);
+    assert_eq!(runs_on(), ["h1"], "the host left out is gone from Usage");
 
     // A bad list changes nothing.
     for bad in [list(&[]), list(&["h1", "nope"])] {

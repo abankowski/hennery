@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Show accounts by host in Settings › Usage. An account is signed in on a host, not in a hat, yet each card listed every hat with the same hosts after it. A card now lists the hosts the account is signed in on, each once, with the hats a session there can get: the host's default hat and those its path rules name. The table below has a row per host, with its account per agent and its hats. The rail's hat letters and a card's warning name the same hats, so a hat that cannot run on an account's host is no longer named. `GET /api/usage/accounts` gains `hosts`, and an account's `hats` follows it.
 - Limit a hat to some hosts. A hat's **Name, colour and folders** page has a new **Hosts** group: all hosts, as before, or selected ones. On any other host the hat cannot be the default or have folders, and its sessions do not start, resume or move there (`hat_not_allowed`); a running session goes on. A host that still uses the hat cannot be left out: the refusal says where it is used (`hat_in_use`). The hat new hosts start with stays on all hosts. A folder no rule covers still gets its host's default hat. API: `PUT /api/hats/{id}/hosts`, `HatItem.allowed_host_ids`.
 
 ## 0.21.0

@@ -305,6 +305,8 @@ pub fn render_ts() -> String {
         crate::usage::QuotaPool,
         crate::usage::QuotaReport,
         crate::usage::AccountHat,
+        crate::usage::HostAgentAccount,
+        crate::usage::HostAccounts,
         crate::usage::AccountUsage,
         crate::usage::HatAccount,
         crate::usage::QuotaReadOutcome,
