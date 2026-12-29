@@ -861,7 +861,12 @@ pub(crate) async fn execute(state: &AppState, command: &mut Command, args: Value
         )
         .await?;
         if !success {
-            if value["code"] == "delivery_unknown" || (continuation && value["code"] == "host_offline") {
+            if value["code"] == "delivery_unknown"
+                || (continuation
+                    && value["code"]
+                        .as_str()
+                        .is_some_and(crate::external_continuation::resume_waits))
+            {
                 return Ok(());
             }
             anyhow::bail!("resume_failed");

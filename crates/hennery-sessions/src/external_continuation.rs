@@ -25,6 +25,15 @@ fn key(turn: &str) -> String {
     format!("continuation:{}", sha256_hex(turn.as_bytes()))
 }
 
+/// Whether the answer to a continuation's resume leaves it waiting: the host is
+/// away or busy, or somebody else decides about the session just now.
+pub(crate) fn resume_waits(code: &str) -> bool {
+    matches!(
+        code,
+        "host_offline" | "no_answer" | "busy" | "starting" | "active" | "parked" | "presumed_parked"
+    )
+}
+
 /// Which waiting continuations a change ends.
 #[derive(Clone, Copy)]
 pub(crate) enum Scope<'a> {
@@ -90,7 +99,7 @@ impl Store {
         self.is_external_continuation_in(&self.conn(), command)
     }
 
-    fn is_external_continuation_in(&self, conn: &Connection, command: &Command) -> Result<bool> {
+    pub(crate) fn is_external_continuation_in(&self, conn: &Connection, command: &Command) -> Result<bool> {
         Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND id=?2 AND digest=?3)",
             params![self.owner_id(), command.operation_id, CONTINUATION],
@@ -1199,5 +1208,30 @@ mod tests {
         store.external_request_in(&store.conn(), &command, "request").unwrap();
         switch(&state, false);
         assert_eq!(verdicts(&state), vec![("running".into(), None)]);
+    }
+
+    #[test]
+    fn a_park_by_hand_while_the_worker_has_it_is_not_undone() {
+        let (_dir, state, ..) = limited();
+        reset_passed(&state);
+        let (command, _) = state.store.external_pending().unwrap().remove(0);
+        sql(&state, "UPDATE sessions SET lifecycle='parked',prompt_queue_held=1");
+        assert!(matches!(resume(&state, &command), crate::store::ResumeRequest::Busy(_)));
+        assert_eq!(lifecycle(&state), "parked");
+        assert!(state.store.external_pending().unwrap().is_empty(), "still held");
+        assert_eq!(verdicts(&state), waiting());
+        // The client's own new prompt resumes a parked session, as before.
+        let (_dir, state, identity) = world();
+        prompt(&state, &identity, "work");
+        let (command, _) = state.store.external_pending().unwrap().remove(0);
+        sql(&state, "UPDATE sessions SET lifecycle='parked',prompt_queue_held=1");
+        assert!(matches!(
+            resume(&state, &command),
+            crate::store::ResumeRequest::Starting { .. }
+        ));
+    }
+
+    fn lifecycle(state: &AppState) -> String {
+        state.store.find_session("session").unwrap().unwrap().lifecycle
     }
 }

@@ -4177,6 +4177,23 @@ impl Store {
         {
             return Ok(ResumeRequest::Busy("presumed_parked".into()));
         }
+        // Decided here again: the operator may have parked the session since the
+        // worker took the continuation. Nobody asked for this resume, so it also
+        // leaves alone a session that the host may still run.
+        if let Some(command) = external
+            && self.is_external_continuation_in(&tx, command)?
+        {
+            let held: bool = tx.query_row(
+                "SELECT prompt_queue_held<>0 FROM sessions WHERE owner_id = ?1 AND id=?2",
+                params![self.owner, session_id],
+                |r| r.get(0),
+            )?;
+            if held || presumed {
+                return Ok(ResumeRequest::Busy(
+                    if held { "parked" } else { "presumed_parked" }.into(),
+                ));
+            }
+        }
         let Some(agent_session_id) = agent_session_id else {
             return Ok(ResumeRequest::NoRecord);
         };
