@@ -23,6 +23,23 @@ pub enum ConfigCompleteness {
     Unknown,
 }
 
+/// Result of this attachment's own model selection. The observed value is
+/// `ConfigEvidence.actual.model`; this never supplies catalogue-wide aliases.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]
+pub struct ModelRequestEvidence {
+    pub requested: String,
+    pub confirmed: bool,
+    pub explicit_switch: bool,
+}
+
+/// Version-bearing selectors are pinned across attachments. Bare family
+/// selectors and `default` continue to follow the adapter's existing policy.
+pub fn is_model_pin(model: &str) -> bool {
+    model
+        .split(['-', '.'])
+        .any(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema, TS)]
 pub struct ConfigEvidence {
     #[ts(type = "number")]
@@ -31,6 +48,20 @@ pub struct ConfigEvidence {
     pub config_revision: u64,
     pub completeness: ConfigCompleteness,
     pub actual: SessionConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub model_request: Option<ModelRequestEvidence>,
+}
+
+impl ConfigEvidence {
+    pub fn confirms_model(&self, requested: &str) -> bool {
+        if let Some(selection) = &self.model_request
+            && selection.requested == requested
+        {
+            return selection.confirmed && self.actual.model.is_some();
+        }
+        self.actual.model.as_deref() == Some(requested)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema, TS)]

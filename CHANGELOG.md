@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep versioned model selections across starts, resumes and clones. For managed Claude, a fresh reply to setting the full ID can confirm the matching catalog alias for that attachment. A refused selection or a later model substitution holds prompts and reports the requested and observed models. Existing sessions can confirm the saved selection on their next attachment.
+
 ## 0.21.0
 
 - Continue a turn that an external MCP client started after a usage limit, as the hat's **Auto continue** already does for your own turns. No new setting: the hat's switch and the client's session-control consent permit it, also in hats where the switch is already on. The continuation is an operation of that client, never operator input, and its access is checked again while it waits, when its turn opens and at the handoff; a revoked or expired client, a lost hat or host, a closed session or the switch turned off end it as cancelled with the reason. Turning the switch off cancels these and leaves your own scheduled messages. The client reads it from the operation it sent (`result.continuation` in `operation_get` and `session_wait`) and in `session_queue`, and can withdraw it with `operation_cancel`; you see it in the session's queue with the client's name and can remove it. One stop has at most one continuation, also across a collector restart; a newer message from you or any client replaces it and runs at once; an offline host is waited for; a session that fails to resume ends it as `resume_failed`. Messages between sessions and delegated work are not continued. Before going back to an older collector, turn **Auto continue** off: an older one sends a waiting continuation at once.

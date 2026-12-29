@@ -1565,6 +1565,7 @@ mod tests {
         for (model, confirmed) in [("another", false), ("asked-for-at-the-resume", true)] {
             assert!(state.store.external_pending().unwrap().is_empty(), "{model}");
             let evidence = ConfigEvidence {
+                model_request: None,
                 attach_generation: 1,
                 config_revision: 1,
                 completeness: ConfigCompleteness::Complete,

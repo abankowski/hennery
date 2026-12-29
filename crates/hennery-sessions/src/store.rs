@@ -3213,7 +3213,7 @@ impl Store {
             "UPDATE sessions SET open_turn_id = ?2
              WHERE id = ?1 AND lifecycle = 'active' AND open_turn_id IS NULL AND owner_id = ?3
              AND COALESCE(activity,'idle') NOT IN ('running','blocked')
-             AND close_requested = 0 AND prompt_queue_held=0
+             AND close_requested = 0 AND prompt_queue_held=0 AND configuration_error IS NULL
              AND NOT EXISTS(SELECT 1 FROM hosts h WHERE h.owner_id = ?3 AND h.id=sessions.host_id AND h.revoked_at IS NOT NULL)
              AND NOT EXISTS(SELECT 1 FROM purged_hats p
                 WHERE p.owner_id = ?3 AND p.hat_id = sessions.hat_id)
@@ -4140,6 +4140,31 @@ impl Store {
         self.request_resume_authorized_with_protocol(session_id, hat_id, McpContext::NONE, None, Some(protocol))
     }
 
+    pub(crate) fn requested_model_in(&self, conn: &Connection, session: &str) -> Result<Option<String>> {
+        Ok(conn.query_row(
+            "SELECT json_extract(requested_config,'$.model') FROM session_attach_evidence WHERE owner_id=?1 AND session_id=?2",
+            params![self.owner_id(), session], |row| row.get::<_, Option<String>>(0),
+        ).optional()?.flatten())
+    }
+
+    /// Keep a versioned selection separate from the adapter's last display
+    /// value. Legacy rows may still carry the original selection here.
+    pub(crate) fn apply_model_intent_in(
+        &self,
+        conn: &Connection,
+        session: &str,
+        config: &mut SessionConfig,
+    ) -> Result<()> {
+        let model = self
+            .requested_model_in(conn, session)?
+            .filter(|model| hennery_proto::delegation_host::is_model_pin(model));
+        config.pin_model = model.is_some();
+        if model.is_some() {
+            config.model = model;
+        }
+        Ok(())
+    }
+
     pub(crate) fn request_resume_authorized_with_protocol(
         &self,
         session_id: &str,
@@ -4247,9 +4272,8 @@ impl Store {
             [session_id, &self.owner],
         )?;
         // An ordinary operator resume reapplies saved settings best-effort.
-        // Previous launch expectations must not reject its new read-back when
-        // an adapter has removed an option. Delegated children keep their
-        // explicitly required configuration.
+        // Retain the model pin, and let the adapter report its other current
+        // options. Delegated children keep all their required settings.
         tx.execute(
             "UPDATE session_attach_evidence SET requested_config=?3
              WHERE owner_id = ?1 AND session_id=?2 AND EXISTS
@@ -4258,9 +4282,12 @@ impl Store {
                 self.owner,
                 session_id,
                 // Transport preference is not an adapter setting. Preserve it
-                // when clearing model/mode/axes launch expectations.
+                // when clearing the other launch expectations.
                 serde_json::to_string(&SessionConfig {
                     protocol: crate::background::requested_protocol(&tx, &self.owner, session_id)?,
+                    model: self
+                        .requested_model_in(&tx, session_id)?
+                        .filter(|model| hennery_proto::delegation_host::is_model_pin(model)),
                     ..Default::default()
                 })?
             ],
@@ -4277,6 +4304,7 @@ impl Store {
         )?;
         let config = stored_config(config)?;
         let mut config = config;
+        self.apply_model_intent_in(&tx, session_id, &mut config)?;
         config.protocol = crate::background::requested_protocol(&tx, &self.owner, session_id)?;
         config.cache_retention = crate::usage::retention_in(&tx, &self.owner, session_id)?;
         if let Some(protocol) = protocol {

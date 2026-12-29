@@ -1,7 +1,7 @@
 //! Bounded fair draining of accepted parent commands and child notices.
 use crate::{
     AppState,
-    delegation_runtime::{checked_cwd, config_offered},
+    delegation_runtime::{checked_cwd, config_offered_for_attach},
 };
 use std::time::Duration;
 #[derive(Default)]
@@ -273,9 +273,10 @@ async fn drain_target(state: &AppState, target: &str) -> anyhow::Result<()> {
                     candidate
                         .as_ref()
                         .is_some_and(|head| head.operator && session.lifecycle != "starting")
-                        || config_offered(
+                        || config_offered_for_attach(
                             &catalog,
-                            &candidate.as_ref().expect("nonactive attach candidate").required
+                            &candidate.as_ref().expect("nonactive attach candidate").required,
+                            state.hub.runtime_profile(&session.host_id, &session.agent),
                         ),
                     "configuration_unavailable"
                 );

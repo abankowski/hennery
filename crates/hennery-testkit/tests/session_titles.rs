@@ -123,6 +123,7 @@ async fn configuration_error_case(presume_parked: bool) {
     };
     let indexed = |actual, revision| Indexed {
         config_evidence: Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation: 0,
             config_revision: revision,
             completeness: ConfigCompleteness::Complete,

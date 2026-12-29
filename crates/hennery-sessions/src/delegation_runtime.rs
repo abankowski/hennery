@@ -366,13 +366,35 @@ fn options_contain(options: &Value, value: &ConfigValue) -> bool {
     })
 }
 pub fn config_offered(catalog: &HostCatalog, requested: &SessionConfig) -> bool {
+    config_offered_with_model(catalog, requested, false)
+}
+
+pub(crate) fn config_offered_for_attach(
+    catalog: &HostCatalog,
+    requested: &SessionConfig,
+    profile: Option<hennery_proto::delegation_host::RuntimeProfile>,
+) -> bool {
+    let can_resolve_model = profile == Some(hennery_proto::delegation_host::RuntimeProfile::Claude)
+        && requested
+            .model
+            .as_deref()
+            .is_some_and(hennery_proto::delegation_host::is_model_pin);
+    config_offered_with_model(catalog, requested, can_resolve_model)
+}
+
+fn config_offered_with_model(
+    catalog: &HostCatalog,
+    requested: &SessionConfig,
+    model_confirmed_elsewhere: bool,
+) -> bool {
     if catalog.freshness != CatalogFreshness::Fresh {
         return false;
     }
-    requested
-        .model
-        .as_ref()
-        .is_none_or(|v| catalog.offers("model", &ConfigValue::Id(v.clone())))
+    (model_confirmed_elsewhere
+        || requested
+            .model
+            .as_ref()
+            .is_none_or(|v| catalog.offers("model", &ConfigValue::Id(v.clone()))))
         && requested
             .mode
             .as_ref()
@@ -446,10 +468,7 @@ pub fn evidence_satisfies(
         && evidence.attach_generation == generation
         && evidence.config_revision > 0
         && evidence.completeness == ConfigCompleteness::Complete
-        && required
-            .model
-            .as_ref()
-            .is_none_or(|v| evidence.actual.model.as_ref() == Some(v))
+        && required.model.as_ref().is_none_or(|v| evidence.confirms_model(v))
         && required
             .mode
             .as_ref()
@@ -458,12 +477,20 @@ pub fn evidence_satisfies(
             .axes
             .iter()
             .all(|(key, value)| evidence.actual.axes.get(key) == Some(value))
-        && config_offered(catalog, required)
+        && config_offered_with_model(
+            catalog,
+            required,
+            evidence
+                .model_request
+                .as_ref()
+                .is_some_and(|model| model.confirmed && required.model.as_ref() == Some(&model.requested)),
+        )
         && config_offered(
             catalog,
             &SessionConfig {
                 protocol: Default::default(),
                 cache_retention: Default::default(),
+                pin_model: false,
                 // Unrequested, nonsecurity settings may have current values outside
                 // an adapter's option list. They are not part of the release proof.
                 model: None,

@@ -413,7 +413,13 @@ export type PromptFence = { attach_generation: number, config_revision: number, 
 
 export type ConfigCompleteness = "complete" | "partial" | "unknown";
 
-export type ConfigEvidence = { attach_generation: number, config_revision: number, completeness: ConfigCompleteness, actual: SessionConfig, };
+export type ConfigEvidence = { attach_generation: number, config_revision: number, completeness: ConfigCompleteness, actual: SessionConfig, model_request?: ModelRequestEvidence, };
+
+/**
+ * Result of this attachment's own model selection. The observed value is
+ * `ConfigEvidence.actual.model`; this never supplies catalogue-wide aliases.
+ */
+export type ModelRequestEvidence = { requested: string, confirmed: boolean, explicit_switch: boolean, };
 
 export type CatalogFreshness = "fresh" | "cached" | "stale" | "unknown";
 
@@ -549,7 +555,12 @@ export type ConfigValue = boolean | string;
  * holds every other option, by config id. Flattened into the frames and
  * the start request, so the wire stays `model?, mode?, axes{}`.
  */
-export type SessionConfig = { protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null, mode?: string | null, axes?: { [key in string]: ConfigValue }, };
+export type SessionConfig = { protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null,
+/**
+ * Collector-owned. Require a reply to setting the explicit model, even
+ * if the adapter already reports it. Older collectors omit this field.
+ */
+pin_model?: boolean, mode?: string | null, axes?: { [key in string]: ConfigValue }, };
 
 /**
  * Requested ACP wire protocol. Existing records remain on v1.
@@ -1090,7 +1101,12 @@ operator_initiated?: boolean, request_id: string, session_id: string, committed_
  * The session's hook sets (skills spec §8); absent when none are
  * assigned. A nested key, not flattened.
  */
-hooks?: HookDelivery, attach_generation: number, agent_session_id: string | null, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null, mode?: string | null, axes?: { [key in string]: ConfigValue }, source_policy?: McpSourceSnapshot,
+hooks?: HookDelivery, attach_generation: number, agent_session_id: string | null, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null,
+/**
+ * Collector-owned. Require a reply to setting the explicit model, even
+ * if the adapter already reports it. Older collectors omit this field.
+ */
+pin_model?: boolean, mode?: string | null, axes?: { [key in string]: ConfigValue }, source_policy?: McpSourceSnapshot,
 /**
  * Passed in `session/new` / `session/load`. Only to a host that
  * announced `mcp_servers`.
@@ -1122,7 +1138,12 @@ hat_id?: string,
  * The session's hook sets (skills spec §8); absent when none are
  * assigned. A nested key, not flattened.
  */
-hooks?: HookDelivery, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null, mode?: string | null, axes?: { [key in string]: ConfigValue }, source_policy?: McpSourceSnapshot,
+hooks?: HookDelivery, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null,
+/**
+ * Collector-owned. Require a reply to setting the explicit model, even
+ * if the adapter already reports it. Older collectors omit this field.
+ */
+pin_model?: boolean, mode?: string | null, axes?: { [key in string]: ConfigValue }, source_policy?: McpSourceSnapshot,
 /**
  * Passed in `session/new` / `session/load`. Only to a host that
  * announced `mcp_servers`.
@@ -1152,7 +1173,12 @@ hat_id?: string,
  * The session's hook sets (skills spec §8); absent when none are
  * assigned. A nested key, not flattened.
  */
-hooks?: HookDelivery, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null, mode?: string | null, axes?: { [key in string]: ConfigValue }, source_policy?: McpSourceSnapshot,
+hooks?: HookDelivery, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null,
+/**
+ * Collector-owned. Require a reply to setting the explicit model, even
+ * if the adapter already reports it. Older collectors omit this field.
+ */
+pin_model?: boolean, mode?: string | null, axes?: { [key in string]: ConfigValue }, source_policy?: McpSourceSnapshot,
 /**
  * Passed in `session/new` / `session/load`. Only to a host that
  * announced `mcp_servers`.
@@ -1182,7 +1208,12 @@ fallback?: boolean, } | { "type": "skill_sync", revision: number, items: Array<S
 /**
  * `POST /api/sessions` (ACP core §9): `{host_id, agent, cwd, model?, mode?, axes?}`.
  */
-export type StartSessionRequest = { host_id: string, agent: string, cwd: string, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null, mode?: string | null, axes?: { [key in string]: ConfigValue }, };
+export type StartSessionRequest = { host_id: string, agent: string, cwd: string, protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null,
+/**
+ * Collector-owned. Require a reply to setting the explicit model, even
+ * if the adapter already reports it. Older collectors omit this field.
+ */
+pin_model?: boolean, mode?: string | null, axes?: { [key in string]: ConfigValue }, };
 
 export type StartSessionResponse = { session_id: string, };
 
@@ -1490,7 +1521,12 @@ config_options: unknown[],
  * last reported; empty until it reports any (ACP core §7). Always
  * sent, so the schema and the TypeScript type agree that it is there.
  */
-commands: unknown[], protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null, mode?: string | null, axes?: { [key in string]: ConfigValue }, };
+commands: unknown[], protocol?: AcpProtocolPreference, cache_retention?: CacheRetention, model?: string | null,
+/**
+ * Collector-owned. Require a reply to setting the explicit model, even
+ * if the adapter already reports it. Older collectors omit this field.
+ */
+pin_model?: boolean, mode?: string | null, axes?: { [key in string]: ConfigValue }, };
 
 /**
  * Where a pending request stands (ACP core §4.6): `open`, then

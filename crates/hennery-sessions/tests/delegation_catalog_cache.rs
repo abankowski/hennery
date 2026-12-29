@@ -265,6 +265,7 @@ fn persistent_catalog_survives_restart_and_never_authorizes_delegation() {
         &fresh.defaults
     ));
     let evidence = hennery_proto::delegation_host::ConfigEvidence {
+        model_request: None,
         attach_generation: 1,
         config_revision: 1,
         completeness: hennery_proto::delegation_host::ConfigCompleteness::Complete,
@@ -327,6 +328,7 @@ fn persistent_catalog_survives_restart_and_never_authorizes_delegation() {
 fn cached_catalog_never_satisfies_current_attach_evidence() {
     let mut snapshot = catalog();
     let evidence = hennery_proto::delegation_host::ConfigEvidence {
+        model_request: None,
         attach_generation: 1,
         config_revision: 1,
         completeness: hennery_proto::delegation_host::ConfigCompleteness::Complete,

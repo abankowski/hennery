@@ -7,7 +7,7 @@ use crate::{
 };
 use anyhow::Result;
 use hennery_proto::{
-    delegation_host::{ConfigEvidence, HostCatalog, PromptFence},
+    delegation_host::{ConfigEvidence, HostCatalog, PromptFence, is_model_pin},
     frames::{Capability, CollectorFrame, HookDelivery, SessionBody, SessionConfig},
     plugin::InputOrigin,
 };
@@ -15,14 +15,19 @@ use rusqlite::{OptionalExtension, Transaction, params};
 
 pub const CONFIG_CONFIRMATION_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
-fn configuration_mismatch(wanted: &SessionConfig, actual: &SessionConfig) -> Option<String> {
+fn configuration_mismatch(wanted: &SessionConfig, evidence: &ConfigEvidence) -> Option<String> {
+    let actual = &evidence.actual;
     let mut differences = Vec::new();
     for (axis, requested, reported) in [
         ("model", wanted.model.as_deref(), actual.model.as_deref()),
         ("mode", wanted.mode.as_deref(), actual.mode.as_deref()),
     ] {
         if let Some(requested) = requested
-            && Some(requested) != reported
+            && if axis == "model" {
+                !evidence.confirms_model(requested)
+            } else {
+                Some(requested) != reported
+            }
         {
             differences.push(format!(
                 "{axis}: requested {requested}, agent reports {}",
@@ -73,11 +78,13 @@ impl Store {
                 "SELECT s.id,s.hat_id,e.requested_config,e.evidence,e.config_revision FROM sessions s
                  JOIN session_attach_evidence e ON e.owner_id = ?1 AND e.session_id=s.id
                  WHERE s.owner_id = ?1 AND s.lifecycle='active' AND s.close_requested=0
-                 AND s.configuration_error IS NULL AND e.evidence IS NOT NULL AND e.config_updated_at<=?2 AND e.config_checked=0
-                 AND (EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=s.id
+                 AND s.configuration_error IS NULL AND e.evidence IS NOT NULL AND e.config_checked=0
+                 AND ((json_extract(e.evidence,'$.model_request.confirmed')=0
+                     AND json_extract(e.evidence,'$.model_request.requested')=json_extract(e.requested_config,'$.model'))
+                   OR (e.config_updated_at<=?2 AND (EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=s.id
                      AND q.state IN ('queued','waiting_config'))
                    OR (s.delegated_child=0 AND NOT EXISTS(SELECT 1 FROM events v WHERE v.owner_id = ?1
-                     AND v.session_id=s.id AND v.kind='user_turn' AND v.applied=1)))
+                     AND v.session_id=s.id AND v.kind='user_turn' AND v.applied=1)))))
                  AND NOT EXISTS(SELECT 1 FROM purged_hats h WHERE h.owner_id = ?1 AND h.hat_id=s.hat_id)
                  ORDER BY s.id LIMIT 128",
             )?;
@@ -104,10 +111,15 @@ impl Store {
             )?;
             let requested: SessionConfig = serde_json::from_str(&requested)?;
             let evidence: ConfigEvidence = serde_json::from_str(&evidence)?;
-            if evidence.completeness != hennery_proto::delegation_host::ConfigCompleteness::Complete {
+            if evidence.completeness != hennery_proto::delegation_host::ConfigCompleteness::Complete
+                && !evidence
+                    .model_request
+                    .as_ref()
+                    .is_some_and(|model| !model.confirmed && requested.model.as_ref() == Some(&model.requested))
+            {
                 continue;
             }
-            let Some(message) = configuration_mismatch(&requested, &evidence.actual) else {
+            let Some(message) = configuration_mismatch(&requested, &evidence) else {
                 continue;
             };
             failed = true;
@@ -281,12 +293,17 @@ impl Store {
         } else {
             previous.map_or(1, |(g, _)| g + 1)
         };
-        let config: SessionConfig = serde_json::from_str(&required)?;
+        let mut config: SessionConfig = serde_json::from_str(&required)?;
+        if operator && !new_start {
+            self.apply_model_intent_in(&tx, target, &mut config)?;
+        } else {
+            config.pin_model = config.model.as_deref().is_some_and(is_model_pin);
+        }
         if catalog.agent != agent
             // Existing operator sessions can expose additional settings only
             // after load/model switch. The loaded read-back gates delivery.
             || !(operator && !new_start
-                || crate::delegation_runtime::config_offered(catalog, &config))
+                || crate::delegation_runtime::config_offered_for_attach(catalog, &config, hub.runtime_profile(&host, &agent)))
         {
             return Ok(false);
         }
@@ -302,7 +319,10 @@ impl Store {
         tx.execute("INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config,launch_sent)
             VALUES (?1,?2,?3,?4,1) ON CONFLICT(owner_id,session_id) DO UPDATE SET attach_generation = excluded.attach_generation,
             config_revision = 0,evidence = NULL,launch_sent = 1",params![self.owner_id(),target,generation,required])?;
-        tx.execute("UPDATE session_dispatch_queue SET state = 'waiting_config' WHERE owner_id = ?1 AND target_id = ?2 AND state IN ('queued','waiting_config')",params![self.owner_id(),target])?;
+        tx.execute("UPDATE session_dispatch_queue SET state = 'waiting_config',
+            required_config=CASE WHEN ?3 AND ?4 IS NOT NULL THEN json_set(required_config,'$.model',?4) ELSE required_config END
+            WHERE owner_id = ?1 AND target_id = ?2 AND state IN ('queued','waiting_config')",
+            params![self.owner_id(),target,operator && config.pin_model,config.model])?;
         tx.execute("UPDATE session_operations SET state = 'awaiting_reconciliation' WHERE owner_id = ?1 AND child_id = ?2 AND tool<>'operator_prompt' AND state IN ('queued','waiting_config')",params![self.owner_id(),target])?;
         let committed: i64 = tx.query_row(
             "SELECT COALESCE(MAX(host_seq),0) FROM events WHERE owner_id = ?1 AND session_id = ?2",
@@ -502,7 +522,7 @@ impl Store {
                 tx.execute("INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config,launch_sent)
                     VALUES (?1,?2,0,?3,1) ON CONFLICT(owner_id,session_id) DO UPDATE SET attach_generation = 0,
                     config_revision = 0,evidence = NULL,launch_sent = 1
-                    WHERE session_attach_evidence.owner_id = ?1",params![self.owner_id(),session,serde_json::to_string(&evidence.actual)?])?;
+                    WHERE session_attach_evidence.owner_id = ?1",params![self.owner_id(),session,serde_json::to_string(&SessionConfig { model: None, ..evidence.actual.clone() })?])?;
             }
             let changed=tx.execute("UPDATE session_attach_evidence SET config_revision = ?4,evidence = ?5,config_updated_at=?6,config_checked=0 WHERE owner_id = ?1 AND session_id = ?2 AND attach_generation = ?3 AND config_revision < ?4
                 AND EXISTS (SELECT 1 FROM sessions WHERE owner_id = ?1 AND id = ?2 AND lifecycle = 'active' AND close_requested = 0 AND presumed_parked = 0)",params![self.owner_id(),session,i64::try_from(evidence.attach_generation)?,i64::try_from(evidence.config_revision)?,serde_json::to_string(evidence)?,hennery_kernel::secret::unix_now()])?;
@@ -518,6 +538,19 @@ impl Store {
                     // Adapter read-back contains model/mode/axes, not the
                     // transport preference used for the next attachment.
                     let mut requested = evidence.actual.clone();
+                    let previous_model = self.requested_model_in(tx, session)?;
+                    if let Some(model) = evidence
+                        .model_request
+                        .as_ref()
+                        .filter(|model| model.explicit_switch && model.confirmed)
+                    {
+                        requested.model = Some(model.requested.clone());
+                    } else if evidence.model_request.is_some()
+                        || previous_model.is_none()
+                        || previous_model.as_deref().is_some_and(is_model_pin)
+                    {
+                        requested.model = previous_model;
+                    }
                     requested.protocol = crate::background::requested_protocol(tx, self.owner_id(), session)?;
                     tx.execute(
                         "UPDATE session_attach_evidence SET requested_config=?3 WHERE owner_id = ?1 AND session_id=?2
@@ -531,7 +564,7 @@ impl Store {
                     |r| r.get(0),
                 )?;
                 if evidence.completeness == hennery_proto::delegation_host::ConfigCompleteness::Complete
-                    && configuration_mismatch(&serde_json::from_str(&wanted)?, &evidence.actual).is_none()
+                    && configuration_mismatch(&serde_json::from_str(&wanted)?, evidence).is_none()
                 {
                     tx.execute("UPDATE sessions SET configuration_error=NULL,failure_reason=CASE WHEN failure_reason='configuration_mismatch' THEN NULL ELSE failure_reason END WHERE owner_id = ?1 AND id=?2",params![self.owner_id(),session])?;
                     tx.execute("UPDATE delegation_attention SET state='resolved' WHERE owner_id = ?1 AND child_id=?2 AND reason='configuration_mismatch'",params![self.owner_id(),session])?;

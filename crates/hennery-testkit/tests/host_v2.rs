@@ -73,6 +73,62 @@ fn fixture(protocol: AcpProtocolPreference, selected: u16, idle: Option<Duration
 }
 
 #[tokio::test]
+async fn v2_resume_confirms_the_requested_model_even_when_the_alias_is_already_current() {
+    const PIN: &str = "claude-opus-5-6";
+    let root = tempfile::tempdir().unwrap();
+    let (uplink, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let mut agent = AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-v2")).unwrap();
+    agent.env.push(("FAKE_ACP_MODEL_PIN".into(), "1".into()));
+    agent.env.push(("FAKE_ACP_STEERING".into(), "1".into()));
+    let handle = session::launch(
+        uplink.clone(),
+        Launch {
+            hooks: None,
+            request_id: "resume".into(),
+            session_id: "s".into(),
+            attach: Attach::Load {
+                agent_session_id: "fixture".into(),
+            },
+            config: SessionConfig {
+                protocol: AcpProtocolPreference::V2,
+                model: Some(PIN.into()),
+                pin_model: true,
+                ..Default::default()
+            },
+            agent,
+            cwd: root.path().to_owned(),
+            profile: hennery_host::profile::Profile::Claude,
+            mcp_servers: vec![],
+            mcp_source_policy: None,
+        },
+        SessionOptions::default(),
+    );
+    let frames = wait(&uplink, |frames| {
+        started(frames)
+            || frames.iter().any(|frame| {
+                matches!(
+                    frame,
+                    HostFrame::Session {
+                        body: SessionBody::StartFailed { .. },
+                        ..
+                    }
+                )
+            })
+    })
+    .await;
+    assert!(started(&frames), "{frames:?}");
+    assert!(frames.iter().any(|frame| matches!(frame, HostFrame::Session {
+        body: SessionBody::SessionStarted { indexed, .. }, ..
+    } if indexed.config_evidence.as_ref().is_some_and(|evidence|
+        evidence.actual.model.as_deref() == Some("opus") && evidence.confirms_model(PIN)
+    ))));
+    handle.send(SessionCmd::Close {
+        request_id: "close".into(),
+    });
+    handle.finished().await;
+}
+
+#[tokio::test]
 async fn v2_ack_waits_for_idle_and_background_prevents_idle_reaping() {
     let (uplink, handle) = fixture(AcpProtocolPreference::V2, 2, Some(Duration::from_millis(150)));
     wait(&uplink, started).await;

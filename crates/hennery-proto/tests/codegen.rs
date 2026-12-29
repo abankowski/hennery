@@ -135,11 +135,15 @@ fn collect_unresolved_refs(
 fn config_fields_are_flat_in_typescript() {
     let ts = render_ts();
     assert!(ts.contains("export type ConfigValue = boolean | string;"), "{ts}");
-    let start = ts
-        .lines()
-        .find(|l| l.starts_with("export type StartSessionRequest ="))
+    let (_, declarations) = ts
+        .split_once("export type StartSessionRequest =")
         .expect("StartSessionRequest");
-    assert!(start.contains("model?") && start.contains("axes?"), "{start}");
+    // Field documentation can put part of the declaration on the next line.
+    let start = declarations.split("\nexport type ").next().unwrap();
+    assert!(
+        start.contains("model?") && start.contains("axes?") && start.contains("pin_model?"),
+        "{start}"
+    );
 }
 
 /// Plan 6a: the frontend renders stored images from these, so they are

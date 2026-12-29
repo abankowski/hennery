@@ -75,6 +75,12 @@ export function resolveDefaults(catalog: HostCatalog, stored: SessionConfig, pic
     if (value === undefined || value === null) return
     const option = offered.get(key)
     if (!option || !supports(option, value)) {
+      if (key === 'model' && typeof value === 'string' && value.split(/[.-]/).some(part => /^[0-9]+$/.test(part))) {
+        flat[key] = value
+        sources[key] = explicit ? 'Your choice' : savedSource(key)
+        notices.push(`Model “${value}” is outside this catalog and must be confirmed by the adapter.`)
+        return
+      }
       const strict = security.has(key)
       const fallback = Object.hasOwn(flat, key) ? valueLabel(catalog, key, flat[key]) : 'agent default'
       notices.push(`${explicit ? 'Chosen' : 'Saved'} ${option?.name ?? key} “${String(value)}” is unavailable on this host; ${explicit ? 'choose another value before starting.' : strict ? 'it will still be requested and must be confirmed before the first prompt.' : `using ${fallback}.`}`)

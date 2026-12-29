@@ -195,7 +195,14 @@ pub async fn execute(
                 }
             }
             let required = crate::delegation_runtime::launch_configuration(&catalog, &args.config);
-            ensure!(config_offered(&catalog, &required), "configuration_unavailable");
+            ensure!(
+                crate::delegation_runtime::config_offered_for_attach(
+                    &catalog,
+                    &required,
+                    state.hub.runtime_profile(caller.host_id(), agent)
+                ),
+                "configuration_unavailable"
+            );
             let mcp = crate::api::mcp_context(state, caller.host_id(), agent)?;
             let launch = crate::delegation_queue::DelegatedLaunch {
                 key: &args.operation_key,

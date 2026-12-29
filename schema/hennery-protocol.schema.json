@@ -1226,6 +1226,10 @@
               "description": "A collector-accepted operator queue resume uses ordinary operator\npath authorization, while retaining the attach/configuration fence.",
               "type": "boolean"
             },
+            "pin_model": {
+              "description": "Collector-owned. Require a reply to setting the explicit model, even\nif the adapter already reports it. Older collectors omit this field.",
+              "type": "boolean"
+            },
             "protocol": {
               "$ref": "#/$defs/AcpProtocolPreference"
             },
@@ -1407,6 +1411,10 @@
                 "null"
               ]
             },
+            "pin_model": {
+              "description": "Collector-owned. Require a reply to setting the explicit model, even\nif the adapter already reports it. Older collectors omit this field.",
+              "type": "boolean"
+            },
             "protocol": {
               "$ref": "#/$defs/AcpProtocolPreference"
             },
@@ -1506,6 +1514,10 @@
                 "string",
                 "null"
               ]
+            },
+            "pin_model": {
+              "description": "Collector-owned. Require a reply to setting the explicit model, even\nif the adapter already reports it. Older collectors omit this field.",
+              "type": "boolean"
             },
             "protocol": {
               "$ref": "#/$defs/AcpProtocolPreference"
@@ -2176,6 +2188,16 @@
           "format": "uint64",
           "minimum": 0,
           "type": "integer"
+        },
+        "model_request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ModelRequestEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       },
       "required": [
@@ -5382,6 +5404,26 @@
       ],
       "type": "object"
     },
+    "ModelRequestEvidence": {
+      "description": "Result of this attachment's own model selection. The observed value is\n`ConfigEvidence.actual.model`; this never supplies catalogue-wide aliases.",
+      "properties": {
+        "confirmed": {
+          "type": "boolean"
+        },
+        "explicit_switch": {
+          "type": "boolean"
+        },
+        "requested": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "requested",
+        "confirmed",
+        "explicit_switch"
+      ],
+      "type": "object"
+    },
     "ModelUsage": {
       "properties": {
         "model": {
@@ -7977,6 +8019,10 @@
             "null"
           ]
         },
+        "pin_model": {
+          "description": "Collector-owned. Require a reply to setting the explicit model, even\nif the adapter already reports it. Older collectors omit this field.",
+          "type": "boolean"
+        },
         "protocol": {
           "$ref": "#/$defs/AcpProtocolPreference"
         },
@@ -8018,6 +8064,10 @@
             "string",
             "null"
           ]
+        },
+        "pin_model": {
+          "description": "Collector-owned. Require a reply to setting the explicit model, even\nif the adapter already reports it. Older collectors omit this field.",
+          "type": "boolean"
         },
         "protocol": {
           "$ref": "#/$defs/AcpProtocolPreference"
@@ -9018,6 +9068,10 @@
             "string",
             "null"
           ]
+        },
+        "pin_model": {
+          "description": "Collector-owned. Require a reply to setting the explicit model, even\nif the adapter already reports it. Older collectors omit this field.",
+          "type": "boolean"
         },
         "protocol": {
           "$ref": "#/$defs/AcpProtocolPreference"

@@ -540,7 +540,7 @@ async fn legacy_mode_without_catalogue_axis_preserves_evidence_and_followups() {
 }
 
 #[tokio::test]
-async fn model_readback_across_catalogue_changes_uses_the_adapter_option_id() {
+async fn model_pins_require_a_fresh_successful_selection_across_catalogue_changes() {
     const PIN: &str = "claude-opus-5-6";
     fn catalogue(version: &str, current: &str, lists_pin: bool) -> FakeScript {
         let mut options = vec![
@@ -571,39 +571,44 @@ async fn model_readback_across_catalogue_changes_uses_the_adapter_option_id() {
         let (up, _) = Uplink::new(Outbox::open_in_memory().unwrap());
         let mut launch = launch(root, s, attachment);
         launch.config.model = requested.map(str::to_owned);
-        let h = session::launch(up.clone(), launch, SessionOptions::default());
+        launch.profile = Profile::Claude;
+        launch.config.pin_model = requested == Some(PIN);
+        let h = session::launch(
+            up.clone(),
+            launch,
+            SessionOptions {
+                config_timeout: Duration::from_secs(2),
+                ..Default::default()
+            },
+        );
         let frames = until(&up, |frames| {
             frames.iter().any(|frame| {
                 matches!(
                     frame,
                     HostFrame::Session {
-                        body: SessionBody::SessionStarted { .. },
+                        body: SessionBody::SessionStarted { .. } | SessionBody::StartFailed { .. },
                         ..
                     }
                 )
             })
         })
         .await;
-        let actual = evidence(&frames);
-        assert_eq!(actual.completeness, ConfigCompleteness::Complete);
-        assert_eq!(actual.actual.model.as_deref(), Some(expected));
-
-        h.send(SessionCmd::Park {
-            request_id: "park".into(),
-        });
-        h.finished().await;
-        let frames = up.pending().unwrap();
-        let note = frames.iter().find_map(|frame| match frame {
-            HostFrame::Session {
-                body: SessionBody::HostNote { note, text },
-                ..
-            } if matches!(note.as_str(), "config_failed" | "reapply_failed") => Some(text.as_str()),
-            _ => None,
-        });
-        match expected_note {
-            Some(part) => assert!(note.is_some_and(|text| text.contains(part)), "{note:?}"),
-            None => assert_eq!(note, None),
+        if let Some(reason) = expected_note {
+            assert!(
+                frames.iter().any(|f| matches!(f, HostFrame::Session {
+                body: SessionBody::StartFailed { message, .. }, ..
+            } if message.contains(reason))),
+                "{frames:?}"
+            );
+        } else {
+            let actual = evidence(&frames);
+            assert_eq!(actual.completeness, ConfigCompleteness::Complete);
+            assert_eq!(actual.actual.model.as_deref(), Some(expected));
+            if requested == Some(PIN) {
+                assert!(actual.confirms_model(PIN));
+            }
         }
+        stop(h).await;
     }
 
     let root = tempfile::tempdir().unwrap();
@@ -613,15 +618,15 @@ async fn model_readback_across_catalogue_changes_uses_the_adapter_option_id() {
         Attach::New,
         Some(PIN),
         "opus",
-        Some("agent reports opus"),
+        None,
     )
     .await;
     for (version, current, lists_pin, request, expected, note) in [
-        ("5.6", "opus", false, Some(PIN), "opus", Some("agent reports opus")),
+        ("5.6", "opus", false, Some(PIN), "opus", None),
         ("5.7", "opus", true, Some(PIN), PIN, None),
+        ("5.7", PIN, true, Some(PIN), PIN, None),
+        ("5.6", "opus", false, Some(PIN), "opus", None),
         ("5.7", "opus", false, Some(PIN), "opus", Some("invalid value for model")),
-        // Ordinary resume uses the last reported option ID, so a saved
-        // full-name request whose read-back was opus takes this path too.
         ("5.7", PIN, true, Some("opus"), "opus", None),
         ("5.7", PIN, true, None, PIN, None),
         ("5.7", PIN, true, Some("default"), "default", None),
@@ -646,6 +651,91 @@ async fn model_readback_across_catalogue_changes_uses_the_adapter_option_id() {
         )
         .await;
     }
+    for (version, replacement) in [("5.6", "haiku"), ("5.7", "opus"), ("", "opus")] {
+        let mut s = catalogue(version, "default", false);
+        s.model_aliases.insert(PIN.into(), replacement.into());
+        attach(
+            root.path(),
+            s,
+            Attach::New,
+            Some(PIN),
+            replacement,
+            Some("agent reports"),
+        )
+        .await;
+    }
+    let mut silent = catalogue("5.6", "opus", false);
+    silent.hang_config = true;
+    attach(root.path(), silent, Attach::New, Some(PIN), "opus", Some("no answer")).await;
+
+    // An older collector sends no pin flag. The host still exposes the
+    // real current value and sends no invented confirmation to that peer.
+    let (up, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let mut legacy = launch(root.path(), catalogue("5.6", "default", false), Attach::New);
+    legacy.profile = Profile::Claude;
+    legacy.config.model = Some(PIN.into());
+    let h = session::launch(up.clone(), legacy, SessionOptions::default());
+    let actual = evidence(&until(&up, |frames| !frames.is_empty()).await);
+    assert_eq!(actual.actual.model.as_deref(), Some("opus"));
+    assert!(actual.model_request.is_none());
+    stop(h).await;
+
+    let mut s = catalogue("5.6", "default", false);
+    let fallback = catalogue("5.6", "haiku", false);
+    let old_model = catalogue("5.6", "opus", false);
+    s.prompt_updates = vec![
+        json!({"sessionUpdate":"config_option_update", "configOptions":fallback.config_options}),
+        json!({"sessionUpdate":"config_option_update", "configOptions":old_model.config_options}),
+    ];
+    let (up, mut replies) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let mut launch = launch(root.path(), s, Attach::New);
+    launch.profile = Profile::Claude;
+    launch.config.model = Some(PIN.into());
+    launch.config.pin_model = true;
+    let h = session::launch(up.clone(), launch, SessionOptions::default());
+    let initial = evidence(&until(&up, |frames| !frames.is_empty()).await);
+    assert!(initial.confirms_model(PIN));
+    h.send(prompt(
+        PromptFence {
+            attach_generation: 0,
+            config_revision: initial.config_revision,
+        },
+        "first",
+    ));
+    let frames = until(&up, |frames| {
+        frames.iter().any(|f| {
+            matches!(
+                f,
+                HostFrame::Session {
+                    body: SessionBody::TurnEnded { .. },
+                    ..
+                }
+            )
+        })
+    })
+    .await;
+    let latest = evidence(&frames);
+    assert_eq!(latest.actual.model.as_deref(), Some("opus"));
+    assert!(!latest.confirms_model(PIN), "the old alias cannot renew confirmation");
+    h.send(prompt(
+        PromptFence {
+            attach_generation: 0,
+            config_revision: latest.config_revision,
+        },
+        "held",
+    ));
+    loop {
+        if let HostFrame::Error { request_id, code, .. } = tokio::time::timeout(Duration::from_secs(5), replies.recv())
+            .await
+            .unwrap()
+            .unwrap()
+            && request_id == "held"
+        {
+            assert_eq!(code, "configuration_mismatch");
+            break;
+        }
+    }
+    stop(h).await;
 }
 
 #[tokio::test]

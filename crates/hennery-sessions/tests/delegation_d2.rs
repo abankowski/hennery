@@ -1259,6 +1259,7 @@ fn changed_model_does_not_inherit_another_models_nonsecurity_axes() {
     c.defaults = SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: Some("opus".into()),
         mode: Some("default".into()),
         axes: [
@@ -1326,6 +1327,7 @@ fn proof(
             &SessionBody::AcpUpdate {
                 indexed: Indexed {
                     config_evidence: Some(Box::new(ConfigEvidence {
+                        model_request: None,
                         attach_generation: generation,
                         config_revision: revision,
                         completeness,
@@ -2091,6 +2093,7 @@ fn d3_ordinary_parent_start_is_the_only_generation_zero_seed() {
     let mut started = SessionBody::session_started("start", "agent-parent");
     if let SessionBody::SessionStarted { indexed, .. } = &mut started {
         indexed.config_evidence = Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation: 0,
             config_revision: 1,
             completeness: ConfigCompleteness::Complete,
@@ -2356,6 +2359,7 @@ fn d3_reverse_delivery_checks_pending_config_close_grant_and_family() {
             }
             "stale" => {
                 let stale = ConfigEvidence {
+                    model_request: None,
                     attach_generation: 8,
                     config_revision: 11,
                     completeness: ConfigCompleteness::Complete,
@@ -2856,6 +2860,7 @@ fn required_model_mode_and_axes_hold_mismatch_then_current_repair_releases() {
         let required = SessionConfig {
             protocol: Default::default(),
             cache_retention: Default::default(),
+            pin_model: false,
             model: Some("wanted".into()),
             mode: Some("plan".into()),
             axes: BTreeMap::from([("effort".into(), ConfigValue::Id("high".into()))]),
@@ -2889,6 +2894,7 @@ async fn configuration_mismatch_expires_visibly_after_a_bounded_wait() {
     let required = SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: Some("wanted".into()),
         mode: Some("plan".into()),
         axes: BTreeMap::new(),
@@ -2996,6 +3002,7 @@ fn operator_resume_does_not_replace_a_delegated_childs_required_configuration() 
                 agent_session_id: "agent-child".into(),
                 indexed: Indexed {
                     config_evidence: Some(Box::new(ConfigEvidence {
+                        model_request: None,
                         attach_generation: 0,
                         config_revision: 1,
                         completeness: ConfigCompleteness::Complete,
@@ -3040,6 +3047,7 @@ fn live_switch_readback_does_not_replace_a_delegated_childs_required_configurati
                     current_model: wrong.model.clone(),
                     current_axes: Some(wrong.axes.clone()),
                     config_evidence: Some(Box::new(ConfigEvidence {
+                        model_request: None,
                         attach_generation: 5,
                         config_revision: 11,
                         completeness: ConfigCompleteness::Complete,
@@ -4544,6 +4552,7 @@ fn evidence_validator_requires_each_independent_proof_field() {
     let required = SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: Some("wanted".into()),
         mode: Some("default".into()),
         axes: BTreeMap::from([("effort".into(), ConfigValue::Id("high".into()))]),
@@ -4554,6 +4563,7 @@ fn evidence_validator_requires_each_independent_proof_field() {
         vec![ConfigValue::Id("default".into()), ConfigValue::Id("plan".into())],
     );
     let good = ConfigEvidence {
+        model_request: None,
         attach_generation: 7,
         config_revision: 2,
         completeness: ConfigCompleteness::Complete,

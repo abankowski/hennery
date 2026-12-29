@@ -150,6 +150,7 @@ fn config_snapshot(
         current_mode: actual.mode.clone(),
         current_axes: Some(actual.axes.clone()),
         config_evidence: Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation: generation,
             config_revision: revision,
             completeness,
@@ -257,6 +258,7 @@ fn operator_model_switch_replaces_launch_expectations_and_repairs_a_stale_mismat
         let wanted = SessionConfig {
             protocol: Default::default(),
             cache_retention: Default::default(),
+            pin_model: false,
             model: Some("model-a".into()),
             mode: Some("default".into()),
             axes: [("fast".into(), hennery_proto::frames::ConfigValue::Bool(false))].into(),
@@ -805,6 +807,7 @@ fn parked_operator_queue_uses_the_existing_attach_generation_and_confirmed_confi
     let mut started = SessionBody::session_started("resumed", "agent-session");
     if let SessionBody::SessionStarted { indexed, .. } = &mut started {
         indexed.config_evidence = Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation,
             config_revision: 1,
             completeness: ConfigCompleteness::Complete,
@@ -2148,6 +2151,7 @@ fn source_policy_review_ordinary_resume_after_real_operator_queue_attach() {
     if let SessionBody::SessionStarted { indexed, .. } = &mut first {
         indexed.mcp_source_policy = mcp.source_policy;
         indexed.config_evidence = Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation,
             config_revision: 1,
             completeness: ConfigCompleteness::Complete,
@@ -2182,6 +2186,7 @@ fn source_policy_review_ordinary_resume_after_real_operator_queue_attach() {
     if let SessionBody::SessionStarted { indexed, .. } = &mut started {
         indexed.mcp_source_policy = Some(source.clone());
         indexed.config_evidence = Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation: 0,
             config_revision: 1,
             completeness: ConfigCompleteness::Complete,
@@ -2210,9 +2215,14 @@ fn source_policy_review_ordinary_resume_after_real_operator_queue_attach() {
 }
 
 #[test]
-fn queued_resume_compares_full_model_id_to_the_fresh_readback() {
+fn queued_resume_preserves_full_model_id_and_requires_fresh_evidence() {
     const PIN: &str = "claude-opus-5-6";
-    for (initial, reported) in [(PIN, "opus"), (PIN, "haiku"), (PIN, PIN), ("opus", "opus")] {
+    for (initial, reported, confirmed, delivered) in [
+        (PIN, "opus", false, false),
+        (PIN, "haiku", false, false),
+        (PIN, PIN, false, true),
+        ("opus", "opus", true, true),
+    ] {
         let w = World::new();
         let (hub, mut rx) = host(vec![Capability::DelegationConfig, Capability::OperatorResume]);
         let wanted = SessionConfig {
@@ -2227,6 +2237,19 @@ fn queued_resume_compares_full_model_id_to_the_fresh_readback() {
         w.emit(SessionBody::AcpUpdate {
             indexed: config_snapshot(&initial_config, 0, 1, ConfigCompleteness::Complete),
             payload: json!({}),
+        });
+        let mut after_axis_switch = config_snapshot(&initial_config, 0, 2, ConfigCompleteness::Complete);
+        if initial == "opus" {
+            after_axis_switch.config_evidence.as_mut().unwrap().model_request =
+                Some(hennery_proto::delegation_host::ModelRequestEvidence {
+                    requested: PIN.into(),
+                    confirmed: true,
+                    explicit_switch: false,
+                });
+        }
+        w.emit(SessionBody::ConfigApplied {
+            request_id: "effort".into(),
+            indexed: after_axis_switch,
         });
         let first = w.queue("first prompt");
         assert!(w.dispatch(&hub));
@@ -2254,15 +2277,24 @@ fn queued_resume_compares_full_model_id_to_the_fresh_readback() {
         else {
             panic!("expected attach");
         };
-        assert_eq!(config.model.as_deref(), Some(initial));
+        assert_eq!(config.model.as_deref(), Some(PIN));
         let observed = SessionConfig {
             model: Some(reported.into()),
             ..Default::default()
         };
+        let mut indexed = config_snapshot(&observed, attach_generation, 1, ConfigCompleteness::Complete);
+        if confirmed {
+            indexed.config_evidence.as_mut().unwrap().model_request =
+                Some(hennery_proto::delegation_host::ModelRequestEvidence {
+                    requested: PIN.into(),
+                    confirmed: true,
+                    explicit_switch: false,
+                });
+        }
         w.emit(SessionBody::SessionStarted {
             request_id,
             agent_session_id: "agent-session".into(),
-            indexed: config_snapshot(&observed, attach_generation, 1, ConfigCompleteness::Complete),
+            indexed,
             agent_home: None,
         });
 
@@ -2270,7 +2302,7 @@ fn queued_resume_compares_full_model_id_to_the_fresh_readback() {
             .store
             .dispatch_operator_prompt("session", &hub, &mut None, Some(&catalog))
             .unwrap();
-        assert_eq!(sent, reported == initial, "{initial} -> {reported}");
+        assert_eq!(sent, delivered, "{initial} -> {reported}");
         if sent {
             prompt(&mut rx);
         } else {
@@ -2295,6 +2327,42 @@ fn queued_resume_compares_full_model_id_to_the_fresh_readback() {
                 "{error}"
             );
             assert!(rx.try_recv().is_err());
+            w.emit(SessionBody::SessionParked {
+                reason: ParkReason::Idle,
+            });
+            let hat = w.store.find_session("session").unwrap().unwrap().hat_id;
+            let hennery_sessions::store::ResumeRequest::Starting { config, .. } =
+                w.store.request_resume("session", &hat).unwrap()
+            else {
+                panic!("resume")
+            };
+            assert_eq!(config.model.as_deref(), Some(PIN));
+            assert!(config.pin_model);
+            let restored = SessionConfig {
+                model: Some("opus".into()),
+                ..Default::default()
+            };
+            let mut indexed = config_snapshot(&restored, 0, 1, ConfigCompleteness::Complete);
+            indexed.config_evidence.as_mut().unwrap().model_request =
+                Some(hennery_proto::delegation_host::ModelRequestEvidence {
+                    requested: PIN.into(),
+                    confirmed: true,
+                    explicit_switch: false,
+                });
+            w.emit(SessionBody::SessionStarted {
+                request_id: "manual-resume".into(),
+                agent_session_id: "agent-session".into(),
+                indexed,
+                agent_home: None,
+            });
+            assert!(
+                w.store
+                    .find_session("session")
+                    .unwrap()
+                    .unwrap()
+                    .configuration_error
+                    .is_none()
+            );
         }
     }
 }
@@ -2344,6 +2412,7 @@ fn operator_resume_confirms_loaded_settings_without_requiring_them_in_the_startu
     let mut started = SessionBody::session_started("resumed", "agent-session");
     if let SessionBody::SessionStarted { indexed, .. } = &mut started {
         indexed.config_evidence = Some(Box::new(ConfigEvidence {
+            model_request: None,
             attach_generation,
             config_revision: 1,
             completeness: ConfigCompleteness::Complete,
@@ -2388,6 +2457,7 @@ fn operator_resume_confirms_loaded_settings_without_requiring_them_in_the_startu
         };
         if let SessionBody::ConfigApplied { indexed, .. } = &mut update {
             indexed.config_evidence = Some(Box::new(ConfigEvidence {
+                model_request: None,
                 attach_generation: generation,
                 config_revision: revision,
                 completeness,

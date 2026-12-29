@@ -63,6 +63,13 @@ fn main() {
     let limit: Option<i64> = std::env::var("FAKE_ACP_LIMIT_RESET").ok().and_then(|v| v.parse().ok());
     // The prompt's text is the turn: a list of updates after `running`.
     let scripted = std::env::var("FAKE_ACP_SCRIPTED").as_deref() == Ok("1");
+    let model_pin_fixture = std::env::var("FAKE_ACP_MODEL_PIN").as_deref() == Ok("1");
+    let model_options = if model_pin_fixture {
+        json!([{"configId":"model","name":"Model","category":"model","type":"select","currentValue":"opus",
+            "options":[{"value":"opus","name":"Opus 5.6"}]}])
+    } else {
+        json!([])
+    };
     let mut native_prompts = 0;
     let mut wire_version = selected;
     for line in io::stdin().lock().lines() {
@@ -113,7 +120,16 @@ fn main() {
                     json!({"protocolVersion":2,"info":{"name":"fixture","version":"0"},"capabilities":{"session":{}},"_meta":{"steering":{"supported":std::env::var("FAKE_ACP_STEERING").as_deref()==Ok("1")}}})
                 }
             }
-            "session/new" | "session/resume" | "session/load" => json!({"sessionId":"fixture","configOptions":[]}),
+            "session/new" | "session/resume" | "session/load" => {
+                json!({"sessionId":"fixture","configOptions":model_options})
+            }
+            "session/set_config_option" if model_pin_fixture => {
+                let params = &message["params"];
+                assert_eq!(params["configId"], "model");
+                assert_eq!(params["type"], "id");
+                assert_eq!(params["value"], "claude-opus-5-6");
+                json!({"configOptions":model_options})
+            }
             "session/prompt" => {
                 if scripted {
                     send(&out, json!({"jsonrpc":"2.0","id":id,"result":{"messageId":"m"}}));

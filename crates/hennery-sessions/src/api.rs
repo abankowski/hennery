@@ -515,6 +515,10 @@ async fn new_like_this(
     } else {
         source.cwd
     };
+    let mut config = source.config;
+    if let Err(err) = state.store.apply_model_intent_in(&state.store.conn(), &id, &mut config) {
+        return internal(err);
+    }
     start_in_hat(
         state,
         StartSessionRequest {
@@ -522,7 +526,7 @@ async fn new_like_this(
             host_id: source.host_id,
             agent: source.agent,
             cwd,
-            config: source.config,
+            config,
         },
         Some(source.hat_id),
         None,
@@ -656,10 +660,16 @@ pub(crate) async fn start_in_hat(
     if let Err(err) = state.store.initial_retention(&session_id, req.config.cache_retention) {
         return internal(err);
     }
+    req.config.pin_model = false;
     if let Err(err) = state.store.expect_initial_configuration(&session_id, &req.config) {
         return internal(err);
     }
     let copied_config = expected_hat.as_ref().map(|_| req.config.clone());
+    req.config.pin_model = req
+        .config
+        .model
+        .as_deref()
+        .is_some_and(hennery_proto::delegation_host::is_model_pin);
     let frame = CollectorFrame::StartSession {
         request_id: request_id.clone(),
         session_id: session_id.clone(),
@@ -748,11 +758,9 @@ pub(crate) fn offered_defaults(
     let security = |key: &str| key == "mode" || catalog.security.axes.contains_key(key);
     use crate::delegation_runtime::Offers;
     let offered = |key: &str, value: &ConfigValue| catalog.offers(key, value);
-    if defaults
-        .model
-        .as_ref()
-        .is_some_and(|model| !offered("model", &ConfigValue::Id(model.clone())))
-    {
+    if defaults.model.as_ref().is_some_and(|model| {
+        !hennery_proto::delegation_host::is_model_pin(model) && !offered("model", &ConfigValue::Id(model.clone()))
+    }) {
         defaults.model = None;
     }
     defaults.axes.retain(|key, value| security(key) || offered(key, value));

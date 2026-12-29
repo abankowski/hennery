@@ -855,8 +855,14 @@ impl Harness {
 }
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn catalog_config_clone_metadata_filters_and_usage_use_the_real_host() {
+    const PIN: &str = "claude-opus-5-6";
+    let mut options = hennery_testkit::sample_config_options();
+    options[0]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"value":PIN,"name":"Opus 5.6"}));
     let h = Harness::new(FakeScript {
-        config_options: hennery_testkit::sample_config_options(),
+        config_options: options,
         ..Default::default()
     })
     .await;
@@ -871,15 +877,12 @@ async fn catalog_config_clone_metadata_filters_and_usage_use_the_real_host() {
     let changed = h
         .rpc(
             "session_config",
-            json!({"request_key":"model","session_id":session,"config_id":"model","value":"large"}),
+            json!({"request_key":"model","session_id":session,"config_id":"model","value":PIN}),
         )
         .await;
     let changed = h.done(changed["operation_id"].as_str().unwrap()).await;
-    assert_eq!(changed["result"]["effective"]["model"], "large");
-    assert_eq!(
-        changed["result"]["requested"],
-        json!({"config_id":"model","value":"large"})
-    );
+    assert_eq!(changed["result"]["effective"]["model"], PIN);
+    assert_eq!(changed["result"]["requested"], json!({"config_id":"model","value":PIN}));
     let toggle = h
         .rpc(
             "session_config",
@@ -904,6 +907,10 @@ async fn catalog_config_clone_metadata_filters_and_usage_use_the_real_host() {
         .rpc("session_list", json!({"filters":{"query":"no such title"}}))
         .await;
     assert!(empty["sessions"].as_array().unwrap().is_empty());
+    rusqlite::Connection::open(h.dir.path().join("collector.db"))
+        .unwrap()
+        .execute("UPDATE sessions SET model='small' WHERE id=?1", [&session])
+        .unwrap();
     let clone = h
         .rpc(
             "session_clone",
@@ -918,7 +925,7 @@ async fn catalog_config_clone_metadata_filters_and_usage_use_the_real_host() {
         json!({"requested":"default","actual":"default","status":"confirmed"})
     );
     let cloned_detail = h.rpc("session_get", json!({"session_id":other})).await;
-    assert_eq!(cloned_detail["detail"]["catalog"]["model"], "large");
+    assert_eq!(cloned_detail["detail"]["catalog"]["model"], PIN);
     assert_eq!(cloned_detail["detail"]["catalog"]["axes"]["fast"], true);
     // Each fake ACP process starts its native IDs at fake-session-1. A
     // fresh session/new, rather than native string inequality, proves cloning.
@@ -2415,14 +2422,31 @@ async fn session_read_repairs_a_corrupt_index_once_as_a_page_does() {
 /// meets the limit again; switched off, the next one is never sent.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_limited_turn_of_a_client_continues_after_the_reset_until_the_hat_is_switched_off() {
+    const PIN: &str = "claude-opus-5-6";
+    let mut options = hennery_testkit::sample_config_options();
+    options[0]["options"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"value":PIN,"name":"Opus 5.6"}));
     let mut h = Harness::new(FakeScript {
+        config_options: options,
         prompt_error: Some("Usage limit reached. Try again in 5 seconds.".into()),
         ..Default::default()
     })
     .await;
     let hat = h.state.hosts.host("host").unwrap().unwrap().default_hat_id;
     h.state.store.hat_auto_continue(&hat, Some(true)).unwrap();
-    let session = h.create("create").await["session_id"].as_str().unwrap().to_owned();
+    let created = h
+        .rpc(
+            "session_create",
+            json!({
+                "request_key":"create", "host_id":"host", "agent":"fake", "cwd":h.root, "config":{"model":PIN}
+            }),
+        )
+        .await;
+    let created = h.done(created["operation_id"].as_str().unwrap()).await;
+    assert_eq!(created["state"], "completed", "{created}");
+    let session = created["session_id"].as_str().unwrap().to_owned();
     let args = json!({"request_key":"work","session_id":session,"text":"a long task"});
     let work = h.rpc("session_prompt", args).await;
     let work = h.done(work["operation_id"].as_str().unwrap()).await;
@@ -2436,7 +2460,10 @@ async fn a_limited_turn_of_a_client_continues_after_the_reset_until_the_hat_is_s
     // An idle park, which the harness turns off, leaves no hold behind.
     rusqlite::Connection::open(h.dir.path().join("collector.db"))
         .unwrap()
-        .execute("UPDATE sessions SET prompt_queue_held=0", [])
+        .execute(
+            "UPDATE sessions SET prompt_queue_held=0,model='small' WHERE id=?1",
+            [&session],
+        )
         .unwrap();
     assert_eq!(h.log("session/prompt"), 1, "not before the reset");
 
@@ -2444,6 +2471,8 @@ async fn a_limited_turn_of_a_client_continues_after_the_reset_until_the_hat_is_s
     assert_eq!(next["outcome"], "failed", "{next}");
     assert_eq!(next["result"]["continues"]["operation_id"], work["operation_id"]);
     assert_eq!((h.log("session/load"), h.log("session/prompt")), (1, 2));
+    let detail = h.rpc("session_get", json!({"session_id":session})).await;
+    assert_eq!(detail["detail"]["catalog"]["model"], PIN, "{detail}");
     let origin: String = rusqlite::Connection::open(h.dir.path().join("collector.db"))
         .unwrap()
         .query_row(

@@ -555,6 +555,7 @@ impl Store {
             params![self.owner_id(), session],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )?)?;
+        self.apply_model_intent_in(tx, session, &mut config)?;
         config.protocol = crate::background::requested_protocol(tx, self.owner_id(), session)?;
         let config = serde_json::to_string(&config)?;
         tx.execute(
@@ -878,10 +879,7 @@ impl Store {
                 evidence.attach_generation == u64::try_from(generation)?
                     && evidence.config_revision > 0
                     && evidence.completeness == hennery_proto::delegation_host::ConfigCompleteness::Complete
-                    && required
-                        .model
-                        .as_ref()
-                        .is_none_or(|v| evidence.actual.model.as_ref() == Some(v))
+                    && required.model.as_ref().is_none_or(|v| evidence.confirms_model(v))
                     && required
                         .mode
                         .as_ref()

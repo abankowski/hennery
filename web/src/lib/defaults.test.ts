@@ -15,6 +15,13 @@ describe('catalog-aware defaults', () => {
     expect(result.config.axes?.fast).toBe(false)
     expect(result.sources.fast).toBe(source === 'stored' ? 'Hat override' : 'Your choice')
   })
+  it('keeps a versioned saved model when the catalog only lists an alias', () => {
+    const model = 'claude-opus-5-6'
+    const result = resolveDefaults(catalog, { model })
+    expect(result.config.model).toBe(model)
+    expect(result.sources.model).toBe('Hat override')
+    expect(result.blocked).toBe(false)
+  })
   it('falls back visibly for unavailable nonsecurity overrides without changing the stored record', () => {
     const saved = { model: 'removed', axes: { effort: 'medium' } }
     const result = resolveDefaults(catalog, saved)

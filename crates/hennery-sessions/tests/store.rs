@@ -1222,6 +1222,7 @@ fn config(model: &str, mode: &str) -> SessionConfig {
     SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: Some(model.into()),
         mode: Some(mode.into()),
         axes: [("fast".to_string(), ConfigValue::Bool(true))].into_iter().collect(),

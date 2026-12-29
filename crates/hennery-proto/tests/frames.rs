@@ -544,6 +544,7 @@ fn config() -> SessionConfig {
     SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: Some("large".into()),
         mode: Some("plan".into()),
         axes: [

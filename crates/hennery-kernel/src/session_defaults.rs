@@ -406,6 +406,7 @@ mod tests {
         SessionConfig {
             protocol: Default::default(),
             cache_retention: Default::default(),
+            pin_model: false,
             model: Some("model-a".into()),
             mode: Some("full".into()),
             axes: [("fast".into(), ConfigValue::Bool(false))].into(),
@@ -416,6 +417,7 @@ mod tests {
         SessionConfig {
             protocol: hennery_proto::frames::AcpProtocolPreference::V2V1,
             cache_retention: Default::default(),
+            pin_model: false,
             model: Some("owner-model".into()),
             mode: Some("owner-mode".into()),
             axes: [

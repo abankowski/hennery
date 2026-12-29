@@ -89,6 +89,7 @@ pub fn strict_config(value: Value) -> Result<(SessionConfig, bool), serde_json::
         SessionConfig {
             protocol: value.protocol,
             cache_retention: Default::default(),
+            pin_model: false,
             model: value.model,
             mode: value.mode,
             axes: value.axes,

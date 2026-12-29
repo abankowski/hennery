@@ -20,6 +20,7 @@ fn unknown_normal_configuration() -> Indexed {
     Indexed {
         acp_protocol: Some(1),
         config_evidence: Some(Box::new(hennery_proto::delegation_host::ConfigEvidence {
+            model_request: None,
             attach_generation: 0,
             config_revision: 1,
             completeness: hennery_proto::delegation_host::ConfigCompleteness::Partial,
@@ -1595,6 +1596,7 @@ fn wanted(model: Option<&str>, mode: Option<&str>, axes: &[(&str, ConfigValue)])
     SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: model.map(str::to_string),
         mode: mode.map(str::to_string),
         axes: axes.iter().map(|(id, v)| (id.to_string(), v.clone())).collect(),

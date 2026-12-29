@@ -440,6 +440,7 @@ impl Store {
                 .ok_or_else(|| anyhow::anyhow!("configuration_unavailable"))?
                 .current;
             ensure!(native.is_some() && !config.is_empty(), "configuration_unavailable");
+            self.apply_model_intent_in(&tx, source, &mut config)?;
             config.cache_retention = crate::usage::retention_in(&tx, self.owner_id(), source)?;
             execution = json!({"request_key":key,"host_id":host,"cwd":cwd,"agent":agent,"config":config});
             raw = serde_json::to_string(&execution)?;

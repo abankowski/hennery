@@ -192,6 +192,7 @@ fn strict_config<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<cr
     Ok(crate::frames::SessionConfig {
         protocol: Default::default(),
         cache_retention: Default::default(),
+        pin_model: false,
         model: fields.model,
         mode: fields.mode,
         axes: fields.axes,

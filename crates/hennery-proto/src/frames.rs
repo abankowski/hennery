@@ -672,6 +672,11 @@ pub struct SessionConfig {
     pub cache_retention: crate::usage::CacheRetention,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// Collector-owned. Require a reply to setting the explicit model, even
+    /// if the adapter already reports it. Older collectors omit this field.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub pin_model: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mode: Option<String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -778,6 +783,7 @@ impl Indexed {
         Some(SessionConfig {
             protocol: Default::default(),
             cache_retention: Default::default(),
+            pin_model: false,
             model: self.current_model.clone(),
             mode: self.current_mode.clone(),
             axes: self.current_axes.clone().unwrap_or_default(),

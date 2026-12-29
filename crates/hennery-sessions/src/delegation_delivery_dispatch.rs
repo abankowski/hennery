@@ -161,14 +161,19 @@ impl Store {
         let (host,agent,cwd,agent_session,parked):(String,String,String,Option<String>,bool)=tx.query_row(
             "SELECT host_id,agent,cwd,agent_session_id,lifecycle = 'parked' AND presumed_parked = 0 AND close_requested = 0
              FROM sessions WHERE owner_id = ?1 AND id = ?2",params![self.owner_id(),parent],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
-        let config: SessionConfig = serde_json::from_str(&n.required)?;
+        let mut config: SessionConfig = serde_json::from_str(&n.required)?;
+        self.apply_model_intent_in(&tx, parent, &mut config)?;
         if !parked
             || agent_session.is_none()
             || catalog.agent != agent
             || !hub.is_ready(&host)
             || !hub.has_capability(&host, Capability::DelegationConfig)
             || !same_hat_in(&tx, self.owner_id(), &host, &n.hat, &cwd)?
-            || !crate::delegation_runtime::config_offered(catalog, &config)
+            || !crate::delegation_runtime::config_offered_for_attach(
+                catalog,
+                &config,
+                hub.runtime_profile(&host, &agent),
+            )
         {
             tx.commit()?;
             return Ok(false);
@@ -184,10 +189,20 @@ impl Store {
         }
         let (given, cut) = self.deliver_in(&tx, parent, &host, &n.hat, mcp, &crate::store::now())?;
         let request = given.request_id();
+        let required = serde_json::to_string(&config)?;
+        let requested = serde_json::to_string(&SessionConfig {
+            model: self.requested_model_in(&tx, parent)?,
+            pin_model: false,
+            ..config.clone()
+        })?;
+        tx.execute(
+            "UPDATE delegation_notices SET required_config=?3 WHERE owner_id=?1 AND delivery_id=?2",
+            params![self.owner_id(), n.id, required],
+        )?;
         tx.execute("INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config,launch_sent,request_id)
             VALUES (?1,?2,?3,?4,1,?5) ON CONFLICT(owner_id,session_id) DO UPDATE SET attach_generation = excluded.attach_generation,
             requested_config = excluded.requested_config,config_revision = 0,evidence = NULL,launch_sent = 1,request_id = excluded.request_id
-            WHERE session_attach_evidence.owner_id = ?1",params![self.owner_id(),parent,generation,n.required,request])?;
+            WHERE session_attach_evidence.owner_id = ?1",params![self.owner_id(),parent,generation,requested,request])?;
         tx.execute("UPDATE delegation_notices SET state = 'waiting_config' WHERE owner_id = ?1 AND parent_id = ?2 AND state = 'parent_queued'",params![self.owner_id(),parent])?;
         let committed: i64 = tx.query_row(
             "SELECT COALESCE(MAX(host_seq),0) FROM events WHERE owner_id = ?1 AND session_id = ?2",
@@ -306,7 +321,8 @@ impl Store {
                 return Ok(false);
             };
             let evidence: ConfigEvidence = serde_json::from_str(&proof)?;
-            let required: SessionConfig = serde_json::from_str(&n.required)?;
+            let mut required: SessionConfig = serde_json::from_str(&n.required)?;
+            self.apply_model_intent_in(&tx, parent, &mut required)?;
             if !evidence_satisfies(&evidence, u64::try_from(generation)?, &required, catalog) {
                 tx.execute("UPDATE delegation_notices SET state = 'waiting_config',reason = 'config_unverified' WHERE owner_id = ?1 AND delivery_id = ?2",params![self.owner_id(),n.id])?;
                 tx.commit()?;

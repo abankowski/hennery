@@ -889,6 +889,7 @@ fn d2_resume_and_dispatch_require_fresh_complete_generation_evidence() {
                 &SessionBody::AcpUpdate {
                     indexed: Indexed {
                         config_evidence: Some(Box::new(ConfigEvidence {
+                            model_request: None,
                             attach_generation: attach_gen,
                             config_revision: seq,
                             completeness: complete,

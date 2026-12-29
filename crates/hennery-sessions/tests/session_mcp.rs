@@ -228,6 +228,7 @@ fn source_ack_is_request_revision_and_generation_bound_and_active_policy_waits_f
     let mut wrong = ack.clone();
     if let SessionBody::SessionStarted { indexed, .. } = &mut wrong {
         indexed.config_evidence = Some(Box::new(hennery_proto::delegation_host::ConfigEvidence {
+            model_request: None,
             attach_generation: 1,
             config_revision: 1,
             completeness: hennery_proto::delegation_host::ConfigCompleteness::Complete,

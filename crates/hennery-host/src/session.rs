@@ -24,7 +24,9 @@ use agent_client_protocol::v1::schema::{
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
 };
 use agent_client_protocol::{Agent, ByteStreams, Client, ErrorCode, UntypedMessage};
-use hennery_proto::delegation_host::{ConfigCompleteness, ConfigEvidence, PromptFence};
+use hennery_proto::delegation_host::{
+    ConfigCompleteness, ConfigEvidence, ModelRequestEvidence, PromptFence, is_model_pin,
+};
 use hennery_proto::frames::{
     ConfigValue, ElicitationAction, HostFrame, Indexed, McpServer, ParkReason, PendingExtract, PendingKind,
     PendingReason, PendingResolution, SessionBody, SessionConfig, SteeringOutcome, TurnOutcome,
@@ -568,6 +570,7 @@ fn launch_inner(
     }));
     let hook_set_hashes = hook_set_hashes(launch.hooks.as_ref());
     let actor = Actor {
+        profile: launch.profile,
         protocol: Mutex::new((1, None)),
         cache_retention: (launch.profile == Profile::Claude).then_some(launch.config.cache_retention),
         hook_sets_applied: launch
@@ -805,6 +808,7 @@ struct QueuedSwitch {
 struct OutSwitch {
     request_id: String,
     token: u64,
+    model: Option<String>,
     /// When it was sent: an orphan (below) is given up on relative to this,
     /// not to `deadline` (which is relative to receipt, decision 6).
     sent_at: Instant,
@@ -1034,6 +1038,7 @@ impl Drop for AcpTask {
 }
 
 struct Actor {
+    profile: Profile,
     protocol: Mutex<(u16, Option<String>)>,
     cache_retention: Option<hennery_proto::usage::CacheRetention>,
     /// The delivered hook sets that reach the agent (skills spec §8).
@@ -1081,11 +1086,49 @@ struct Actor {
 /// What the actor knows of its adapter's config options.
 #[derive(Default)]
 struct Catalogue {
+    pin: Option<ModelPin>,
     options: Vec<SessionConfigOption>,
     /// `false` once a switch went unanswered or was answered without a
     /// catalogue: the options may be stale, so they are not announced
     /// until the adapter reports them again.
     current: bool,
+}
+
+/// Confirmation exists only while this actor continues to observe the same
+/// option value. Seeing that value again after a fallback cannot renew it.
+struct ModelPin {
+    requested: String,
+    confirmed_value: Option<String>,
+}
+
+impl ModelPin {
+    fn observe(&mut self, options: &[SessionConfigOption]) {
+        if self.confirmed_value.is_some()
+            && self.confirmed_value != confirmed_model(&self.requested, options, Profile::Claude)
+        {
+            self.confirmed_value = None;
+        }
+    }
+
+    fn evidence(&self) -> ModelRequestEvidence {
+        ModelRequestEvidence {
+            requested: self.requested.clone(),
+            confirmed: self.confirmed_value.is_some(),
+            explicit_switch: false,
+        }
+    }
+}
+
+impl Catalogue {
+    fn revise(&mut self, options: Vec<SessionConfigOption>) {
+        self.current = !options.is_empty();
+        if self.current {
+            self.options = options;
+        }
+        if let Some(pin) = &mut self.pin {
+            pin.observe(if self.current { &self.options } else { &[] });
+        }
+    }
 }
 
 impl Actor {
@@ -1230,6 +1273,7 @@ impl Actor {
                     ConfigCompleteness::Partial
                 },
                 actual: indexed.current_config().unwrap_or_default(),
+                model_request: catalogue.pin.as_ref().map(ModelPin::evidence),
             })
         });
         indexed
@@ -1671,7 +1715,10 @@ impl Actor {
                 } else {
                     None
                 };
-                let applied = apply_config(&conn, &session, catalogue, &config, self.options.config_timeout, deadline).await;
+                let applied = apply_config(
+                    &conn, &session, catalogue, &config, profile, self.options.config_timeout,
+                    deadline, (&switch_tx, &mut updates, &mut replay),
+                ).await;
                 Ok((session, applied, images, agent_defaults, steering_supported))
             } => result,
             info = adapter.exited() => {
@@ -1702,9 +1749,11 @@ impl Actor {
                 return self.start_failed(request_id, error);
             }
         };
-        if self.attach_generation.is_some_and(|generation| generation > 0)
-            && applied.current
-            && !applied.failures.is_empty()
+        let unconfirmed_pin = applied.pin.as_ref().is_some_and(|pin| pin.confirmed_value.is_none());
+        if unconfirmed_pin
+            || (self.attach_generation.is_some_and(|generation| generation > 0)
+                && applied.current
+                && !applied.failures.is_empty())
         {
             // A fresh, authoritative mismatch cannot improve by waiting for a
             // brief that must never be sent. End this delegated attach and let
@@ -1717,7 +1766,7 @@ impl Actor {
                 StartError {
                     code: "configuration_unavailable",
                     message: format!(
-                        "could not apply delegated configuration: {}",
+                        "could not confirm requested configuration: {}",
                         applied.failures.join("; ")
                     ),
                 },
@@ -1729,6 +1778,7 @@ impl Actor {
         *self.catalogue.lock().expect("catalogue lock") = Catalogue {
             options: applied.options,
             current: applied.current,
+            pin: applied.pin,
         };
         // The catalogue after the switches, never the one before (P-13).
         self.announce(
@@ -1746,6 +1796,7 @@ impl Actor {
         // wire order. Then the note about what the load dropped (ACP core
         // §4.5), then the one about switches that did not take.
         let mut early = std::mem::take(&mut replay.kept);
+        let replay_count = early.len();
         // Only what is queued now: a flooding adapter must not hold up the
         // start.
         for _ in 0..updates.len() {
@@ -1766,13 +1817,21 @@ impl Actor {
                 Err(_) => break,
             }
         }
-        for early in early {
+        for (index, early) in early.into_iter().enumerate() {
             match early {
                 Early::Update(payload) => {
                     if payload["sessionId"].as_str() == Some(agent_session.to_string().as_str()) {
                         activity.lock().expect("activity lock").observe(&payload);
                     }
-                    self.emit(early_update(payload));
+                    if index >= replay_count
+                        && self.catalogue.lock().expect("catalogue lock").pin.is_some()
+                        && payload["sessionId"].as_str() == Some(agent_session.to_string().as_str())
+                        && config_update(&payload).is_some()
+                    {
+                        self.emit(self.live_update(payload, None));
+                    } else {
+                        self.emit(early_update(payload));
+                    }
                 }
                 Early::Question(question) => self.open_question(question, None),
             }
@@ -1879,7 +1938,14 @@ impl Actor {
                         return;
                     }
                     Some(SessionCmd::Steer { request_id, turn_id, content }) => {
-                        if !steering_supported {
+                        if self.catalogue.lock().expect("catalogue lock").pin.is_some() {
+                            self.drain_updates(&mut updates, turn.as_ref().map(|turn| turn.id.as_str()), &mut configs);
+                        }
+                        if let Some(reason) = self.model_problem(&configs) {
+                            self.emit(SessionBody::SteeringResult { request_id, outcome: SteeringOutcome::Rejected {
+                                reason: self.secrets.redact(&reason), steering_unavailable: false
+                            }});
+                        } else if !steering_supported {
                             self.emit(SessionBody::SteeringResult { request_id, outcome: SteeringOutcome::Rejected {
                                 reason: "This adapter does not support steering.".into(), steering_unavailable: true
                             }});
@@ -1933,6 +1999,10 @@ impl Actor {
                         // now, not left for this new turn's own reply to
                         // discover (same pattern as the reply arm below).
                         self.send_next_switch(&conn, &agent_session, &switch_tx, &mut configs);
+                        if let Some(problem) = self.model_problem(&configs) {
+                            self.reject(request_id, "configuration_mismatch", problem);
+                            continue;
+                        }
                         if let Some(expected) = expected {
                             let current = self.catalogue.lock().expect("catalogue lock");
                             if self.attach_generation != Some(expected.attach_generation)
@@ -2210,6 +2280,18 @@ impl Actor {
             }
             let token = configs.next_token;
             configs.next_token += 1;
+            let model = {
+                let catalogue = self.catalogue.lock().expect("catalogue lock");
+                match &next.value {
+                    ConfigValue::Id(value)
+                        if axis_id(&catalogue.options, &SessionConfigOptionCategory::Model, "model").as_deref()
+                            == Some(next.config_id.as_str()) =>
+                    {
+                        Some(value.clone())
+                    }
+                    _ => None,
+                }
+            };
             let request = SetSessionConfigOptionRequest::new(session.clone(), next.config_id, acp_value(&next.value));
             let tx = updates_tx.clone();
             let answered_token = configs.answered_token.clone();
@@ -2253,6 +2335,7 @@ impl Actor {
             configs.out = Some(OutSwitch {
                 request_id: next.request_id,
                 token,
+                model,
                 sent_at: Instant::now(),
                 deadline: Some(next.deadline),
             });
@@ -2264,15 +2347,24 @@ impl Actor {
     /// has no options (decision 3).
     fn apply_read_back(&self, response: SetSessionConfigOptionResponse) {
         self.config_revision.fetch_add(1, Ordering::SeqCst);
-        let mut catalogue = self.catalogue.lock().expect("catalogue lock");
-        if response.config_options.is_empty() {
-            catalogue.current = false;
-        } else {
-            *catalogue = Catalogue {
-                options: response.config_options,
-                current: true,
-            };
-        }
+        self.catalogue
+            .lock()
+            .expect("catalogue lock")
+            .revise(response.config_options);
+    }
+
+    fn model_problem(&self, configs: &PendingConfigs) -> Option<String> {
+        let catalogue = self.catalogue.lock().expect("catalogue lock");
+        let pin = catalogue.pin.as_ref()?;
+        (!catalogue.current || pin.confirmed_value.is_none() || configs.out.is_some() || configs.orphan.is_some()).then(
+            || {
+                format!(
+                    "Configuration not confirmed: model: requested {}, agent reports {}",
+                    pin.requested,
+                    reported_model(&catalogue.options).as_deref().unwrap_or("unknown")
+                )
+            },
+        )
     }
 
     /// Answer a `set_config` from the adapter's genuine, timely answer:
@@ -2280,18 +2372,52 @@ impl Actor {
     /// answered without one), or `config_failed` if it refused. A switch
     /// that instead ran out its deadline is handled by `orphan_switch`
     /// below, never here.
-    fn config_answered(
-        &self,
-        request_id: String,
-        result: agent_client_protocol::Result<SetSessionConfigOptionResponse>,
-    ) {
+    fn config_answered(&self, out: OutSwitch, result: agent_client_protocol::Result<SetSessionConfigOptionResponse>) {
+        let request_id = out.request_id;
         match result {
             Ok(response) => {
+                let confirmed = out
+                    .model
+                    .as_deref()
+                    .and_then(|model| confirmed_model(model, &response.config_options, self.profile));
                 self.apply_read_back(response);
-                self.emit(SessionBody::ConfigApplied {
-                    request_id,
-                    indexed: self.catalogue_extracts(),
-                });
+                if let (Some(model), Some(confirmed)) = (&out.model, &confirmed) {
+                    self.catalogue.lock().expect("catalogue lock").pin = is_model_pin(model).then(|| ModelPin {
+                        requested: model.clone(),
+                        confirmed_value: Some(confirmed.clone()),
+                    });
+                }
+                let mut indexed = self.catalogue_extracts();
+                if let Some(evidence) = &mut indexed.config_evidence
+                    && let (Some(requested), Some(_)) = (&out.model, confirmed)
+                {
+                    evidence.model_request = Some(ModelRequestEvidence {
+                        requested: requested.clone(),
+                        confirmed: true,
+                        explicit_switch: true,
+                    });
+                }
+                if let Some(requested) = out.model.filter(|model| is_model_pin(model))
+                    && !indexed.config_evidence.as_ref().is_some_and(|evidence| {
+                        evidence
+                            .model_request
+                            .as_ref()
+                            .is_some_and(|model| model.explicit_switch)
+                    })
+                {
+                    let actual = indexed.current_model.as_deref().unwrap_or("unknown");
+                    self.reject(
+                        request_id,
+                        "configuration_mismatch",
+                        format!("model: requested {requested}, agent reports {actual}"),
+                    );
+                    self.emit(SessionBody::AcpUpdate {
+                        indexed,
+                        payload: serde_json::json!({}),
+                    });
+                    return;
+                }
+                self.emit(SessionBody::ConfigApplied { request_id, indexed });
             }
             Err(err) => self.reject(request_id, "config_failed", err.to_string()),
         }
@@ -2306,7 +2432,7 @@ impl Actor {
     /// own deadline (which would still leave two requests briefly out at
     /// once, the moment the next one's turn came).
     fn orphan_switch(&self, out: OutSwitch, configs: &mut PendingConfigs) {
-        self.catalogue.lock().expect("catalogue lock").current = false;
+        self.catalogue.lock().expect("catalogue lock").revise(Vec::new());
         let timeout = self.options.config_timeout;
         self.reject(
             out.request_id.clone(),
@@ -2691,7 +2817,7 @@ impl Actor {
     ) -> bool {
         if configs.out.as_ref().is_some_and(|out| out.token == token) {
             let out = configs.out.take().expect("just matched");
-            self.config_answered(out.request_id, result);
+            self.config_answered(out, result);
             false
         } else if let Some(orphan) = configs.orphan.take_if(|orphan| orphan.token == token) {
             self.orphan_answered(orphan.request_id, result);
@@ -2713,13 +2839,16 @@ impl Actor {
                 *update =
                     crate::acp_driver::actor_response(update.take(), self.protocol.lock().expect("protocol lock").0);
             }
+            if !of_root(payload, root.as_deref()) {
+                return body;
+            }
             let notification = serde_json::from_value::<SessionNotification>(normalized).ok();
             let mode = match notification.map(|n| n.update) {
                 Some(SessionUpdate::ConfigOptionUpdate(update)) if !update.config_options.is_empty() => {
-                    *self.catalogue.lock().expect("catalogue lock") = Catalogue {
-                        options: update.config_options,
-                        current: true,
-                    };
+                    self.catalogue
+                        .lock()
+                        .expect("catalogue lock")
+                        .revise(update.config_options);
                     None
                 }
                 Some(SessionUpdate::CurrentModeUpdate(update)) => {
@@ -3427,6 +3556,7 @@ fn config_update(payload: &Value) -> Option<Vec<SessionConfigOption>> {
 
 /// What a start's config switches left behind.
 struct Applied {
+    pin: Option<ModelPin>,
     /// The options the last switch answered with (or the announced ones).
     options: Vec<SessionConfigOption>,
     /// Whether `options` is trustworthy right now: `false` to start with a
@@ -3462,15 +3592,30 @@ struct Applied {
 /// Finally every requested value is
 /// checked against the read-back. Whatever did not take is reported in
 /// `failures`; the start goes on.
+#[allow(clippy::too_many_arguments)]
 async fn apply_config(
     conn: &ConnectionTo,
     session: &SessionId,
     catalogue: Announced,
     wanted: &SessionConfig,
+    profile: Profile,
     timeout: Duration,
     deadline: Instant,
+    (sender, updates, replay): (
+        &mpsc::UnboundedSender<Inbound>,
+        &mut mpsc::UnboundedReceiver<Inbound>,
+        &mut Replay,
+    ),
 ) -> Applied {
     let mut applied = Applied {
+        pin: wanted
+            .model
+            .as_ref()
+            .filter(|_| wanted.pin_model)
+            .map(|requested| ModelPin {
+                requested: requested.clone(),
+                confirmed_value: None,
+            }),
         options: catalogue.options,
         current: catalogue.authoritative,
         failures: Vec::new(),
@@ -3491,8 +3636,9 @@ async fn apply_config(
             .push(format!("mode={mode}: the adapter offers no mode option")),
         None => {}
     }
+    let model_axis = axis_id(&applied.options, &SessionConfigOptionCategory::Model, "model");
     if let Some(model) = &wanted.model {
-        match axis_id(&applied.options, &SessionConfigOptionCategory::Model, "model") {
+        match model_axis.clone() {
             Some(id) => switches.push((id, ConfigValue::Id(model.clone()))),
             None => applied
                 .failures
@@ -3514,6 +3660,7 @@ async fn apply_config(
             // Only an authoritative catalogue may decide "already current" or
             // "no such option": a stale or seeded one is not proof of either, so
             // its switch is sent regardless.
+            let selecting_pin = applied.pin.is_some() && model_axis.as_ref() == Some(id);
             if applied.current {
                 match current_value(&applied.options, id) {
                     None => {
@@ -3522,6 +3669,17 @@ async fn apply_config(
                             .push(format!("{id}: the adapter offers no such option"));
                         reported.insert(id.clone());
                         continue;
+                    }
+                    Some(current) if selecting_pin => {
+                        if attempt > 0
+                            && applied
+                                .pin
+                                .as_ref()
+                                .and_then(|pin| pin.confirmed_value.as_deref())
+                                .is_some_and(|value| current == ConfigValue::Id(value.into()))
+                        {
+                            continue;
+                        }
                     }
                     Some(current) if current == *value => continue,
                     Some(_) => {}
@@ -3541,17 +3699,62 @@ async fn apply_config(
             let request = SetSessionConfigOptionRequest::new(session.clone(), id.clone(), acp_value(value));
             let cut_short = now + timeout > deadline;
             let until = (now + timeout).min(deadline);
-            match tokio::time::timeout_at(until, conn.send_request(request).block_task()).await {
+            let answer = async {
+                if applied.pin.is_none() {
+                    return conn.send_request(request).block_task().await;
+                }
+                let sender = sender.clone();
+                conn.send_request(request).on_receiving_result(move |result| {
+                    let _ = sender.send(Inbound::SwitchAnswer {
+                        token: NO_TOKEN,
+                        result,
+                    });
+                    std::future::ready(Ok(()))
+                })?;
+                while let Some(inbound) = updates.recv().await {
+                    match inbound {
+                        Inbound::SwitchAnswer {
+                            token: NO_TOKEN,
+                            result,
+                        } => return result,
+                        Inbound::Update(payload) => {
+                            if !selecting_pin
+                                && payload["sessionId"].as_str() == Some(&*session.0)
+                                && let Some(options) = config_update(&payload)
+                                && let Some(pin) = &mut applied.pin
+                            {
+                                pin.observe(&options);
+                            }
+                            replay.kept.push(Early::Update(payload));
+                        }
+                        other => replay.inbound(other),
+                    }
+                }
+                Err(agent_client_protocol::Error::internal_error())
+            };
+            match tokio::time::timeout_at(until, answer).await {
                 // The catalogue of the last successful switch is the one kept,
                 // and it is a genuine, fresh read-back: authoritative again for
                 // whatever runs after it, even if an earlier switch in this same
                 // start was not (a seeded catalogue, or an earlier empty answer).
                 Ok(Ok(response)) if !response.config_options.is_empty() => {
+                    if let Some(pin) = &mut applied.pin {
+                        if selecting_pin {
+                            pin.confirmed_value = confirmed_model(&pin.requested, &response.config_options, profile);
+                        } else {
+                            pin.observe(&response.config_options);
+                        }
+                    }
                     applied.options = response.config_options;
                     applied.current = true;
                 }
                 // An empty answer is no read-back, not an adapter without options.
-                Ok(Ok(_)) => applied.current = false,
+                Ok(Ok(_)) => {
+                    applied.current = false;
+                    if let Some(pin) = &mut applied.pin {
+                        pin.observe(&[]);
+                    }
+                }
                 Ok(Err(err)) => {
                     applied.failures.push(format!("{id}={}: {err}", shown(value)));
                     reported.insert(id.clone());
@@ -3575,6 +3778,18 @@ async fn apply_config(
     // not report (or a later switch undid) did not take either.
     if applied.current {
         for (id, value) in switches.iter().filter(|(id, _)| !reported.contains(id)) {
+            if let Some(pin) = &applied.pin
+                && model_axis.as_ref() == Some(id)
+            {
+                if pin.confirmed_value.is_none() {
+                    applied.failures.push(format!(
+                        "{id}: asked {}, agent reports {}",
+                        shown(value),
+                        reported_model(&applied.options).as_deref().unwrap_or("unknown")
+                    ));
+                }
+                continue;
+            }
             match current_value(&applied.options, id) {
                 Some(current) if current == *value => {}
                 Some(current) => applied.failures.push(format!(
@@ -3588,7 +3803,63 @@ async fn apply_config(
             }
         }
     }
+    if let Some(pin) = &mut applied.pin {
+        if !applied.current {
+            pin.observe(&[]);
+        }
+        if pin.confirmed_value.is_none() && applied.failures.is_empty() {
+            applied.failures.push(format!(
+                "model={}: adapter did not confirm the selection",
+                pin.requested
+            ));
+        }
+    }
     applied
+}
+
+fn reported_model(options: &[SessionConfigOption]) -> Option<String> {
+    let id = axis_id(options, &SessionConfigOptionCategory::Model, "model")?;
+    match current_value(options, &id)? {
+        ConfigValue::Id(model) => Some(model),
+        ConfigValue::Bool(_) => None,
+    }
+}
+
+/// A qualified adapter's reply is necessary. For Claude also require the
+/// returned row to name the same family and version. The resolver accepts
+/// versionless rows, and neither those nor a default row prove a pin.
+fn confirmed_model(requested: &str, options: &[SessionConfigOption], profile: Profile) -> Option<String> {
+    let current = reported_model(options)?;
+    if current == requested {
+        return Some(current);
+    }
+    if profile != Profile::Claude || !is_model_pin(requested) {
+        return None;
+    }
+    let wanted = requested.strip_prefix("claude-")?;
+    let normalize = |name: &str| name.to_ascii_lowercase().replace([' ', '.'], "-");
+    let id = axis_id(options, &SessionConfigOptionCategory::Model, "model")?;
+    let option = options.iter().find(|option| option.id.0.as_ref() == id)?;
+    let SessionConfigKind::Select(select) = &option.kind else {
+        return None;
+    };
+    use agent_client_protocol::v1::schema::SessionConfigSelectOptions;
+    let agrees = |row: &agent_client_protocol::v1::schema::SessionConfigSelectOption| {
+        let label = normalize(&row.name);
+        let label = label.strip_prefix("claude-").unwrap_or(&label);
+        row.value.0.as_ref() == current
+            && is_model_pin(label)
+            && label == wanted
+            && wanted
+                .strip_prefix(current.as_str())
+                .is_some_and(|suffix| suffix.starts_with('-'))
+    };
+    let confirmed = match &select.options {
+        SessionConfigSelectOptions::Ungrouped(rows) => rows.iter().any(agrees),
+        SessionConfigSelectOptions::Grouped(groups) => groups.iter().flat_map(|group| &group.options).any(agrees),
+        _ => false,
+    };
+    confirmed.then_some(current)
 }
 
 /// The id of the option for `category`. Categories are only a UX hint in

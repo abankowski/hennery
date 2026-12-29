@@ -350,6 +350,7 @@ pub fn render_ts() -> String {
         crate::delegation_host::PromptFence,
         crate::delegation_host::ConfigCompleteness,
         crate::delegation_host::ConfigEvidence,
+        crate::delegation_host::ModelRequestEvidence,
         crate::delegation_host::CatalogFreshness,
         crate::delegation_host::SecurityClassification,
         crate::delegation_host::HostCatalog,
