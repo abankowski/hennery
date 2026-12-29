@@ -39,12 +39,19 @@ visible to the client.
   on waiting rows every 5 s, so a reason is readable before the reset. That pass
   only reads until there is something to withdraw.
 - **Resume.** A continuation resumes a session only while it is not parked by
-  hand, decided in the transaction that starts the resume. A resume the host
-  never had returns the session to `parked`; one it may have had
-  (`start_not_delivered`) is tried again after 90 s at the earliest, because the
-  host may still report that start. A refusal is `resume_failed`.
-- **Fairness.** One that waits for a host is left out before the worker's 32
-  operations are chosen, so it holds up no other session or client.
+  hand, decided in the transaction that starts the resume, and only from
+  `parked`. A resume the host never had returns the session there. One it may
+  have had ends in `starting` until the next handshake: a reported start lets the
+  continuation go on, otherwise the session is `failed` and the continuation is
+  `resume_failed`. It never resumes a `failed` session: that would need the
+  client's capacity checked again, and could send a second resume while the host
+  still works on the first.
+- **Fairness.** Continuations take at most two of the worker's four places, one
+  for each host. A host that did not answer in time is left out for four probe
+  timeouts and then comes after the others. They are chosen apart from the
+  worker's 32 operations, so they hold up no other session or client.
+- **Switch.** Turning it off also removes the turn of a continuation that is not
+  with the host yet, in the same transaction.
 - **Superseding.** Admission of an operator's or a client's prompt cancels a
   waiting continuation. One already claimed by the worker finds the newer
   message in the guard. A peer's message is not a newer message in this sense.

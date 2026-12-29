@@ -368,7 +368,8 @@ delivery_unknown and is never blindly resent. A prompt proven not handed to the
 host returns to the queue with its text. Existing turn/attach facts may
 later establish completion. Reusing the key cannot launch a second copy.
 
-Workers run at most four commands concurrently. Each client can retain 4096
+Workers run at most four commands concurrently, of which at most two are
+continuations after a usage limit. Each client can retain 4096
 operation receipts, with at most 32 pending operations and 1 MiB queued payload;
 new admission fails at a bound rather than silently expiring deduplication.
 Each client has a live-session capacity chosen by the operator at consent
@@ -422,10 +423,16 @@ consent together permit it, there is no separate consent.
   `session_closed`, `client_cancelled` or `operator_cancelled`. Switching
   **Auto continue** off is final for every continuation the host does not have
   yet, also when it is switched on again at once.
-- An offline host is waited for, also one that leaves while the session is being
-  resumed, and a session parked by hand waits until it is resumed. A session
-  parked for being idle is resumed for it. If the host refuses that resume, the
-  continuation ends as `failed` with `resume_failed`.
+- An offline host is waited for, and a session parked by hand waits until it is
+  resumed. A session parked for being idle is resumed for it, once. A resume the
+  host never had leaves the session parked and the continuation waiting. If the
+  host refuses the resume, or had it and is back without the session, the session
+  is `failed` and the continuation ends as `failed` with `resume_failed`; it is
+  not tried again, so resume the session and send a prompt. A start that the host
+  reports before that lets it go on.
+- Continuations of one host are sent one at a time. A host that does not answer
+  is asked again after four timeouts (a minute), and holds up neither other hosts
+  nor the clients' own operations.
 - One stop has at most one continuation, also across collector restarts. An
   uncertain delivery is `delivery_unknown` and not repeated. A continuation that
   meets a limit again is itself a stop, with a continuation of its own: there is
