@@ -2,7 +2,7 @@
 //! Every consent creates a new external grant; codes and tokens hold only hashes.
 use crate::{
     external_clients::{self, NewClient, RootGrant},
-    external_continuation::{Scope, cancel_in},
+    external_continuation::{Scope, announce_prompts_in, cancel_in},
     store::Store,
 };
 use anyhow::{Result, ensure};
@@ -219,6 +219,7 @@ fn valid_grant(conn: &rusqlite::Connection, owner: &str, grant: &str) -> Result<
 }
 fn revoke(conn: &rusqlite::Connection, owner: &str, grant: &str) -> Result<()> {
     cancel_in(conn, owner, Scope::Client(grant), "grant_changed")?;
+    announce_prompts_in(conn, owner, grant)?;
     conn.execute("UPDATE external_clients SET revoked_at=COALESCE(revoked_at,?3),revision=revision+CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END WHERE owner_id = ?1 AND id=?2",params![owner,grant,unix_now()])?;
     // Its used refresh tokens were remembered for its life; that is over.
     conn.execute(

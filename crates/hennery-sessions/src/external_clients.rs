@@ -1,7 +1,7 @@
 //! External control identities are separate from operator and delegated sessions.
 //! Metadata, transcript and session-control authority are separately granted.
 use crate::{
-    external_continuation::{Scope, cancel_in},
+    external_continuation::{Scope, announce_prompts_in, cancel_in},
     store::Store,
 };
 use anyhow::{Result, ensure};
@@ -275,6 +275,7 @@ impl Store {
         let mut conn = self.conn();
         let tx = conn.transaction()?;
         cancel_in(&tx, self.owner_id(), Scope::Client(id), "grant_changed")?;
+        announce_prompts_in(&tx, self.owner_id(), id)?;
         let revoked = tx.execute("UPDATE external_clients SET revoked_at=COALESCE(revoked_at,?3),revision=revision+CASE WHEN revoked_at IS NULL THEN 1 ELSE 0 END WHERE owner_id = ?1 AND id = ?2",params![self.owner_id(),id,unix_now()])?;
         // Its used refresh tokens were remembered for its life; that is over.
         tx.execute(
