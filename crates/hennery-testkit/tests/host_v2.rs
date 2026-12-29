@@ -485,6 +485,34 @@ async fn a_turn_steered_into_a_limit_fails_and_is_continued_after_the_reset() {
     }));
 }
 
+/// A session whose adapter plays the updates its prompt's text lists.
+fn scripted() -> (Uplink, session::SessionHandle) {
+    let (uplink, _) = Uplink::new(Outbox::open_in_memory().unwrap());
+    let mut agent = AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-v2")).unwrap();
+    agent.env.push(("FAKE_ACP_NATIVE".into(), "1".into()));
+    agent.env.push(("FAKE_ACP_SCRIPTED".into(), "1".into()));
+    let handle = session::launch(
+        uplink.clone(),
+        Launch {
+            hooks: None,
+            request_id: "start".into(),
+            session_id: "s".into(),
+            attach: Attach::New,
+            config: SessionConfig {
+                protocol: AcpProtocolPreference::V2,
+                ..Default::default()
+            },
+            agent,
+            cwd: std::env::temp_dir(),
+            profile: hennery_host::profile::Profile::Claude,
+            mcp_servers: vec![],
+            mcp_source_policy: None,
+        },
+        SessionOptions::default(),
+    );
+    (uplink, handle)
+}
+
 /// The adapter reports a window only when it changes, so a limit that ended one
 /// turn may end the next with a notice alone. A rejection that ended no turn, or
 /// came in a cancelled one, is not the reason of a later error.
@@ -502,28 +530,7 @@ async fn only_a_limit_that_ended_a_turn_is_known_in_the_next_one() {
         (json!([rejected, idle("end_turn")]), [Completed, Completed]),
         (both("cancelled"), [Cancelled, Completed]),
     ] {
-        let (uplink, _) = Uplink::new(Outbox::open_in_memory().unwrap());
-        let mut agent = AgentCommand::parse(env!("CARGO_BIN_EXE_hennery-fake-v2")).unwrap();
-        agent.env.push(("FAKE_ACP_SCRIPTED".into(), "1".into()));
-        let handle = session::launch(
-            uplink.clone(),
-            Launch {
-                hooks: None,
-                request_id: "start".into(),
-                session_id: "s".into(),
-                attach: Attach::New,
-                config: SessionConfig {
-                    protocol: AcpProtocolPreference::V2,
-                    ..Default::default()
-                },
-                agent,
-                cwd: std::env::temp_dir(),
-                profile: Default::default(),
-                mcp_servers: vec![],
-                mcp_source_policy: None,
-            },
-            SessionOptions::default(),
-        );
+        let (uplink, handle) = scripted();
         wait(&uplink, started).await;
         let ends = |frames: &[HostFrame]| -> Vec<TurnOutcome> {
             let outcome = |frame: &HostFrame| match frame {
@@ -546,6 +553,106 @@ async fn only_a_limit_that_ended_a_turn_is_known_in_the_next_one() {
             frames = wait(&uplink, |frames| ends(frames).len() > turn).await;
         }
         assert_eq!(ends(&frames), outcomes, "{first}");
+        assert!(handle.send(SessionCmd::Close {
+            request_id: "close".into()
+        }));
+    }
+}
+
+/// A turn that a limit ended still counts its model calls, by the idle's count
+/// or, without one, by the calls; and a limit reported on a subagent's session
+/// is not the root turn's.
+#[tokio::test]
+async fn a_turn_ended_by_a_limit_counts_its_model_calls_and_a_subagents_limit_ends_no_turn() {
+    use hennery_proto::{
+        frames::TurnOutcome,
+        usage::{Precision, SubagentCounted},
+    };
+    let call = |total: u64| {
+        json!({"sessionUpdate":"token_usage","usage":{"totalTokens":total,"inputTokens":total - 100,
+            "cachedReadTokens":0,"cachedWriteTokens":0,"outputTokens":100,"thoughtTokens":0}})
+    };
+    let rejected = json!({"sessionUpdate":"usage_update","used":1,"size":2,"_meta":{"_claude/rateLimit":{
+        "status":"rejected","rateLimitType":"seven_day","resetsAt":hennery_kernel::secret::unix_now() + 3600}}});
+    let notice = json!({"sessionUpdate":"notice","severity":"error","title":"words"});
+    let sub = |update: &serde_json::Value| json!({"sessionId":"sub","update":update});
+    let idle = |count: serde_json::Value| {
+        json!({"sessionUpdate":"state_update","state":"idle","stopReason":"end_turn","background":[],
+            "_meta":{"quota":{"token_count":count,"model_usage":[]}}})
+    };
+    let count =
+        json!({"totalTokens":9000,"inputTokens":8800,"cachedInputTokens":0,"cachedWriteTokens":0,"outputTokens":200});
+    let uncounted = || idle(serde_json::Value::Null);
+    for (signals, end, outcome, tokens, precision) in [
+        // The last call is reported after the signals: a count, not work.
+        (
+            [rejected.clone(), notice.clone()],
+            uncounted(),
+            TurnOutcome::Failed,
+            8000,
+            Precision::Approximate,
+        ),
+        (
+            [rejected.clone(), notice.clone()],
+            idle(count),
+            TurnOutcome::Failed,
+            9000,
+            Precision::Exact,
+        ),
+        (
+            [sub(&rejected), sub(&notice)],
+            uncounted(),
+            TurnOutcome::Completed,
+            8000,
+            Precision::Approximate,
+        ),
+    ] {
+        let (uplink, handle) = scripted();
+        wait(&uplink, started).await;
+        let [first, second] = signals;
+        let script = json!([call(5000), sub(&call(2000)), first, second, call(3000), end]);
+        let content = vec![json!({"type":"text","text":script.to_string()})];
+        assert!(handle.send(SessionCmd::Prompt {
+            request_id: "p".into(),
+            turn_id: "turn".into(),
+            content: content.clone(),
+            plugin_context: None
+        }));
+        let frames = wait(&uplink, ended).await;
+        let store = hennery_sessions::store::Store::open_in_memory().unwrap();
+        store
+            .create_session("s", "host", "claude", "/project", "hat", None)
+            .unwrap();
+        let mut seq = 0;
+        for frame in &frames {
+            let HostFrame::Session { body, .. } = frame else {
+                continue;
+            };
+            if matches!(body, SessionBody::TurnStarted { .. }) {
+                assert!(store.open_turn("s", "turn", &content).unwrap());
+            }
+            if let SessionBody::TurnEnded {
+                outcome: got, error, ..
+            } = body
+            {
+                assert_eq!(*got, outcome, "{script}");
+                assert_eq!(error.is_some(), outcome == TurnOutcome::Failed);
+            }
+            seq += 1;
+            store.ingest("s", seq, body).unwrap();
+        }
+        let usage = store.session_usage("s").unwrap().unwrap();
+        let turn = usage.last_turn.unwrap().usage.expect("a counted turn");
+        assert_eq!(
+            (turn.tokens.total_tokens, turn.precision),
+            (tokens, precision),
+            "{script}"
+        );
+        let child = turn.subagents.unwrap();
+        assert_eq!((child.calls, child.tokens.total_tokens), (1, 2000));
+        if precision == Precision::Approximate {
+            assert_eq!(child.counted, SubagentCounted::Apart);
+        }
         assert!(handle.send(SessionCmd::Close {
             request_id: "close".into()
         }));

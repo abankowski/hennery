@@ -123,7 +123,12 @@ fn main() {
                     );
                     let text = message["params"]["prompt"][0]["text"].as_str().unwrap();
                     for value in serde_json::from_str::<Vec<Value>>(text).unwrap() {
-                        update(&out, value);
+                        if value["sessionId"].is_string() {
+                            // A subagent's, on its own session.
+                            send(&out, json!({"jsonrpc":"2.0","method":"session/update","params":value}));
+                        } else {
+                            update(&out, value);
+                        }
                     }
                     continue;
                 } else if native {

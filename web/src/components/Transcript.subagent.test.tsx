@@ -77,6 +77,15 @@ describe('Transcript labels a subagent\'s entries', () => {
     expect(chip.querySelector('.subagent-tag-n')?.textContent).toBe('1')
   })
 
+  it('labels a subagent\'s notice as the subagent\'s, and the root\'s not at all', () => {
+    const notice = (id: string, text: string, of?: string) =>
+      ({ id, version: 1, first_event_id: 1, ts: TS, turn_id: 't1', kind: 'marker', marker: 'notice', reason: 'error', text, subagent: of }) as Item
+    render(<Transcript items={[subagent('a', 'Scout'), notice('n1', 'Child limit', 'a'), notice('n2', 'Root limit')]} env={env} />)
+    const entry = (text: string) => screen.getByText(text).closest('.entry')!
+    expect(entry('Child limit').querySelector('.subagent-tag')?.textContent).toBe('Scout')
+    expect(entry('Root limit').querySelector('.subagent-tag')).toBeNull()
+  })
+
   it('reads Subagent when the child has no entry of its own', () => {
     const { container } = render(<Transcript items={[message('child', 'Words', 'ghost')]} env={env} />)
     expect(container.querySelector('.subagent-tag')?.textContent).toBe('Subagent')
