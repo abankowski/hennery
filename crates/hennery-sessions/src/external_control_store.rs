@@ -312,8 +312,18 @@ impl Store {
         command: &Command,
         create: Option<(&str, &str, &str)>,
     ) -> Result<()> {
-        let client = current_client(conn, self.owner_id(), &command.client_id, command.revision)?;
+        current_client(conn, self.owner_id(), &command.client_id, command.revision)?;
         self.ensure_continuation_in(conn, command)?;
+        self.external_grant_in(conn, command, create)
+    }
+    /// The guard without what only a continuation needs.
+    pub(crate) fn external_grant_in(
+        &self,
+        conn: &Connection,
+        command: &Command,
+        create: Option<(&str, &str, &str)>,
+    ) -> Result<()> {
+        let client = current_client(conn, self.owner_id(), &command.client_id, command.revision)?;
         let known:bool=conn.query_row("SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id = ?1 AND id=?2 AND client_id=?3 AND revision=?4 AND session_id=?5 AND state IN ('running','uncertain','queued'))",params![self.owner_id(),command.operation_id,command.client_id,command.revision,command.session_id],|r|r.get(0))?;
         ensure!(known, "external_unauthenticated");
         let source: Option<String> = conn.query_row(
@@ -762,7 +772,6 @@ impl Store {
         Ok(())
     }
     pub(crate) fn external_settle_operations(&self) -> Result<()> {
-        self.settle_external_continuations()?;
         let conn = self.conn();
         // An idle worker must not contend for a SQLite writer or block the
         // collector's runtime on the busy timeout, including when its ledger
@@ -773,7 +782,7 @@ impl Store {
         }
         conn.execute("UPDATE external_operations SET state='failed',code='not_attached',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state='queued' AND digest<>'continuation' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=external_operations.session_id AND s.lifecycle IN ('active','parked','starting'))",[self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='failed',code='not_delivered',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state IN ('running','uncertain') AND EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.session_id=external_operations.session_id AND t.turn_id=external_operations.turn_id AND t.state='not_delivered')",[self.owner_id()])?;
-        conn.execute("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued'
+        conn.execute("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued' AND digest<>'continuation'
             AND NOT EXISTS(SELECT 1 FROM external_clients c WHERE c.owner_id = ?1 AND c.id=external_operations.client_id AND c.revision=external_operations.revision AND c.revoked_at IS NULL AND c.expires_at>?2
               AND EXISTS(SELECT 1 FROM hats h WHERE h.owner_id = ?1
                 AND (c.all_hats=1 OR EXISTS(SELECT 1 FROM external_client_hats ch WHERE ch.owner_id = ?1 AND ch.client_id=c.id AND ch.hat_id=h.id))

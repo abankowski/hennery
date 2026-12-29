@@ -18,7 +18,7 @@ use std::{
         atomic::{AtomicBool, Ordering},
     },
     task::Poll,
-    time::Duration,
+    time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
 
@@ -691,6 +691,9 @@ fn read_indexed(
     )
 }
 
+/// How often the worker looks for a waiting continuation that lost what it needs.
+const CONTINUATION_PASS: Duration = Duration::from_secs(5);
+
 pub fn after_startup(state: &AppState) {
     if state.external_commands.started.swap(true, Ordering::AcqRel) {
         return;
@@ -704,6 +707,7 @@ pub fn after_startup(state: &AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_millis(100));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut withdrawn: Option<Instant> = None;
         loop {
             tokio::select! {biased;()=state.shutdown.cancelled()=>break,_=tick.tick()=>{}}
             if let Err(error) = crate::external_tools::dispatch_answers(&state) {
@@ -714,6 +718,12 @@ pub fn after_startup(state: &AppState) {
             }
             if let Err(error) = state.store.external_settle_operations() {
                 tracing::warn!(code=%error_code(&error),"external operation settlement deferred");
+            }
+            if withdrawn.is_none_or(|at| at.elapsed() >= CONTINUATION_PASS) {
+                if let Err(error) = state.store.settle_external_continuations() {
+                    tracing::warn!(code=%error_code(&error),"continuation settlement deferred");
+                }
+                withdrawn = Some(Instant::now());
             }
             let pending = match state.store.external_pending() {
                 Ok(p) => p,

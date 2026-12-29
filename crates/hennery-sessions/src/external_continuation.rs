@@ -266,7 +266,7 @@ impl Store {
         // What ended the session or the hat says more than the lost access it causes.
         let refused = self
             .ensure_continuation_in(conn, command)
-            .and_then(|()| self.external_guard_in(conn, command, None));
+            .and_then(|()| self.external_grant_in(conn, command, None));
         let Err(error) = refused else { return Ok(None) };
         match error.to_string().as_str() {
             code @ ("session_closed" | "resume_failed" | "hat_changed" | "host_revoked" | "auto_continue_off"
@@ -278,7 +278,8 @@ impl Store {
 
     /// Withdraw every waiting continuation that lost what it needs, so that the
     /// client and the operator read why before its time comes. Only reads while
-    /// there is nothing to withdraw: one waits for hours.
+    /// there is nothing to withdraw: one waits for hours, and the worker makes
+    /// this pass every few seconds. What is due is checked when it is taken.
     pub(crate) fn settle_external_continuations(&self) -> Result<()> {
         let mut conn = self.conn();
         let waiting = {
@@ -816,6 +817,7 @@ mod tests {
         assert!(state.store.open_turn("session", "direct", &content).unwrap());
         state.store.external_finish(&command, "queued", None, None).unwrap();
         state.store.external_settle_operations().unwrap();
+        state.store.settle_external_continuations().unwrap();
         assert_eq!(verdicts(&state), cancelled("superseded"));
 
         // Another client's prompt is admitted in the same gap.
@@ -826,6 +828,7 @@ mod tests {
         let newer = prompt(&state, &identity, "newer");
         state.store.external_finish(&command, "queued", None, None).unwrap();
         state.store.external_settle_operations().unwrap();
+        state.store.settle_external_continuations().unwrap();
         assert_eq!(verdicts(&state), cancelled("superseded"));
         assert_eq!(state.store.external_pending().unwrap()[0].0.operation_id, newer);
     }
@@ -895,6 +898,7 @@ mod tests {
         };
         held(1);
         state.store.external_settle_operations().unwrap();
+        state.store.settle_external_continuations().unwrap();
         assert!(state.store.external_pending().unwrap().is_empty());
         held(0);
         assert_eq!(
@@ -937,6 +941,7 @@ mod tests {
             let (_dir, state, ..) = limited();
             sql(&state, change);
             state.store.external_settle_operations().unwrap();
+            state.store.settle_external_continuations().unwrap();
             assert_eq!(verdicts(&state), cancelled(code), "{change}");
         }
         let (_dir, state, identity, _) = limited();
@@ -969,10 +974,12 @@ mod tests {
         let (dir, state, ..) = limited();
         // Settle what the limited turn left first.
         state.store.external_settle_operations().unwrap();
+        state.store.settle_external_continuations().unwrap();
         let writer = rusqlite::Connection::open(dir.path().join("db")).unwrap();
         writer.execute_batch("BEGIN IMMEDIATE").unwrap();
         let started = std::time::Instant::now();
         state.store.external_settle_operations().unwrap();
+        state.store.settle_external_continuations().unwrap();
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
     }
 
@@ -1017,6 +1024,7 @@ mod tests {
                 let sql = "UPDATE external_clients SET expires_at=1";
                 state.store.conn().execute(sql, []).unwrap();
                 state.store.external_settle_operations().unwrap();
+                state.store.settle_external_continuations().unwrap();
             }),
             ("superseded", |state, identity| {
                 prompt(state, identity, "newer");
@@ -1060,6 +1068,7 @@ mod tests {
             .unwrap();
         assert!(state.store.operator_dispatch_ready("session").unwrap());
         state.store.external_settle_operations().unwrap();
+        state.store.settle_external_continuations().unwrap();
         assert_eq!(verdicts(&state), vec![("queued".into(), None)]);
     }
 
@@ -1400,5 +1409,43 @@ mod tests {
             }
             assert_eq!(lifecycle(&state), "parked", "crash: {crash}");
         }
+    }
+
+    /// The pass over everything that waits is the worker's, every few seconds.
+    #[test]
+    fn the_quick_tick_leaves_waiting_ones_alone() {
+        for change in [
+            "UPDATE external_clients SET expires_at=1",
+            "UPDATE sessions SET lifecycle='closed'",
+        ] {
+            let (_dir, state, identity, _) = limited();
+            // Something else to settle, so that the tick has work.
+            let args = json!({"session_id":"session","request_key":"other"});
+            let store = &state.store;
+            store
+                .external_admit(&identity, "session_archive", "other", &args)
+                .unwrap();
+            sql(&state, change);
+            store.external_settle_operations().unwrap();
+            assert_eq!(verdicts(&state), waiting(), "{change}");
+            store.settle_external_continuations().unwrap();
+            assert_ne!(verdicts(&state), waiting(), "{change}");
+        }
+    }
+
+    /// The worker makes that pass at its start, long before the reset.
+    #[tokio::test]
+    async fn the_worker_withdraws_one_that_lost_its_grant_before_the_reset() {
+        let (_dir, state, ..) = limited();
+        sql(&state, "UPDATE external_clients SET expires_at=1");
+        crate::external_control::after_startup(&state);
+        let withdrawn = tokio::time::timeout(std::time::Duration::from_secs(8), async {
+            while verdicts(&state) == waiting() {
+                tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            }
+        });
+        withdrawn.await.unwrap();
+        state.shutdown.cancel();
+        assert_eq!(verdicts(&state), cancelled("grant_changed"));
     }
 }
