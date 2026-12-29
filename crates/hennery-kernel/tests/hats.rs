@@ -565,3 +565,102 @@ fn path_rules_are_replaced_only_from_the_revision_that_was_read() {
     stored(hosts.replace_path_rules_if("host-1", &[], None).unwrap());
     assert_eq!(hosts.path_rules("host-1").unwrap().unwrap(), []);
 }
+
+/// A hat's host list: absent, the hat may be used everywhere; with one, no
+/// other host takes it as its default or in a rule. A list never leaves out
+/// a host that still uses the hat, so what a path resolves to is always
+/// allowed there.
+#[test]
+fn a_hat_limited_to_some_hosts_is_refused_on_the_others() {
+    let hosts = Hosts::open_in_memory().unwrap();
+    host(&hosts, "h1", 1);
+    host(&hosts, "h2", 2);
+    let work = hat_id(hosts.create_hat("Work", None, NOW).unwrap());
+    let list = |ids: &[&str]| ids.iter().map(|id| id.to_string()).collect::<Vec<_>>();
+    assert_eq!(hosts.hat(&work).unwrap().unwrap().allowed_hosts, None);
+
+    // Used on h2 as its default and in a rule: the list must have it.
+    assert_eq!(hosts.update_host("h2", None, Some(&work)).unwrap(), HostChange::Done);
+    stored(hosts.replace_path_rules("h2", &[rule("/p/work", &work)]).unwrap());
+    let HatChange::InUse(why) = hosts.set_hat_hosts(&work, Some(&list(&["h1"]))).unwrap() else {
+        panic!("a host that uses the hat was left out")
+    };
+    assert!(
+        why.contains("the default hat on laptop") && why.contains("1 folder on laptop"),
+        "{why}"
+    );
+    assert_eq!(
+        hosts.hat(&work).unwrap().unwrap().allowed_hosts,
+        None,
+        "nothing changed"
+    );
+
+    let personal = hosts.default_hat_for_new_hosts().unwrap();
+    hosts.update_host("h2", None, Some(&personal)).unwrap();
+    stored(hosts.replace_path_rules("h2", &[]).unwrap());
+    let HatChange::Done(limited) = hosts.set_hat_hosts(&work, Some(&list(&["h1", "h1"]))).unwrap() else {
+        panic!("limited")
+    };
+    assert_eq!(limited.allowed_hosts, Some(list(&["h1"])));
+    assert!(limited.allows("h1") && !limited.allows("h2"));
+
+    // Refused there, taken here.
+    assert_eq!(
+        hosts.update_host("h2", Some("renamed"), Some(&work)).unwrap(),
+        HostChange::HatNotAllowed(work.clone())
+    );
+    assert_eq!(hosts.host("h2").unwrap().unwrap().name, "laptop", "the rename went too");
+    assert_eq!(
+        hosts.replace_path_rules("h2", &[rule("/p/work", &work)]).unwrap(),
+        RulesChange::HatNotAllowed(work.clone())
+    );
+    stored(hosts.replace_path_rules("h1", &[rule("/p/work", &work)]).unwrap());
+    assert_eq!(hosts.update_host("h1", None, Some(&work)).unwrap(), HostChange::Done);
+
+    // A bad list changes nothing.
+    for bad in [list(&[]), list(&["h1", "nope"])] {
+        assert!(matches!(
+            hosts.set_hat_hosts(&work, Some(&bad)).unwrap(),
+            HatChange::Invalid(_)
+        ));
+    }
+    assert_eq!(hosts.hat(&work).unwrap().unwrap().allowed_hosts, Some(list(&["h1"])));
+    assert_eq!(hosts.set_hat_hosts("nope", None).unwrap(), HatChange::NotFound);
+
+    // Hosts paired later are on no list: the hat they get has none.
+    assert!(matches!(
+        hosts.update_hat(&work, None, None, Some(true)).unwrap(),
+        HatChange::Invalid(_)
+    ));
+    assert!(matches!(
+        hosts.set_hat_hosts(&personal, Some(&list(&["h1", "h2"]))).unwrap(),
+        HatChange::InUse(_)
+    ));
+
+    // `None` lifts it.
+    assert!(matches!(hosts.set_hat_hosts(&work, None).unwrap(), HatChange::Done(hat) if hat.allowed_hosts.is_none()));
+    assert_eq!(hosts.update_host("h2", None, Some(&work)).unwrap(), HostChange::Done);
+}
+
+/// A revoked host starts nothing: it neither holds a list back nor goes on
+/// one. A purge takes the list with the hat.
+#[test]
+fn a_host_list_ignores_revoked_hosts_and_goes_with_its_hat() {
+    let hosts = Hosts::open_in_memory().unwrap();
+    host(&hosts, "h1", 1);
+    host(&hosts, "h2", 2);
+    let work = hat_id(hosts.create_hat("Work", None, NOW).unwrap());
+    stored(hosts.replace_path_rules("h2", &[rule("/p/work", &work)]).unwrap());
+    hosts.revoke("h2", NOW).unwrap();
+    assert!(matches!(
+        hosts.set_hat_hosts(&work, Some(&["h2".into()])).unwrap(),
+        HatChange::Invalid(_)
+    ));
+    assert!(matches!(
+        hosts.set_hat_hosts(&work, Some(&["h1".into()])).unwrap(),
+        HatChange::Done(_)
+    ));
+    hosts.begin_purge(&work, NOW).unwrap();
+    assert_eq!(hosts.set_hat_hosts(&work, None).unwrap(), HatChange::Purging);
+    assert!(hosts.finish_purge(&work).unwrap());
+}

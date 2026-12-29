@@ -1812,7 +1812,12 @@ logo?: string | undefined,
  * hat's sessions (`PUT /api/hats/{id}/history`); absent without a
  * limit, the default.
  */
-history_limit?: number | undefined, };
+history_limit?: number | undefined,
+/**
+ * The only hosts the hat may be used on (`PUT /api/hats/{id}/hosts`);
+ * absent when it may be used on every host, the default.
+ */
+allowed_host_ids?: Array<string> | undefined, };
 
 /**
  * `GET/PUT /api/hats/{id}/history`: how many entries of one turn the
@@ -1821,6 +1826,18 @@ history_limit?: number | undefined, };
  * collector keeps every entry and serves any page asked for.
  */
 export type HatHistory = { entries_per_turn: number | null, };
+
+/**
+ * `PUT /api/hats/{id}/hosts`: the only hosts the hat may be used on, at
+ * least one, or `null` for every host. The field is required, so a body
+ * without it never lifts a limit. Step-up. 200 with the `HatItem`.
+ *
+ * Its own codes: 400 `invalid` (no host, or an unknown or revoked one);
+ * 404 `not_found`; 409 `hat_in_use` (a host left out has the hat as its
+ * default or in its path rules, or new hosts get the hat: the message says
+ * where); 409 `hat_purging`.
+ */
+export type SetHatHostsRequest = { host_ids: Array<string> | null, };
 
 /**
  * `GET /api/hats/{id}/purge` (kernel spec §5.5; plan 9c decision 11, A13):

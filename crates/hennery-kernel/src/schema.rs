@@ -316,6 +316,14 @@ pub(crate) const MIGRATIONS: &[&str] = &[
         FOREIGN KEY (hook_set_id) REFERENCES hook_sets(id) ON DELETE CASCADE,
         FOREIGN KEY (host_id, owner_id) REFERENCES hosts(id, owner_id));",
     "ALTER TABLE hat_push_policies ADD COLUMN agent_notifications INTEGER NOT NULL DEFAULT 0 CHECK(agent_notifications IN (0, 1));",
+    // The hosts a hat may be used on (kernel spec §5.1). A hat with no row
+    // may be used on every host. `Hosts` keeps every host's rules and
+    // default hat within these rows.
+    "CREATE TABLE hat_hosts (
+        owner_id TEXT NOT NULL, hat_id TEXT NOT NULL, host_id TEXT NOT NULL,
+        PRIMARY KEY (owner_id, hat_id, host_id),
+        FOREIGN KEY (hat_id, owner_id) REFERENCES hats(id, owner_id) ON DELETE CASCADE,
+        FOREIGN KEY (host_id, owner_id) REFERENCES hosts(id, owner_id) ON DELETE CASCADE);",
 ];
 
 #[cfg(test)]
@@ -329,7 +337,10 @@ mod tests {
     #[test]
     fn agent_notifications_migration_preserves_existing_privacy_and_defaults_off() {
         let mut conn = Connection::open_in_memory().unwrap();
-        let old = MIGRATIONS.len() - 1;
+        let old = MIGRATIONS
+            .iter()
+            .position(|m| m.contains("ADD COLUMN agent_notifications"))
+            .unwrap();
         crate::db::migrate_component(&mut conn, COMPONENT, &MIGRATIONS[..old]).unwrap();
         conn.execute(
             "INSERT INTO hat_push_policies(hat_id, owner_id, muted, details, generic_title)

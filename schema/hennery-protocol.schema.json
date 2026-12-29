@@ -3013,6 +3013,16 @@
     "HatItem": {
       "description": "One hat (kernel spec §5.1): an entry of `GET /api/hats`, and the answer\nto its creation and its changes.",
       "properties": {
+        "allowed_host_ids": {
+          "description": "The only hosts the hat may be used on (`PUT /api/hats/{id}/hosts`);\nabsent when it may be used on every host, the default.",
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
         "colour": {
           "description": "`#rrggbb`, lowercase.",
           "type": "string"
@@ -8512,6 +8522,22 @@
       "required": [
         "requested"
       ],
+      "type": "object"
+    },
+    "SetHatHostsRequest": {
+      "additionalProperties": false,
+      "description": "`PUT /api/hats/{id}/hosts`: the only hosts the hat may be used on, at\nleast one, or `null` for every host. The field is required, so a body\nwithout it never lifts a limit. Step-up. 200 with the `HatItem`.\n\nIts own codes: 400 `invalid` (no host, or an unknown or revoked one);\n404 `not_found`; 409 `hat_in_use` (a host left out has the hat as its\ndefault or in its path rules, or new hosts get the hat: the message says\nwhere); 409 `hat_purging`.",
+      "properties": {
+        "host_ids": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
       "type": "object"
     },
     "SetHatLogoRequest": {
