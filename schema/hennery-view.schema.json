@@ -1988,7 +1988,7 @@
           ]
         },
         "next_scheduled_at": {
-          "description": "When the next turn the session scheduled for itself is due, in Unix\nmilliseconds.",
+          "description": "When the next turn the session scheduled for itself is due, in Unix\nmilliseconds. None while the operator holds the session parked.",
           "format": "int64",
           "type": [
             "integer",
