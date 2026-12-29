@@ -22,6 +22,15 @@ describe('durable prompt queue', () => {
     expect(screen.getByText('Resume will not retry this message. Review the reason below.')).toBeVisible()
     expect(screen.getByText('Settings unavailable')).toBeVisible()
   })
+  it('names the client whose continuation it is, and offers only to remove it', async () => {
+    const m = mount([{ ...item, content: item.content.slice(0, 1), reason: 'Scheduled for 2026-12-29 14:00:00 UTC.', external_client: 'Desk <b>app</b>' }], 200, true)
+    expect(screen.getByText('Desk <b>app</b>').parentElement).toHaveTextContent('External MCP client · Desk <b>app</b>')
+    expect(screen.getByText('Scheduled for 2026-12-29 14:00:00 UTC.')).toBeVisible()
+    expect(screen.getAllByRole('button').map(button => button.textContent)).toEqual(['Remove'])
+    fireEvent.click(screen.getByRole('button', { name: 'Remove queued message 1' }))
+    await waitFor(() => expect(m.changed).toHaveBeenCalledOnce())
+    expect(m.fetch).toHaveBeenCalledExactlyOnceWith('/api/sessions/s%2F1/queue/q%2F1', expect.objectContaining({ method: 'DELETE' }))
+  })
   it('retries the original queue item only when the collector confirms it is retryable', async () => {
     const m = mount([
       { ...item, state: 'failed', retryable: true },
