@@ -97,6 +97,21 @@ fn ensure_capacity_in(conn: &Connection, owner: &str, client: &ClientRecord) -> 
     Ok(())
 }
 
+/// The client's ledger takes one more operation of `bytes` arguments.
+fn ensure_operation_room_in(conn: &Connection, owner: &str, client_id: &str, bytes: usize) -> Result<()> {
+    let (pending, used, total): (i64, i64, i64) = conn.query_row(
+        "SELECT COALESCE(SUM(state IN ('queued','running','uncertain')),0),COALESCE(SUM(length(CAST(args AS BLOB))),0),count(*)
+         FROM external_operations WHERE owner_id = ?1 AND client_id=?2",
+        params![owner, client_id],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    ensure!(
+        pending < PENDING_OPERATION_LIMIT && used + bytes as i64 <= 1024 * 1024 && total < OPERATION_RECEIPT_LIMIT,
+        "operation_limit"
+    );
+    Ok(())
+}
+
 fn contains(root: &str, path: &str) -> bool {
     path == root
         || root == "/" && path.starts_with('/')
@@ -431,13 +446,7 @@ impl Store {
             session_scope(&tx, self.owner_id(), client, id, true)?;
             id.to_owned()
         };
-        let (pending,bytes,total):(i64,i64,i64)=tx.query_row("SELECT COALESCE(SUM(state IN ('queued','running','uncertain')),0),COALESCE(SUM(length(CAST(args AS BLOB))),0),count(*) FROM external_operations WHERE owner_id = ?1 AND client_id=?2",params![self.owner_id(),client.client_id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?)))?;
-        ensure!(
-            pending < PENDING_OPERATION_LIMIT
-                && bytes + raw.len() as i64 <= 1024 * 1024
-                && total < OPERATION_RECEIPT_LIMIT,
-            "operation_limit"
-        );
+        ensure_operation_room_in(&tx, self.owner_id(), &client.client_id, raw.len())?;
         let id = uuid::Uuid::now_v7().to_string();
         let turn = args["turn_id"].as_str();
         tx.execute("INSERT INTO external_operations(owner_id,id,client_id,revision,request_key_hash,digest,tool,session_id,turn_id,state,args,created_at) VALUES(?1,?2,?3,?4,?5,?6,?7,?8,?9,'queued',?10,?11)",params![self.owner_id(),id,client.client_id,client.revision,key_hash,digest,tool,session,turn,raw,unix_now()])?;

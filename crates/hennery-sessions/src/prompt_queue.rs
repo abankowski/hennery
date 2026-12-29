@@ -455,13 +455,9 @@ impl Store {
         Ok(())
     }
 
-    fn insert_followup_in(
-        &self,
-        tx: &Transaction<'_>,
-        session: &str,
-        prompt: &Checked,
-        continuation: Option<(i64, i64)>,
-    ) -> Result<String> {
+    /// Whether the session takes a follow-up now, and a continuation of the
+    /// failed turn of event `continuation.0` at the time beside it.
+    fn ensure_followup_in(&self, tx: &Transaction<'_>, session: &str, continuation: Option<(i64, i64)>) -> Result<()> {
         let revoked: bool = tx.query_row("SELECT EXISTS(SELECT 1 FROM sessions s JOIN hosts h ON h.owner_id=s.owner_id AND h.id=s.host_id WHERE s.owner_id = ?1 AND s.id=?2 AND h.revoked_at IS NOT NULL)",params![self.owner_id(),session],|r|r.get(0))?;
         ensure!(!revoked, "host_revoked");
         let eligible: bool = tx.query_row(
@@ -491,6 +487,17 @@ impl Store {
             )?;
             ensure!(current, "continuation_unavailable");
         }
+        Ok(())
+    }
+
+    fn insert_followup_in(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        prompt: &Checked,
+        continuation: Option<(i64, i64)>,
+    ) -> Result<String> {
+        self.ensure_followup_in(tx, session, continuation)?;
         let payload = serde_json::to_string(&prompt.stored)?;
         let image_bytes = prompt.images.iter().map(|i| i.bytes.len() as i64).sum::<i64>();
         bounds(tx, self.owner_id(), session, "", payload.len() as i64, image_bytes)?;
