@@ -279,10 +279,7 @@ fn without_family_invalidations(events: &[EventDto]) -> Vec<&EventDto> {
 /// Redesign 2026-12 §11.8: with an adapter that reports its account and
 /// limits, `GET /api/usage/accounts` lists the account once with the hat
 /// and host that use it, and the hat's row names it; the host announces
-/// `unstable_quota`, so it is not among the hosts without it. The host's
-/// agents are also read on connect (plan 2026-12-25), so the card can be
-/// there before the session: the hat's row names the session once its
-/// own, newer reading lands.
+/// `unstable_quota`, so it is not among the hosts without it.
 #[tokio::test]
 async fn usage_per_account_lists_the_account_a_sessions_adapter_reports() {
     hennery_testkit::first_exec(env!("CARGO_BIN_EXE_hennery-fake-acp"));
@@ -300,8 +297,19 @@ async fn usage_per_account_lists_the_account_a_sessions_adapter_reports() {
     };
     let host = start_host(collector.addr, &dir.path().join("host"), &script);
     wait_host_connected(&c, &collector).await;
-    let session = start_session(&c, &collector).await;
     let url = collector.url("/api/usage/accounts");
+    // The hat's row shows the newest reading. Let the host's automatic
+    // read on connect land before starting the session whose report we check.
+    wait_for("the host's account report", || async {
+        let usage: hennery_proto::usage::UsageAccounts = c.get(&url).send().await.ok()?.json().await.ok()?;
+        usage
+            .accounts
+            .iter()
+            .any(|account| account.id == "fake:me@example.com")
+            .then_some(())
+    })
+    .await;
+    let session = start_session(&c, &collector).await;
     let usage: hennery_proto::usage::UsageAccounts = wait_for("the session's account report", || async {
         let usage: hennery_proto::usage::UsageAccounts = c.get(&url).send().await.ok()?.json().await.ok()?;
         usage.hats.iter().any(|hat| hat.session_id.is_some()).then_some(usage)
