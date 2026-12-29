@@ -288,6 +288,11 @@ impl Store {
     /// has not confirmed it since its resume: its replacement is held for it too.
     pub(crate) fn supersede_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
         external_continuation::cancel_in(tx, self.owner_id(), Scope::Session(session), "superseded")?;
+        self.replace_generated_in(tx, session)
+    }
+
+    /// The part of the operator's own queue: a client's continuation stays.
+    fn replace_generated_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
         self.mark_continuation_in(tx, session)?;
         let held = tx
             .query_row(
@@ -349,17 +354,19 @@ impl Store {
         Ok(())
     }
 
+    /// A prompt a client sent, not the continuation that waits for a reset.
     fn external_prompt_waits_in(&self, tx: &Transaction<'_>, session: &str) -> Result<bool> {
         Ok(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id=?1 AND session_id=?2
-             AND tool='session_prompt' AND state='queued')",
-            params![self.owner_id(), session],
+             AND tool='session_prompt' AND state='queued' AND digest<>?3)",
+            params![self.owner_id(), session, CONTINUATION],
             |r| r.get(0),
         )?)
     }
 
     /// A continuation the host gave back unsent is not tried again before a
-    /// message that came while it was out.
+    /// message that came while it was out. Another session's message also comes
+    /// back this way, and says nothing about what a client continues.
     pub(crate) fn yield_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
         self.mark_continuation_in(tx, session)?;
         let newer: bool = tx.query_row(
@@ -371,7 +378,7 @@ impl Store {
             |r| r.get(0),
         )?;
         if newer || self.external_prompt_waits_in(tx, session)? {
-            self.supersede_continuation_in(tx, session)?;
+            self.replace_generated_in(tx, session)?;
         }
         Ok(())
     }

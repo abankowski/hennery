@@ -1025,4 +1025,59 @@ mod tests {
         let hash = key.strip_prefix("continuation:").unwrap();
         assert!(hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit()), "{key}");
     }
+
+    fn sql(state: &AppState, sql: &str) {
+        state.store.conn().execute(sql, []).unwrap();
+    }
+
+    fn waiting() -> Vec<(String, Option<String>)> {
+        vec![("queued".into(), None)]
+    }
+
+    #[test]
+    fn a_refused_message_from_another_session_leaves_it_waiting() {
+        for reconciled in [false, true] {
+            let (_dir, state, ..) = limited();
+            let text = crate::content::check(vec![json!({"type":"text","text":"peer"})]).unwrap();
+            let id = state.store.enqueue_operator_prompt("session", &text).unwrap();
+            for change in [
+                "UPDATE external_operations SET state='queued',code=NULL WHERE digest='continuation'".to_owned(),
+                format!(
+                    "UPDATE session_dispatch_queue SET state='awaiting_reconciliation',
+                     input_origin=json_object('kind','peer','session_id','p','operation_id','{id}') WHERE operation_id='{id}'"
+                ),
+                format!(
+                    "UPDATE session_operations SET state='awaiting_reconciliation',turn_id='peer',request_id='request' WHERE operation_id='{id}'"
+                ),
+                format!(
+                    "INSERT INTO turns(owner_id,session_id,turn_id,content,created_at,operator_queued,input_origin)
+                     SELECT owner_id,target_id,'peer',payload,'2026-12-29',1,input_origin FROM session_dispatch_queue WHERE operation_id='{id}'"
+                ),
+                "UPDATE sessions SET open_turn_id='peer'".to_owned(),
+            ] {
+                sql(&state, &change);
+            }
+            if reconciled {
+                use hennery_proto::frames::{Capabilities, Capability};
+                let host = serde_json::to_string(&Capabilities(vec![Capability::PromptMailboxSnapshot])).unwrap();
+                sql(&state, &format!("UPDATE hosts SET capabilities='{host}'"));
+                let attached = [serde_json::from_value(json!({"session_id":"session","last_seq":2})).unwrap()];
+                state.store.reconcile_host("host", &attached).unwrap();
+            } else {
+                let store = &state.store;
+                assert!(
+                    store
+                        .reject_operator_prompt("host", "request", "turn_in_progress")
+                        .unwrap()
+                );
+            }
+            let peer: String = state
+                .store
+                .conn()
+                .query_row("SELECT state FROM session_dispatch_queue", [], |r| r.get(0))
+                .unwrap();
+            assert_eq!(peer, "queued", "reconciled: {reconciled}");
+            assert_eq!(verdicts(&state), waiting(), "reconciled: {reconciled}");
+        }
+    }
 }
