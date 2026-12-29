@@ -428,7 +428,7 @@ consent together permit it, there is no separate consent.
   host never had leaves the session parked and the continuation waiting. If the
   host refuses the resume, or had it and is back without the session, the session
   is `failed` and the continuation ends as `failed` with `resume_failed`; it is
-  not tried again, so resume the session and send a prompt. A start that the host
+  not tried again, also when somebody resumes the session, so then send a prompt. A start that the host
   reports before that lets it go on.
 - Continuations of one host are sent one at a time. A host that does not answer
   is asked again after four timeouts (a minute), and holds up neither other hosts

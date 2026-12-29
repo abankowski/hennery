@@ -1460,6 +1460,61 @@ mod tests {
         assert_eq!(state.store.external_pending().unwrap().len(), 1);
     }
 
+    /// Whoever resumes the session starts something new. What ended the last
+    /// attempt is gone with it, so the continuation ends there, not at the
+    /// worker's next pass.
+    #[tokio::test]
+    async fn a_resume_by_anybody_ends_one_whose_session_had_failed_or_closed() {
+        for (by_client, closed) in [(false, false), (true, false), (false, true)] {
+            let (_dir, state, identity, _) = limited();
+            let first = unknown_resume(&state).await;
+            state.store.reconcile_host("host", &[]).unwrap();
+            assert_eq!(lifecycle(&state), "failed");
+            if closed {
+                sql(&state, "UPDATE sessions SET lifecycle='closed',failure_reason=NULL");
+            }
+            assert_eq!(verdicts(&state), waiting(), "the pass has not run yet");
+            let command = by_client.then(|| {
+                let args = json!({"request_key":"resume","session_id":"session"});
+                let store = &state.store;
+                let own = store
+                    .external_admit(&identity, "session_resume", "resume", &args)
+                    .unwrap();
+                let pending = store.external_pending().unwrap();
+                let own = pending
+                    .into_iter()
+                    .find(|(command, _)| command.operation_id == own.operation_id);
+                own.unwrap().0
+            });
+            let context = crate::store::McpContext::NONE;
+            let resumed = state
+                .store
+                .request_resume_authorized("session", &hat(&state), context, command.as_ref())
+                .unwrap();
+            let crate::store::ResumeRequest::Starting { mcp, .. } = resumed else {
+                panic!("not starting")
+            };
+            assert_ne!(mcp.request_id(), first);
+            ingest(&state, &SessionBody::session_started(mcp.request_id(), "agent"));
+            assert_eq!(lifecycle(&state), "active");
+            let ended = if closed {
+                cancelled("session_closed")
+            } else {
+                vec![("failed".into(), Some("resume_failed".into()))]
+            };
+            assert_eq!(verdicts(&state), ended, "by the client: {by_client}");
+        }
+        // A parked session is resumed as it was: the continuation goes on.
+        let (_dir, state, ..) = limited();
+        sql(&state, "UPDATE sessions SET lifecycle='parked'");
+        let context = crate::store::McpContext::NONE;
+        let resumed = state
+            .store
+            .request_resume_authorized("session", &hat(&state), context, None);
+        assert!(matches!(resumed.unwrap(), crate::store::ResumeRequest::Starting { .. }));
+        assert_eq!(verdicts(&state), waiting());
+    }
+
     /// A failed session holds no place among the client's live ones, and a
     /// parked one does: only from `parked` can a resume not exceed the capacity.
     #[test]

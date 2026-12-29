@@ -4216,6 +4216,17 @@ impl Store {
         if stored_hat != hat_id {
             return Ok(ResumeRequest::HatMismatch(stored_hat));
         }
+        // The state cleared below is the only trace of what ended a waiting
+        // continuation, so it ends here and not at the worker's next pass.
+        let ended = match lifecycle.as_str() {
+            "failed" => Some("resume_failed"),
+            "closed" => Some("session_closed"),
+            _ => None,
+        };
+        if let Some(code) = ended {
+            let scope = crate::external_continuation::Scope::Session(session_id);
+            crate::external_continuation::cancel_in(&tx, &self.owner, scope, code)?;
+        }
         let ts = now();
         let mut events = Vec::new();
         if let Some(turn) = open_turn.as_deref() {
