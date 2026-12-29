@@ -50,7 +50,7 @@ const USAGE = {
   ],
   hosts: [
     { host_id: 'dev', hat_ids: ['acme'], agents: [{ agent: 'claude', account_id: 'claude:me@example.com' }, { agent: 'codex', account_id: 'codex:me@example.com' }] },
-    { host_id: 'studio', hat_ids: ['acme', 'private'], agents: [{ agent: 'claude', account_id: 'claude:me@example.com' }, { agent: 'codex', account_id: 'codex:me@example.com' }] },
+    { host_id: 'studio', hat_ids: ['acme', 'private'], agents: [{ agent: 'claude', account_id: 'claude:me@example.com' }, { agent: 'codex', account_id: 'codex:me@example.com' }, { agent: 'grok' }] },
     { host_id: 'robot-dev', hat_ids: ['robot'], agents: [{ agent: 'claude', account_id: 'claude:robot@example.com' }, { agent: 'codex', account_id: 'codex:me@example.com' }] },
   ],
   hosts_without_quota: ['robot-dev'], generated_at: iso(0),
@@ -106,6 +106,7 @@ for (const [width, theme] of [[1280, 'light'], [1280, 'dark'], [390, 'light']] a
     if (screen === 'usage') {
       await expect(page.getByRole('region', { name: 'Claude Team', exact: true })).toContainText('Close to the 5-hour limit')
       await expect(page.getByRole('table', { name: 'Accounts by host', exact: true })).toContainText('Team, robot@example.com')
+      expect(await page.getByRole('table', { name: 'Accounts by host', exact: true }).evaluate(t => t.scrollWidth <= t.parentElement!.clientWidth)).toBe(true)
     } else if (screen === 'usage-empty') await expect(page.getByText(/^No account has reported its limits yet/)).toBeVisible()
     else {
       await expect(page.getByRole('link', { name: /Upgrade Node to 24/ })).toBeVisible()
