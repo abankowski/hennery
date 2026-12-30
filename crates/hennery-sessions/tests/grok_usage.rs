@@ -344,6 +344,80 @@ fn a_grok_subagent_started_earlier_or_an_incomplete_turn_is_unknown() {
     assert!(u.session.cost.is_none(), "no price was given");
 }
 
+/// A subagent given up at the host's ceiling (its row `unknown`) whose turn
+/// then ends: the host sends its count as the subagent's, under the
+/// child's row, and the collector takes it as any subagent's run: apart
+/// when it ends between turns, of unknown relation inside a later turn,
+/// never in the session's tokens and never as a wake.
+#[test]
+fn a_grok_subagents_count_after_the_ceiling_is_the_subagents_not_the_roots() {
+    let store = Store::open_in_memory().unwrap();
+    seed(&store, "s", "grok");
+    start(&store, "s", "t1", 2);
+    let (turn, tasks) = spawned(Some("t1"));
+    rows(&store, "s", 3, ROOT, turn.as_deref(), false, tasks);
+    end(&store, "s", "t1", 4, Some(grok_turn(Precision::Exact, Some(0.054_504))));
+    // The ceiling: given up between turns.
+    rows(
+        &store,
+        "s",
+        5,
+        ROOT,
+        None,
+        false,
+        vec![json!({"id":CHILD,"kind":"subagent","status":"unknown"})],
+    );
+    // Its turn ends late, between turns: apart, priced.
+    rows(
+        &store,
+        "s",
+        6,
+        CHILD,
+        None,
+        false,
+        vec![usage_row("subagent", "unknown", &child_run(Some(0.028_372)))],
+    );
+    let u = usage(&store, "s");
+    let totals = u.session.subagents.as_ref().unwrap();
+    assert_eq!((totals.calls, totals.tokens.total_tokens), (2, 23_718));
+    assert_eq!(totals.apart.as_ref().unwrap().calls, 2);
+    assert_eq!(
+        u.session.tokens.as_ref().unwrap().total_tokens,
+        72_136,
+        "not the root's"
+    );
+    assert_eq!((u.session.wakes, u.session.reported_turns), (0, 1));
+    assert!(!u.session.partial);
+    let cost = u.session.cost.as_ref().unwrap();
+    assert!((cost.amount - 0.082_876).abs() < 1e-9, "{}", cost.amount);
+    assert!(!cost.partial);
+    // Late inside a later turn: of unknown relation to that turn's count,
+    // which stands; the price may or may not be in the turn's.
+    start(&store, "s", "t2", 7);
+    rows(
+        &store,
+        "s",
+        8,
+        CHILD,
+        Some("t2"),
+        false,
+        vec![usage_row("subagent", "unknown", &child_run(Some(0.028_372)))],
+    );
+    end(&store, "s", "t2", 9, Some(grok_turn(Precision::Exact, Some(0.054_504))));
+    let u = usage(&store, "s");
+    assert_eq!(last_subagents(&u).unwrap().counted, SubagentCounted::Unknown);
+    let totals = u.session.subagents.as_ref().unwrap();
+    assert_eq!(totals.unknown.as_ref().unwrap().tokens.total_tokens, 23_718);
+    assert_eq!(totals.apart.as_ref().unwrap().tokens.total_tokens, 23_718);
+    assert_eq!(
+        u.session.tokens.as_ref().unwrap().total_tokens,
+        144_272,
+        "two turns, no subagent"
+    );
+    assert_eq!((u.session.wakes, u.session.reported_turns), (0, 2));
+    assert!(u.session.cost.as_ref().unwrap().partial);
+}
+
 /// The root's work after a subagent woke it: in the session's tokens,
 /// models and price, counted as a wake, in no turn and never as subagents.
 #[test]

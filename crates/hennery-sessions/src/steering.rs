@@ -89,12 +89,13 @@ impl Store {
         let payload: String = tx
             .query_row(
                 "SELECT payload FROM session_dispatch_queue WHERE owner_id = ?1 AND target_id=?2 AND operation_id=?3
-             AND origin='operator' AND state='queued' AND retry_after<=unixepoch('subsec')*1000",
+             AND origin='operator' AND state='queued'",
                 params![self.owner_id(), session, id],
                 |r| r.get(0),
             )
             .optional()?
             .context("queue_item_unavailable")?;
+        ensure!(!self.queue_item_delayed_in(tx, session, id)?, "queue_item_unavailable");
         let Some(input_origin) = self.independent_origin_in(tx, session, id)? else {
             return Ok(None);
         };

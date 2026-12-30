@@ -189,15 +189,18 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
     pub(crate) fn queue_head_delayed(&self, conn: &rusqlite::Connection, target: &str) -> Result<bool> {
-        Ok(conn
+        let head: Option<String> = conn
             .query_row(
-                "SELECT retry_after>unixepoch('subsec')*1000 FROM session_dispatch_queue
+                "SELECT operation_id FROM session_dispatch_queue
              WHERE owner_id=?1 AND target_id=?2 AND state IN ('queued','waiting_config') ORDER BY position LIMIT 1",
                 params![self.owner_id(), target],
                 |r| r.get(0),
             )
-            .optional()?
-            .unwrap_or(false))
+            .optional()?;
+        match head {
+            Some(id) => self.queue_item_delayed_in(conn, target, &id),
+            None => Ok(false),
+        }
     }
 
     pub fn attach_delegated(
@@ -476,6 +479,23 @@ impl Store {
         Ok(true)
     }
     pub(crate) fn ingest_delegation_in(&self, tx: &Transaction<'_>, session: &str, body: &SessionBody) -> Result<()> {
+        // Content chunks change no delivery/turn/pending state. Running the
+        // owner-wide reconciliation for every token rewrites old receipts and
+        // makes streaming cost grow with unrelated sessions' history. Keep
+        // configuration-bearing chunks and all other updates on the full path.
+        if let SessionBody::AcpUpdate { indexed, payload } = body
+            && indexed.config_evidence.is_none()
+            && indexed.config_options.is_none()
+            && indexed.current_model.is_none()
+            && indexed.current_mode.is_none()
+            && indexed.current_axes.is_none()
+            && matches!(
+                payload.get("update").unwrap_or(payload)["sessionUpdate"].as_str(),
+                Some("agent_message_chunk" | "agent_thought_chunk" | "session_message_chunk")
+            )
+        {
+            return Ok(());
+        }
         if matches!(
             body,
             SessionBody::TurnEnded {
@@ -775,6 +795,233 @@ impl Store {
             required: serde_json::from_str(&required)?,
             refusal,
         }))
+    }
+}
+
+#[cfg(test)]
+mod ingest_tests {
+    use super::*;
+    use hennery_proto::{
+        delegation_host::ConfigCompleteness,
+        frames::{Indexed, TurnOutcome},
+    };
+    use serde_json::json;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicU64, Ordering},
+        },
+        time::{Duration, Instant},
+    };
+
+    fn streaming_store(history: u32) -> Store {
+        let store = Store::open_in_memory().unwrap();
+        for id in ["stream", "other"] {
+            store
+                .create_session(id, "host", "fake", "/scratch", "hat", None)
+                .unwrap();
+            store.ingest(id, 1, &SessionBody::session_started("start", id)).unwrap();
+            assert!(
+                store
+                    .open_turn(id, id, &[json!({"type":"text","text":"prompt"})])
+                    .unwrap()
+            );
+            store
+                .ingest(
+                    id,
+                    2,
+                    &SessionBody::TurnStarted {
+                        request_id: "prompt".into(),
+                        turn_id: id.into(),
+                    },
+                )
+                .unwrap();
+        }
+        let conn = store.conn();
+        // Delivered receipts and already settled queue rows remain in a real
+        // store. Rewriting them still costs work, even if no value changes.
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<?2)
+             INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state,turn_id)
+             SELECT ?1,'other','key-'||i,'operation-'||i,'digest','session_send','other','delivered','other'
+             FROM n WHERE i<=?2",
+            params![store.owner_id(), history],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session_dispatch_queue(owner_id,operation_id,source_id,target_id,accepted_revision,payload,required_config,state)
+             SELECT ?1,operation_id,'other','other',0,'',?2,'settled' FROM session_operations WHERE owner_id=?1",
+            params![store.owner_id(), "{}"],
+        )
+        .unwrap();
+        drop(conn);
+        store
+    }
+
+    fn chunk(kind: &str) -> SessionBody {
+        SessionBody::AcpUpdate {
+            indexed: Indexed {
+                turn_id: Some("stream".into()),
+                ..Default::default()
+            },
+            payload: json!({"sessionId":"stream","update":{
+                "sessionUpdate":kind,"messageId":"message","content":{"type":"text","text":"word "}
+            }}),
+        }
+    }
+
+    #[derive(Debug)]
+    struct Cost {
+        steps: u64,
+        writes: u64,
+        elapsed: Duration,
+    }
+
+    fn stream_cost(history: u32, kind: &str) -> Cost {
+        let store = streaming_store(history);
+        let ticks = Arc::new(AtomicU64::new(0));
+        let counted = ticks.clone();
+        let before = {
+            let mut conn = store.conn();
+            conn.progress_handler(
+                100,
+                Some(move || {
+                    counted.fetch_add(1, Ordering::Relaxed);
+                    false
+                }),
+            )
+            .unwrap();
+            conn.total_changes()
+        };
+        let body = chunk(kind);
+        let started = Instant::now();
+        for seq in 3..35 {
+            let events = store.ingest("stream", seq, &body).unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].kind, "acp_update");
+            assert_eq!(
+                events[0].body["payload"],
+                match &body {
+                    SessionBody::AcpUpdate { payload, .. } => payload.clone(),
+                    _ => unreachable!(),
+                }
+            );
+        }
+        let elapsed = started.elapsed();
+        let mut conn = store.conn();
+        conn.progress_handler(0, None::<fn() -> bool>).unwrap();
+        let writes = conn.total_changes() - before;
+        drop(conn);
+        assert_eq!(store.committed_seq("stream").unwrap(), 34);
+        assert!(store.ingest("stream", 34, &body).unwrap().is_empty());
+        Cost {
+            steps: ticks.load(Ordering::Relaxed) * 100,
+            writes,
+            elapsed,
+        }
+    }
+
+    #[test]
+    fn streamed_content_cost_does_not_grow_with_unrelated_operations() {
+        for kind in ["agent_message_chunk", "agent_thought_chunk", "session_message_chunk"] {
+            let small = stream_cost(0, kind);
+            let large = stream_cost(1024, kind);
+            eprintln!(
+                "{kind}: empty history {small:?}; 1024 unrelated operations {large:?}; times {:?} / {:?}",
+                small.elapsed, large.elapsed
+            );
+            // Count actual SQLite VM work instead of a wall-clock deadline:
+            // machine load must not turn this regression into a timing flake.
+            assert!(large.steps <= small.steps + 2_000, "{kind}: {small:?} -> {large:?}");
+            assert_eq!(large.writes, small.writes, "{kind} rewrote unrelated receipts");
+        }
+    }
+
+    #[test]
+    fn content_with_configuration_evidence_still_records_the_proof() {
+        let store = streaming_store(0);
+        let expected = SessionConfig {
+            model: Some("wanted".into()),
+            ..Default::default()
+        };
+        store.expect_initial_configuration("stream", &expected).unwrap();
+        let mut body = chunk("agent_message_chunk");
+        let SessionBody::AcpUpdate { indexed, .. } = &mut body else {
+            unreachable!()
+        };
+        let proof = ConfigEvidence {
+            attach_generation: 0,
+            config_revision: 1,
+            completeness: ConfigCompleteness::Complete,
+            actual: expected,
+        };
+        indexed.config_evidence = Some(Box::new(proof.clone()));
+        store.ingest("stream", 3, &body).unwrap();
+        let saved: String = store
+            .conn()
+            .query_row(
+                "SELECT evidence FROM session_attach_evidence WHERE owner_id=?1 AND session_id='stream'",
+                [store.owner_id()],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(serde_json::from_str::<ConfigEvidence>(&saved).unwrap(), proof);
+    }
+
+    #[test]
+    fn turn_boundaries_still_acknowledge_and_complete_operations() {
+        let store = Store::open_in_memory().unwrap();
+        store
+            .create_session("stream", "host", "fake", "/scratch", "hat", None)
+            .unwrap();
+        store
+            .ingest("stream", 1, &SessionBody::session_started("start", "stream"))
+            .unwrap();
+        assert!(
+            store
+                .open_turn("stream", "turn", &[json!({"type":"text","text":"prompt"})])
+                .unwrap()
+        );
+        store.conn().execute(
+            "INSERT INTO session_operations(owner_id,caller_id,operation_key,operation_id,digest,tool,child_id,state,turn_id)
+             VALUES(?1,'stream','key','operation','digest','operator_prompt','stream','awaiting_reconciliation','turn')",
+            [store.owner_id()],
+        ).unwrap();
+        let state = || {
+            store
+                .conn()
+                .query_row(
+                    "SELECT state FROM session_operations WHERE owner_id=?1 AND operation_id='operation'",
+                    [store.owner_id()],
+                    |row| row.get::<_, String>(0),
+                )
+                .unwrap()
+        };
+        store
+            .ingest(
+                "stream",
+                2,
+                &SessionBody::TurnStarted {
+                    request_id: "prompt".into(),
+                    turn_id: "turn".into(),
+                },
+            )
+            .unwrap();
+        assert_eq!(state(), "delivered");
+        store
+            .ingest(
+                "stream",
+                3,
+                &SessionBody::TurnEnded {
+                    turn_id: "turn".into(),
+                    outcome: TurnOutcome::Completed,
+                    stop_reason: None,
+                    error: None,
+                    usage: None,
+                },
+            )
+            .unwrap();
+        assert_eq!(state(), "completed");
     }
 }
 

@@ -44,6 +44,7 @@ uuid.workspace = true
 zeroize.workspace = true
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["hooks"] }
 tracing-subscriber.workspace = true
 tower = { version = "0.5", features = ["util"] }
 tempfile = "3"

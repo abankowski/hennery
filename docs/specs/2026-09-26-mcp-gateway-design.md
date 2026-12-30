@@ -599,6 +599,10 @@ rejected — a grant that "refreshes fine and never works".)*
   that token. In `needs_auth` with a dead refresh token, requests fail fast
   without contacting either endpoint. A new Connect clears the marker.
 - A `needs_auth` write compares the stamp read with the token inside its write transaction, including known-expiry fail-fast and a final 401. A retry or successful retirement carries the exact new stamp; a reconnect between read and write leaves the new grant alone.
+- **401 reason (2026-12-30):** when a proxied 401 marks `needs_auth`, the
+  RFC 6750 `error` and `error_description` of its `WWW-Authenticate`
+  challenge are appended to the status note as vendor text and logged as
+  `reason`. A 401 without them keeps the plain note.
 - A probe records status and `checked_at` only while the original
   credential kind and sealed blob still match. Disconnect/reconnect or a
   switch to static credentials at the same URL drops a stale verdict.

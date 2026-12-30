@@ -593,13 +593,22 @@ pub(crate) async fn send_through(
         *request.timeout_mut() = Some(head_timeout);
         client.send_streaming(request)
     };
-    let refused = |observed: &crate::scope::CredentialStamp, note: &str| {
-        tracing::warn!(connection_id = %connection.id, slug = %connection.slug, "gateway proxy: the upstream refused the credential");
+    let refused = |observed: &crate::scope::CredentialStamp, note: &str, reason: Option<String>| {
+        tracing::warn!(
+            connection_id = %connection.id,
+            slug = %connection.slug,
+            reason = reason.as_deref().unwrap_or("none given"),
+            "gateway proxy: the upstream refused the credential"
+        );
+        let note = match reason {
+            Some(reason) => format!("{note}. {reason}"),
+            None => note.to_string(),
+        };
         runtime.announce(runtime.statuses.mark_needs_auth(
             &connection.id,
             upstream.url.as_str(),
             observed,
-            note,
+            &note,
             unix_now(),
         ));
         Sent::AuthRefused
@@ -616,9 +625,10 @@ pub(crate) async fn send_through(
     if response.status() != StatusCode::UNAUTHORIZED {
         return Sent::Answer { response, upstream };
     }
+    let reason = crate::oauth::challenge_error(response.headers());
     drop(response);
     let UpstreamAuth::Oauth { access, .. } = &upstream.auth else {
-        return refused(&upstream.observed, "the upstream refused the credential (401)");
+        return refused(&upstream.observed, "the upstream refused the credential (401)", reason);
     };
     match refresh::refresh(runtime.clone(), connection.id.clone(), Some(access.clone())).await {
         Refreshed::Retry(fresh) => {
@@ -636,8 +646,9 @@ pub(crate) async fn send_through(
             };
             match send(&auth).await {
                 Ok(response) if response.status() == StatusCode::UNAUTHORIZED => {
+                    let reason = crate::oauth::challenge_error(response.headers());
                     drop(response);
-                    refused(&observed, "the upstream refused the refreshed credential (401)")
+                    refused(&observed, "the upstream refused the refreshed credential (401)", reason)
                 }
                 Ok(response) => Sent::Answer {
                     response,
@@ -657,10 +668,12 @@ pub(crate) async fn send_through(
         Refreshed::NotRefreshable => refused(
             &upstream.observed,
             "the upstream refused the credential (401), and it cannot be refreshed",
+            reason,
         ),
         Refreshed::Refused(observed) => refused(
             &observed,
             "the upstream refused the credential (401), and its refresh token is dead",
+            reason,
         ),
         Refreshed::Unavailable => Sent::RefreshUnavailable,
         Refreshed::Unsaved => Sent::RefreshUnsaved,

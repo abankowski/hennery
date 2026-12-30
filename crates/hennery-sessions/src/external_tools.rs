@@ -525,6 +525,7 @@ pub(crate) async fn execute(state: &AppState, command: &Command, args: Value) ->
             if command.tool == "operation_cancel" {
                 tx.execute("UPDATE external_operations SET state='cancelled',code='client_cancelled',args=json_object() WHERE owner_id = ?1 AND id=?2",params![state.store.owner_id(),q.operation_id])?;
                 crate::external_continuation::announce_in(&tx, state.store.owner_id(), &q.operation_id)?;
+                state.store.announce_schedule_in(&tx, &command.session_id)?;
             } else {
                 ensure!(tool == "session_prompt" && !generated, "not_editable");
                 let mut args: Value = serde_json::from_str(&args)?;

@@ -101,6 +101,7 @@ be prompts' own and those of the wake turns already paid (32 each). Its
 | `subagent_spawned` | `grok_background_tasks` row `{id: child, kind: "subagent", title: description ≤ 512, status: "running"}` + ACP `subagent_update{sessionId: child, title: subagent_type, description, state{running}}` |
 | `subagent_progress` | nothing while watched (the signal is noted); the spawned projection again when the subagent had expired |
 | `turn_completed` of a child | row `{id: child, kind: "subagent", status: "running", usage: RunUsage}` |
+| `turn_completed` of a child the ceiling gave up, or whose spawn was never seen (any session but the root's, which the actor tells `GrokWork`; without it, a session a seen spawn named) | row `{id: child, kind: "subagent", status: "unknown", usage: RunUsage}`: the count is the subagent's, where it would have gone in time (apart between turns, unknown inside a turn); no prompt ends, no wake is paid, no id is learnt, nothing reopens (progress does). A count that does not fit projects nothing |
 | `subagent_finished` | row with `status` mapped (`completed` → `completed`, `failed`/`error` → `failed`, `cancelled`/`canceled` → `cancelled`, else `unknown`) + `subagent_update{state{idle, stopReason}}`; with `will_wake` a row `{id: child, kind: "wake", title: "Continuing after: <title>", status: "running"}` |
 | `turn_completed` of the root named `subagent-completed-<subagent_id>` (a wake turn) | paid once per `prompt_id`: the wake owed to that subagent alone becomes `{id: child, kind: "wake", status: "succeeded", turn: true, usage: RunUsage}`; other wakes stay owed. With nothing owed to it, the same row under the turn's name. A count that does not fit leaves `turn: true` without `usage` |
 | `turn_completed` of the root, any other id, prompt open or id known from the answer's `_meta.promptId` | nothing: the answer carries the count |
@@ -115,6 +116,10 @@ older than 15 min into rows `{status: "unknown"}` (and an idle
 while any watch is live; the actor wakes at the next expiry. A row's
 `kind` other than `terminal` is not a Grok command: `Activity` leaves it to
 `GrokWork`, and a `full` command snapshot never clears it.
+
+Tracking memory is bounded: one root id, at most 256 subagent ids with
+their children, 32 prompt ids of the prompts' own turns, 32 of paid wake
+turns, and the live watches.
 
 ## Collector
 
