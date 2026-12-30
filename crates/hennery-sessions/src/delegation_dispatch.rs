@@ -189,15 +189,18 @@ impl Store {
             .collect::<rusqlite::Result<_>>()?)
     }
     pub(crate) fn queue_head_delayed(&self, conn: &rusqlite::Connection, target: &str) -> Result<bool> {
-        Ok(conn
+        let head: Option<String> = conn
             .query_row(
-                "SELECT retry_after>unixepoch('subsec')*1000 FROM session_dispatch_queue
+                "SELECT operation_id FROM session_dispatch_queue
              WHERE owner_id=?1 AND target_id=?2 AND state IN ('queued','waiting_config') ORDER BY position LIMIT 1",
                 params![self.owner_id(), target],
                 |r| r.get(0),
             )
-            .optional()?
-            .unwrap_or(false))
+            .optional()?;
+        match head {
+            Some(id) => self.queue_item_delayed_in(conn, target, &id),
+            None => Ok(false),
+        }
     }
 
     pub fn attach_delegated(

@@ -88,6 +88,18 @@ pub(crate) fn announce_in(conn: &Connection, owner: &str, operation: &str) -> Re
     Ok(())
 }
 
+/// Before a client loses its access: with its prompts gone, a schedule they
+/// passed over waits for its time again, and open windows hear of it.
+pub(crate) fn announce_prompts_in(conn: &Connection, owner: &str, client: &str) -> Result<()> {
+    conn.execute(
+        "UPDATE sessions SET prompt_queue_dirty=1 WHERE owner_id = ?1 AND id IN (
+             SELECT session_id FROM external_operations WHERE owner_id = ?1 AND client_id=?2
+             AND tool='session_prompt' AND state='queued')",
+        params![owner, client],
+    )?;
+    Ok(())
+}
+
 /// `continues` as a client reads it: the time once, in words.
 pub(crate) fn public(result: &mut Value) {
     if let Some(continues) = result.get_mut("continues").and_then(Value::as_object_mut) {

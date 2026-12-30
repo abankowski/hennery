@@ -12,6 +12,7 @@ use hennery_kernel::{
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 /// A refusal at one of the per-client admission limits. `Display` is the
 /// bare code so string-matched error plumbing keeps working; the MCP
@@ -732,6 +733,8 @@ impl Store {
         if changed > 0 && state == "queued" && command.tool == "session_prompt" {
             // A continuation scheduled while this prompt was `running` saw none waiting.
             self.supersede_for_external_in(&tx, &command.session_id)?;
+        } else if changed > 0 && command.tool == "session_prompt" {
+            self.announce_schedule_in(&tx, &command.session_id)?;
         }
         tx.commit()?;
         Ok(())
@@ -794,7 +797,7 @@ impl Store {
         Ok(())
     }
     pub(crate) fn external_settle_operations(&self) -> Result<()> {
-        let conn = self.conn();
+        let mut conn = self.conn();
         // An idle worker must not contend for a SQLite writer or block the
         // collector's runtime on the busy timeout, including when its ledger
         // contains only terminal receipts, or a continuation that waits for hours.
@@ -804,11 +807,22 @@ impl Store {
         }
         conn.execute("UPDATE external_operations SET state='failed',code='not_attached',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state='queued' AND digest<>'continuation' AND NOT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=external_operations.session_id AND s.lifecycle IN ('active','parked','starting'))",[self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='failed',code='not_delivered',args=json_object() WHERE owner_id = ?1 AND tool='session_prompt' AND state IN ('running','uncertain') AND EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.session_id=external_operations.session_id AND t.turn_id=external_operations.turn_id AND t.state='not_delivered')",[self.owner_id()])?;
-        conn.execute("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued' AND digest<>'continuation'
+        // A schedule waits again for its time once the prompt behind it goes,
+        // which open windows hear in the same transaction.
+        let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+        let revoked = tx
+            .prepare("UPDATE external_operations SET state='cancelled',code='grant_changed',args=json_object() WHERE owner_id = ?1 AND state='queued' AND digest<>'continuation'
             AND NOT EXISTS(SELECT 1 FROM external_clients c WHERE c.owner_id = ?1 AND c.id=external_operations.client_id AND c.revision=external_operations.revision AND c.revoked_at IS NULL AND c.expires_at>?2
               AND EXISTS(SELECT 1 FROM hats h WHERE h.owner_id = ?1
                 AND (c.all_hats=1 OR EXISTS(SELECT 1 FROM external_client_hats ch WHERE ch.owner_id = ?1 AND ch.client_id=c.id AND ch.hat_id=h.id))
-                AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id = ?1 AND p.hat_id=h.id)))",params![self.owner_id(),unix_now()])?;
+                AND NOT EXISTS(SELECT 1 FROM purged_hats p WHERE p.owner_id = ?1 AND p.hat_id=h.id)))
+            RETURNING session_id")?
+            .query_map(params![self.owner_id(), unix_now()], |r| r.get(0))?
+            .collect::<rusqlite::Result<BTreeSet<Option<String>>>>()?;
+        for session in revoked.iter().flatten() {
+            self.announce_schedule_in(&tx, session)?;
+        }
+        tx.commit()?;
         conn.execute("UPDATE external_operations SET state='failed',code='not_delivered',args=json_object() WHERE owner_id = ?1 AND state='uncertain' AND request_id IS NULL AND NOT (tool='session_answer' AND EXISTS(SELECT 1 FROM answer_queue q WHERE q.owner_id = ?1 AND q.session_id=external_operations.session_id AND json_extract(q.input_origin,'$.operation_id')=external_operations.id)) AND NOT EXISTS(SELECT 1 FROM turns t WHERE t.owner_id = ?1 AND t.session_id=external_operations.session_id AND t.turn_id=external_operations.turn_id)", [self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='completed',code=NULL,args=json_object() WHERE owner_id = ?1 AND tool='session_config' AND state IN ('running','uncertain') AND EXISTS(SELECT 1 FROM events e WHERE e.owner_id = ?1 AND e.session_id=external_operations.session_id AND e.kind='config_applied' AND e.applied=1 AND json_extract(e.body,'$.request_id')=external_operations.request_id)",[self.owner_id()])?;
         conn.execute("UPDATE external_operations SET state='completed',args=json_object() WHERE owner_id = ?1 AND state IN ('running','uncertain') AND
