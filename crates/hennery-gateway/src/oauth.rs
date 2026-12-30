@@ -307,10 +307,24 @@ pub fn challenge_metadata(headers: &header::HeaderMap) -> Option<String> {
 }
 
 fn param_resource_metadata(challenge: &str) -> Option<String> {
-    // Read auth-params, including quoted-pair escapes; never scan a realm
-    // or error_description for a parameter-looking substring.
-    let mut chars = challenge.chars().peekable();
     let mut found = None;
+    for (name, value) in auth_params(challenge)? {
+        if name.eq_ignore_ascii_case("resource_metadata")
+            && (value.is_empty() || !clean(&value) || found.replace(value).is_some())
+        {
+            return None;
+        }
+    }
+    found
+}
+
+/// The auth-params of `WWW-Authenticate` challenges, in order, with
+/// quoted-pair escapes undone; `None` when a quoted value is malformed.
+/// Never scans a realm or error_description for a parameter-looking
+/// substring.
+fn auth_params(challenge: &str) -> Option<Vec<(String, String)>> {
+    let mut chars = challenge.chars().peekable();
+    let mut params = Vec::new();
     while chars.peek().is_some() {
         while chars.peek().is_some_and(|c| matches!(c, ' ' | '\t' | ',')) {
             chars.next();
@@ -347,13 +361,34 @@ fn param_resource_metadata(challenge: &str) -> Option<String> {
                 value.push(chars.next()?);
             }
         }
-        if name.eq_ignore_ascii_case("resource_metadata")
-            && (value.is_empty() || !clean(&value) || found.replace(value).is_some())
-        {
-            return None;
-        }
+        params.push((name, value));
     }
-    found
+    Some(params)
+}
+
+/// Why a vendor refused a credential, from the RFC 6750 §3 `error` and
+/// `error_description` of its `WWW-Authenticate` challenges, as vendor text
+/// the operator may be shown; `None` when it gives neither.
+pub fn challenge_error(headers: &header::HeaderMap) -> Option<String> {
+    let challenges: Vec<_> = headers
+        .get_all(header::WWW_AUTHENTICATE)
+        .iter()
+        .map(|value| value.to_str())
+        .collect::<Result<_, _>>()
+        .ok()?;
+    let params = auth_params(&challenges.join(","))?;
+    let find = |wanted: &str| {
+        params
+            .iter()
+            .find(|(name, value)| name.eq_ignore_ascii_case(wanted) && !value.trim().is_empty())
+            .map(|(_, value)| value.trim())
+    };
+    let reason = match (find("error"), find("error_description")) {
+        (Some(error), Some(description)) => format!("{error}: {description}"),
+        (Some(text), None) | (None, Some(text)) => text.to_string(),
+        (None, None) => return None,
+    };
+    Some(crate::model::vendor_text(&reason))
 }
 
 /// One unauthenticated `initialize` to the resource: the challenge's
