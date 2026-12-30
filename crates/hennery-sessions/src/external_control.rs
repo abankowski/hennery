@@ -1477,6 +1477,378 @@ mod tests {
         assert!(state.store.external_pending().unwrap().is_empty());
     }
 
+    use hennery_proto::frames::CollectorFrame;
+    fn connected(
+        state: &AppState,
+    ) -> (
+        crate::hub::Registration,
+        tokio::sync::mpsc::UnboundedReceiver<hennery_proto::frames::CollectorFrame>,
+    ) {
+        use hennery_proto::frames::{AgentIsolation, Capabilities};
+        let (mailbox, frames) = tokio::sync::mpsc::unbounded_channel();
+        let socket = state
+            .hub
+            .register("host", mailbox, Capabilities(vec![]), AgentIsolation::default())
+            .unwrap();
+        state.hub.mark_ready("host", socket.conn_id);
+        (socket, frames)
+    }
+    fn catalog() -> hennery_proto::delegation_host::HostCatalog {
+        use hennery_proto::delegation_host::{CatalogFreshness, HostCatalog, SecurityClassification};
+        HostCatalog {
+            saved_at: None,
+            agent: "fake".into(),
+            adapter_revision: "fixture".into(),
+            freshness: CatalogFreshness::Fresh,
+            config_options: vec![],
+            defaults: Default::default(),
+            security: SecurityClassification {
+                known: true,
+                axes: Default::default(),
+            },
+        }
+    }
+    /// The settings the resumed session reads back.
+    fn read_back(state: &AppState, model: &str) {
+        use hennery_proto::{
+            delegation_host::{ConfigCompleteness, ConfigEvidence},
+            frames::SessionConfig,
+        };
+        let evidence = ConfigEvidence {
+            attach_generation: 1,
+            config_revision: 1,
+            completeness: ConfigCompleteness::Complete,
+            actual: SessionConfig {
+                model: Some(model.into()),
+                ..Default::default()
+            },
+        };
+        state
+            .store
+            .conn()
+            .execute(
+                "INSERT INTO session_attach_evidence(owner_id,session_id,attach_generation,requested_config,launch_sent,evidence)
+                 VALUES (?1,'session',1,'{}',1,?2) ON CONFLICT(owner_id,session_id) DO UPDATE SET
+                 attach_generation=1,evidence=excluded.evidence",
+                rusqlite::params![state.store.owner_id(), serde_json::to_string(&evidence).unwrap()],
+            )
+            .unwrap();
+    }
+    /// The schedule waits for the resumed session to confirm this model.
+    fn hold_schedule(state: &AppState, model: &str) {
+        let required = hennery_proto::frames::SessionConfig {
+            model: Some(model.into()),
+            ..Default::default()
+        };
+        state
+            .store
+            .conn()
+            .execute(
+                "UPDATE session_dispatch_queue SET state='waiting_config',required_config=?1",
+                [serde_json::to_string(&required).unwrap()],
+            )
+            .unwrap();
+    }
+    fn send_head(state: &AppState) -> bool {
+        state
+            .store
+            .dispatch_operator_prompt("session", &state.hub, &mut None, Some(&catalog()))
+            .unwrap()
+    }
+    fn reset_passes(state: &AppState) {
+        state
+            .store
+            .conn()
+            .execute("UPDATE session_dispatch_queue SET retry_after=1", [])
+            .unwrap();
+    }
+    const GONE: [&str; 5] = ["withdrawn", "revoked", "expired", "failed", "delivered elsewhere"];
+    /// The client's prompt leaves the queue without a turn of its own here.
+    async fn prompt_leaves(state: &AppState, identity: &ExternalIdentity, prompt: &Receipt, how: &str) {
+        let sql = |sql: &str| state.store.conn().execute(sql, [&prompt.operation_id]).unwrap();
+        match how {
+            "withdrawn" => {
+                let args = json!({"request_key":"stop","session_id":"session","operation_id":prompt.operation_id});
+                state
+                    .store
+                    .external_admit(identity, "operation_cancel", "stop", &args)
+                    .unwrap();
+                let pending = state.store.external_pending().unwrap();
+                let (command, args) = pending.into_iter().find(|p| p.0.tool == "operation_cancel").unwrap();
+                state.store.external_begin(&command).unwrap();
+                crate::external_tools::execute(state, &command, args).await.unwrap();
+            }
+            "revoked" => {
+                state.store.revoke_external_client(&identity.client.client_id).unwrap();
+            }
+            "expired" => {
+                let expired = "UPDATE external_clients SET expires_at=1";
+                state.store.conn().execute(expired, []).unwrap();
+                state.store.external_settle_operations().unwrap();
+            }
+            "failed" => {
+                sql("UPDATE external_operations SET state='failed',code='not_attached' WHERE id=?1");
+            }
+            _ => {
+                sql("UPDATE external_operations SET state='completed' WHERE id=?1");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn an_edited_schedule_waits_for_its_reset_again_once_the_client_s_prompt_is_gone() {
+        for how in GONE {
+            let (_dir, state, identity) = world();
+            let (_socket, mut frames) = connected(&state);
+            schedule_after_limit(&state, 2).unwrap();
+            let id = state.store.operator_prompt_queue("session").unwrap()[0].id.clone();
+            state
+                .store
+                .edit_operator_prompt("session", &id, "my own words")
+                .unwrap();
+            let prompt = external_prompt(&state, &identity, "after");
+            assert!(state.store.operator_dispatch_ready("session").unwrap(), "{how}");
+            prompt_leaves(&state, &identity, &prompt, how).await;
+
+            assert!(!state.store.operator_dispatch_ready("session").unwrap(), "{how}");
+            assert!(
+                state.store.queue_head_delayed(&state.store.conn(), "session").unwrap(),
+                "{how}: a parked session is not resumed for it"
+            );
+            assert!(!send_head(&state) && frames.try_recv().is_err(), "{how}");
+            let queue = state.store.operator_prompt_queue("session").unwrap();
+            assert!(
+                queue[0].reason.as_ref().unwrap().starts_with("Scheduled for"),
+                "{how}: {queue:?}"
+            );
+            reset_passes(&state);
+            assert!(send_head(&state), "{how}: it goes at the reset");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_continuation_kept_for_the_configuration_keeps_its_reset_too() {
+        for how in GONE {
+            let (_dir, state, identity) = world();
+            let (_socket, mut frames) = connected(&state);
+            schedule_after_limit(&state, 2).unwrap();
+            hold_schedule(&state, "asked-for");
+            let prompt = external_prompt(&state, &identity, "after");
+            prompt_leaves(&state, &identity, &prompt, how).await;
+            read_back(&state, "asked-for");
+            assert!(!send_head(&state) && frames.try_recv().is_err(), "{how}");
+            assert_eq!(state.store.operator_prompt_queue("session").unwrap().len(), 1, "{how}");
+            reset_passes(&state);
+            assert!(send_head(&state), "{how}: it goes at the reset");
+        }
+    }
+
+    #[test]
+    fn a_prompt_behind_that_continuation_does_not_wait_for_the_reset() {
+        let (_dir, state, identity) = world();
+        let (_socket, mut frames) = connected(&state);
+        schedule_after_limit(&state, 2).unwrap();
+        hold_schedule(&state, "asked-for");
+        let prompt = external_prompt(&state, &identity, "now");
+        read_back(&state, "asked-for");
+        assert!(state.store.operator_dispatch_ready("session").unwrap());
+        assert!(!send_head(&state) && frames.try_recv().is_err());
+        assert!(state.store.operator_prompt_queue("session").unwrap().is_empty());
+        let pending = state.store.external_pending().unwrap();
+        assert_eq!(pending[0].0.operation_id, prompt.operation_id);
+    }
+
+    #[tokio::test]
+    async fn an_edited_schedule_the_host_never_received_keeps_its_reset() {
+        let (_dir, state, identity) = world();
+        let (_socket, mut frames) = connected(&state);
+        schedule_after_limit(&state, 2).unwrap();
+        let id = state.store.operator_prompt_queue("session").unwrap()[0].id.clone();
+        state
+            .store
+            .edit_operator_prompt("session", &id, "my own words")
+            .unwrap();
+        let prompt = external_prompt(&state, &identity, "after");
+        assert!(send_head(&state));
+        frames.try_recv().unwrap();
+        // The host's snapshot shows that it has no such prompt.
+        let mut conn = state.store.conn();
+        let tx = conn.transaction().unwrap();
+        tx.execute(
+            "UPDATE hosts SET capabilities=?1",
+            [serde_json::to_string(&hennery_proto::frames::Capabilities(vec![
+                hennery_proto::frames::Capability::PromptMailboxSnapshot,
+            ]))
+            .unwrap()],
+        )
+        .unwrap();
+        tx.execute("UPDATE turns SET state='not_delivered' WHERE state='sent'", [])
+            .unwrap();
+        tx.execute("UPDATE sessions SET open_turn_id=NULL", []).unwrap();
+        state.store.settle_delegation_in(&tx).unwrap();
+        tx.commit().unwrap();
+        drop(conn);
+        assert!(state.store.operator_dispatch_ready("session").unwrap());
+        prompt_leaves(&state, &identity, &prompt, "withdrawn").await;
+        assert!(!send_head(&state) && frames.try_recv().is_err());
+        assert_eq!(state.store.operator_prompt_queue("session").unwrap()[0].id, id);
+    }
+
+    /// The operator's edited schedule went ahead of the client's prompt, and
+    /// the host answers that a turn is already open.
+    fn host_refuses(state: &AppState, frames: &mut tokio::sync::mpsc::UnboundedReceiver<CollectorFrame>) {
+        assert!(send_head(state));
+        let CollectorFrame::Prompt { request_id, .. } = frames.try_recv().unwrap() else {
+            panic!("expected the schedule")
+        };
+        assert!(
+            state
+                .store
+                .reject_operator_prompt("host", &request_id, "turn_in_progress")
+                .unwrap()
+        );
+    }
+    /// The short delay after a refusal, in ms, which then passes.
+    fn refusal_delay_passes(state: &AppState) -> i64 {
+        let conn = state.store.conn();
+        let delay = conn
+            .query_row(
+                "SELECT retry_after-CAST(unixepoch('subsec')*1000 AS INTEGER) FROM session_dispatch_queue
+                 WHERE busy_refusals>0",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute(
+            "UPDATE session_dispatch_queue SET retry_after=1 WHERE busy_refusals>0",
+            [],
+        )
+        .unwrap();
+        delay
+    }
+    fn edited_schedule(state: &AppState) -> String {
+        schedule_after_limit(state, 2).unwrap();
+        let id = state.store.operator_prompt_queue("session").unwrap()[0].id.clone();
+        state
+            .store
+            .edit_operator_prompt("session", &id, "my own words")
+            .unwrap();
+        id
+    }
+
+    #[tokio::test]
+    async fn an_edited_schedule_the_host_refused_keeps_its_reset() {
+        for how in GONE {
+            let (_dir, state, identity) = world();
+            let (_socket, mut frames) = connected(&state);
+            let id = edited_schedule(&state);
+            let scheduled = state.store.operator_prompt_queue("session").unwrap()[0].reason.clone();
+            assert!(scheduled.is_some());
+            let prompt = external_prompt(&state, &identity, "after");
+            for longest in [1000, 2000, 4000] {
+                host_refuses(&state, &mut frames);
+                assert!(!state.store.operator_dispatch_ready("session").unwrap(), "{how}");
+                assert!(!send_head(&state) && frames.try_recv().is_err(), "{how}: no retry yet");
+                let delay = refusal_delay_passes(&state);
+                assert!(delay > longest / 2 && delay <= longest, "{how}: {delay}");
+                assert!(state.store.operator_dispatch_ready("session").unwrap(), "{how}");
+            }
+            prompt_leaves(&state, &identity, &prompt, how).await;
+
+            assert!(!state.store.operator_dispatch_ready("session").unwrap(), "{how}");
+            assert!(!send_head(&state) && frames.try_recv().is_err(), "{how}");
+            let queue = state.store.operator_prompt_queue("session").unwrap();
+            assert_eq!((&queue[0].id, &queue[0].reason), (&id, &scheduled), "{how}");
+            if matches!(how, "revoked" | "expired") {
+                continue;
+            }
+            external_prompt(&state, &identity, "another");
+            assert!(send_head(&state), "{how}: it still goes ahead of a client's prompt");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_refused_schedule_goes_at_its_reset() {
+        let (_dir, state, identity) = world();
+        let (_socket, mut frames) = connected(&state);
+        edited_schedule(&state);
+        let at = i64::try_from(std::time::UNIX_EPOCH.elapsed().unwrap().as_millis()).unwrap() + 1500;
+        state
+            .store
+            .conn()
+            .execute("UPDATE session_dispatch_queue SET retry_after=?1", [at])
+            .unwrap();
+        let prompt = external_prompt(&state, &identity, "after");
+        host_refuses(&state, &mut frames);
+        refusal_delay_passes(&state);
+        prompt_leaves(&state, &identity, &prompt, "withdrawn").await;
+        assert!(!send_head(&state));
+        tokio::time::sleep(std::time::Duration::from_millis(1600)).await;
+        assert!(send_head(&state));
+    }
+
+    #[tokio::test]
+    async fn the_operator_s_newer_message_releases_a_refused_schedule_too() {
+        for while_out in [false, true] {
+            let (_dir, state, identity) = world();
+            let (_socket, mut frames) = connected(&state);
+            edited_schedule(&state);
+            let prompt = external_prompt(&state, &identity, "after");
+            let newer = || {
+                let content = crate::content::check(vec![json!({"type":"text","text":"newer"})]).unwrap();
+                state.store.enqueue_operator_prompt("session", &content).unwrap();
+            };
+            if while_out {
+                assert!(send_head(&state));
+                newer();
+                let CollectorFrame::Prompt { request_id, .. } = frames.try_recv().unwrap() else {
+                    panic!("expected the schedule")
+                };
+                state
+                    .store
+                    .reject_operator_prompt("host", &request_id, "turn_in_progress")
+                    .unwrap();
+            } else {
+                host_refuses(&state, &mut frames);
+                newer();
+            }
+            assert!(!state.store.operator_dispatch_ready("session").unwrap(), "{while_out}");
+            prompt_leaves(&state, &identity, &prompt, "withdrawn").await;
+            assert!(refusal_delay_passes(&state) > 0, "{while_out}");
+            assert!(send_head(&state), "{while_out}");
+        }
+    }
+
+    #[tokio::test]
+    async fn open_windows_hear_when_a_schedule_waits_again() {
+        for how in ["withdrawn", "revoked", "expired"] {
+            for refused in [false, true] {
+                let (_dir, state, identity) = world();
+                let (_socket, mut frames) = connected(&state);
+                edited_schedule(&state);
+                let announced = || {
+                    let conn = state.store.conn();
+                    let dirty: bool = conn
+                        .query_row("SELECT prompt_queue_dirty FROM sessions WHERE id='session'", [], |r| {
+                            r.get(0)
+                        })
+                        .unwrap();
+                    conn.execute("UPDATE sessions SET prompt_queue_dirty=0", []).unwrap();
+                    dirty
+                };
+                assert!(announced() && !announced());
+                let prompt = external_prompt(&state, &identity, "after");
+                assert!(announced(), "released");
+                if refused {
+                    host_refuses(&state, &mut frames);
+                    assert!(announced());
+                }
+                prompt_leaves(&state, &identity, &prompt, how).await;
+                assert!(announced(), "scheduled again: {how}, refused: {refused}");
+            }
+        }
+    }
+
     #[test]
     fn a_limit_schedules_nothing_ahead_of_a_waiting_external_prompt() {
         let (_dir, state, identity) = world();

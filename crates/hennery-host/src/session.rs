@@ -1554,6 +1554,7 @@ impl Actor {
                 // update kinds this build does not know (ACP core §2.4).
                 .on_receive_notification(
                     async move |msg: UntypedMessage, _cx| {
+                        let root = handler_driver.get().and_then(ConnectionTo::root_session);
                         let payloads: Vec<Value> = if msg.method == "session/update" {
                             vec![msg.params]
                         } else if let Some(inbound) = quota_push(&msg.method, &msg.params) {
@@ -1561,14 +1562,17 @@ impl Actor {
                             Vec::new()
                         } else if is_grok {
                             let mut activity = handler_activity.lock().expect("activity lock");
+                            // Grok names a subagent's frames by the child's
+                            // session: the root's id tells them apart.
+                            if let Some(root) = root.as_deref() {
+                                activity.grok.attached(root);
+                            }
                             grok::project(&mut activity.grok, &msg.method, &msg.params, Instant::now())
                         } else {
                             Vec::new()
                         };
                         for payload in payloads {
-                            if handler_driver.get().and_then(ConnectionTo::root_session).as_deref()
-                                == payload["sessionId"].as_str()
-                            {
+                            if root.as_deref() == payload["sessionId"].as_str() {
                                 handler_activity.lock().expect("activity lock").observe(&payload);
                             }
                             let _sent = updates_tx.send(Inbound::Update(payload.clone()));

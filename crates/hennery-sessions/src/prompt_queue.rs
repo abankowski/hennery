@@ -13,7 +13,7 @@ use hennery_proto::{
     plugin::InputOrigin,
     rest::{QueuedPrompt, StoredBlock},
 };
-use rusqlite::{OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use std::collections::BTreeSet;
 
 fn retryable_failure(code: Option<&str>) -> bool {
@@ -39,6 +39,11 @@ pub(crate) const CONTINUE_TEXT: &str = "Continue the interrupted task from where
 /// ordinary operator prompt has none.
 const CONTINUATION: &str = "continuation";
 const TAKEN_OVER: &str = "continuation-edited";
+/// The time in ms (0: none) of an edited schedule that the host refused before
+/// it. The refusal's short delay takes `retry_after`, so the time moves into the
+/// mark, `continuation-edited:<ms>`. `o` is the row's operation.
+const KEPT_TIME: &str =
+    "(CASE WHEN o.digest LIKE 'continuation-edited:%' THEN CAST(substr(o.digest,21) AS INTEGER) ELSE 0 END)";
 /// A generated row: `q` its queue row, `o` its operation, ?3 the first mark
 /// above and ?4 the generated payload. A row without a mark is known by its text
 /// only while never refused, which is one an older collector scheduled: a refusal
@@ -293,7 +298,9 @@ impl Store {
 
     /// A newer message takes the place of the generated continuation, which is
     /// deleted unless the host already has it. A schedule the operator edited is
-    /// their own message: it stays, first in order, and no longer waits.
+    /// their own message: it stays, first in order, and no longer waits. For a
+    /// client's prompt that is so only while the prompt waits, see
+    /// `queue_item_delayed_in`.
     /// Returns the configuration a deleted one was held for, by a session that
     /// has not confirmed it since its resume: its replacement is held for it too.
     pub(crate) fn supersede_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
@@ -314,17 +321,49 @@ impl Store {
             )
             .optional()?;
         self.delete_continuation_in(tx, session, true)?;
+        // `state` is named for the trigger that announces a changed queue.
+        tx.execute(
+            "UPDATE session_dispatch_queue SET retry_after=0,state=state WHERE owner_id=?1 AND target_id=?2
+             AND origin='operator' AND state IN ('queued','waiting_config') AND busy_refusals=0 AND retry_after>0",
+            params![self.owner_id(), session],
+        )?;
+        // A refused one keeps the short delay alone.
+        tx.execute(
+            &format!(
+                "UPDATE session_operations AS o SET digest=?3 WHERE owner_id=?1 AND child_id=?2
+                 AND tool='operator_prompt' AND state IN ('queued','waiting_config') AND {KEPT_TIME}>0"
+            ),
+            params![self.owner_id(), session, TAKEN_OVER],
+        )?;
         Ok(held)
     }
 
     /// The same for an external client's prompt, which waits in its own ledger
     /// and has no configuration gate there. A continuation held for one stays as
     /// that gate; once it is confirmed, `dispatch_operator_prompt_with_request`
-    /// deletes it instead of sending it.
+    /// deletes it instead of sending it. What stays keeps its time: the prompt
+    /// can still be withdrawn or fail before the limit resets.
     pub(crate) fn supersede_for_external_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
         external_continuation::cancel_in(tx, self.owner_id(), Scope::Session(session), "superseded")?;
         self.mark_continuation_in(tx, session)?;
-        self.delete_continuation_in(tx, session, false)
+        self.delete_continuation_in(tx, session, false)?;
+        self.announce_schedule_in(tx, session)
+    }
+
+    /// A schedule reads as waiting for its time or not by whether a client's
+    /// prompt waits behind it, so open windows hear when one comes or goes.
+    pub(crate) fn announce_schedule_in(&self, conn: &Connection, session: &str) -> Result<()> {
+        conn.execute(
+            &format!(
+                "UPDATE session_dispatch_queue AS q SET state=state WHERE owner_id=?1 AND target_id=?2
+                 AND origin='operator' AND state IN ('queued','waiting_config')
+                 AND ((busy_refusals=0 AND retry_after>unixepoch('subsec')*1000)
+                     OR EXISTS(SELECT 1 FROM session_operations o WHERE o.owner_id=?1
+                         AND o.operation_id=q.operation_id AND {KEPT_TIME}>unixepoch('subsec')*1000))"
+            ),
+            params![self.owner_id(), session],
+        )?;
+        Ok(())
     }
 
     fn mark_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
@@ -355,18 +394,12 @@ impl Store {
                  AND q.operation_id=session_operations.operation_id)",
             params![self.owner_id(), session, CONTINUATION],
         )?;
-        // `state` is named for the trigger that announces a changed queue.
-        tx.execute(
-            "UPDATE session_dispatch_queue SET retry_after=0,state=state WHERE owner_id=?1 AND target_id=?2
-             AND origin='operator' AND state IN ('queued','waiting_config') AND busy_refusals=0 AND retry_after>0",
-            params![self.owner_id(), session],
-        )?;
         Ok(())
     }
 
     /// A prompt a client sent, not the continuation that waits for a reset.
-    fn external_prompt_waits_in(&self, tx: &Transaction<'_>, session: &str) -> Result<bool> {
-        Ok(tx.query_row(
+    fn external_prompt_waits_in(&self, conn: &Connection, session: &str) -> Result<bool> {
+        Ok(conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM external_operations WHERE owner_id=?1 AND session_id=?2
              AND tool='session_prompt' AND state='queued' AND digest<>?3)",
             params![self.owner_id(), session, CONTINUATION],
@@ -374,21 +407,47 @@ impl Store {
         )?)
     }
 
+    /// Whether a queue row still waits for its time. The time of a schedule is
+    /// not in the way of a client's prompt that waits behind it. It is passed
+    /// over and not cleared: once that prompt is gone, the limit that set it is
+    /// still there. A refusal's short delay holds in any case.
+    pub(crate) fn queue_item_delayed_in(&self, conn: &Connection, target: &str, id: &str) -> Result<bool> {
+        let (scheduled, refused): (bool, bool) = conn.query_row(
+            &format!(
+                "SELECT {KEPT_TIME}>unixepoch('subsec')*1000
+                     OR (q.busy_refusals=0 AND q.retry_after>unixepoch('subsec')*1000),
+                 q.busy_refusals>0 AND q.retry_after>unixepoch('subsec')*1000
+                 FROM session_dispatch_queue q
+                 JOIN session_operations o ON o.owner_id=q.owner_id AND o.operation_id=q.operation_id
+                 WHERE q.owner_id=?1 AND q.target_id=?2 AND q.operation_id=?3"
+            ),
+            params![self.owner_id(), target, id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        Ok(refused || (scheduled && !self.external_prompt_waits_in(conn, target)?))
+    }
+
     /// A continuation the host gave back unsent is not tried again before a
     /// message that came while it was out. Another session's message also comes
     /// back this way, and says nothing about what a client continues.
     pub(crate) fn yield_continuation_in(&self, tx: &Transaction<'_>, session: &str) -> Result<()> {
         self.mark_continuation_in(tx, session)?;
+        // A schedule the operator edited is not newer than itself.
         let newer: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM session_dispatch_queue q
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM session_dispatch_queue q
              JOIN session_operations o ON o.owner_id=q.owner_id AND o.operation_id=q.operation_id
              WHERE q.owner_id=?1 AND q.target_id=?2 AND q.origin='operator' AND q.state IN ('queued','waiting_config')
-             AND json_extract(q.input_origin,'$.kind')='operator' AND o.digest<>?3)",
+             AND json_extract(q.input_origin,'$.kind')='operator' AND o.digest<>?3
+             AND NOT (q.busy_refusals=0 AND q.retry_after>0) AND {KEPT_TIME}=0)"
+            ),
             params![self.owner_id(), session, CONTINUATION],
             |r| r.get(0),
         )?;
-        if newer || self.external_prompt_waits_in(tx, session)? {
+        if newer {
             self.replace_generated_in(tx, session)?;
+        } else if self.external_prompt_waits_in(tx, session)? {
+            self.delete_continuation_in(tx, session, true)?;
         }
         Ok(())
     }
@@ -573,17 +632,20 @@ impl Store {
 
     pub fn operator_prompt_queue(&self, session: &str) -> Result<Vec<QueuedPrompt>> {
         let conn = self.conn();
-        let mut stmt = conn.prepare(
+        let released = self.external_prompt_waits_in(&conn, session)?;
+        let mut stmt = conn.prepare(&format!(
             "SELECT q.operation_id,q.payload,q.state,o.code,
              q.source_id=q.target_id AND json_extract(q.input_origin,'$.kind') IN ('operator','scheduled')
              AND o.tool='operator_prompt' AND o.state='failed' AND o.turn_id IS NULL AND o.request_id IS NULL,
              CASE WHEN q.busy_refusals=0 AND q.retry_after>unixepoch('subsec')*1000
-               THEN strftime('%Y-%m-%d %H:%M:%S UTC', q.retry_after/1000.0, 'unixepoch') END
+               THEN strftime('%Y-%m-%d %H:%M:%S UTC', q.retry_after/1000.0, 'unixepoch')
+               WHEN {KEPT_TIME}>unixepoch('subsec')*1000
+               THEN strftime('%Y-%m-%d %H:%M:%S UTC', {KEPT_TIME}/1000.0, 'unixepoch') END
              FROM session_dispatch_queue q
              JOIN session_operations o ON o.owner_id = ?1 AND o.operation_id=q.operation_id
              WHERE q.owner_id = ?1 AND q.target_id=?2 AND q.origin='operator'
              AND q.state IN ('queued','waiting_config','awaiting_reconciliation','steering','uncertain','failed') ORDER BY q.position",
-        )?;
+        ))?;
         let raw = stmt
             .query_map(params![self.owner_id(), session], |r| {
                 Ok((
@@ -607,7 +669,7 @@ impl Store {
                                 .into(),
                         ),
                         "failed" => Some(failure_reason(code.as_deref().unwrap_or("failed"))),
-                        _ => scheduled.map(|at| format!("Scheduled for {at}.")),
+                        _ => scheduled.filter(|_| !released).map(|at| format!("Scheduled for {at}.")),
                     },
                     state: match state.as_str() {
                         "awaiting_reconciliation" | "steering" => "delivering",
@@ -659,8 +721,11 @@ impl Store {
         bounds(&tx, self.owner_id(), session, id, bytes, attachment_bytes)?;
         // Retried by the operator, a failed continuation is their message.
         tx.execute(
-            "UPDATE session_operations SET state='queued',code=NULL,digest=CASE WHEN digest=?3 THEN ?4 ELSE digest END
-             WHERE owner_id = ?1 AND operation_id=?2",
+            &format!(
+                "UPDATE session_operations AS o SET state='queued',code=NULL,
+                 digest=CASE WHEN digest=?3 OR {KEPT_TIME}>0 THEN ?4 ELSE digest END
+                 WHERE owner_id = ?1 AND operation_id=?2"
+            ),
             params![self.owner_id(), id, CONTINUATION, TAKEN_OVER],
         )?;
         tx.execute(
@@ -786,7 +851,8 @@ impl Store {
 
     /// Only an operator FIFO head with no open request can be prepared.
     pub fn operator_dispatch_ready(&self, session: &str) -> Result<bool> {
-        Ok(self.conn().query_row(
+        let conn = self.conn();
+        let ready: bool = conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sessions s WHERE s.owner_id = ?1 AND s.id=?2 AND s.lifecycle='active'
              AND s.open_turn_id IS NULL AND COALESCE(s.activity,'idle') NOT IN ('blocked','running') AND s.close_requested=0
              AND s.configuration_error IS NULL AND s.presumed_parked=0 AND s.prompt_queue_held=0
@@ -794,12 +860,11 @@ impl Store {
              AND NOT EXISTS(SELECT 1 FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=?2 AND q.origin='operator' AND q.state IN ('awaiting_reconciliation','steering'))
              AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=?2 AND p.state='open')
              AND (SELECT origin FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=?2
-                 AND q.state IN ('queued','waiting_config') ORDER BY position LIMIT 1)='operator'
-             AND (SELECT retry_after FROM session_dispatch_queue q WHERE q.owner_id = ?1 AND q.target_id=?2
-                 AND q.state IN ('queued','waiting_config') ORDER BY position LIMIT 1)<=CAST(round(unixepoch('subsec')*1000) AS INTEGER))",
+                 AND q.state IN ('queued','waiting_config') ORDER BY position LIMIT 1)='operator')",
             params![self.owner_id(), session],
             |r| r.get(0),
-        )?)
+        )?;
+        Ok(ready && !self.queue_head_delayed(&conn, session)?)
     }
 
     /// Allocation and final handoff share the writer gate. No retry follows a
@@ -837,7 +902,7 @@ impl Store {
             .query_row(
                 "SELECT q.operation_id,q.payload,s.host_id,q.state,
              s.lifecycle='active' AND s.open_turn_id IS NULL AND COALESCE(s.activity,'idle') NOT IN ('blocked','running')
-             AND s.close_requested=0 AND s.presumed_parked=0 AND s.configuration_error IS NULL AND s.prompt_queue_held=0 AND q.retry_after<=CAST(round(unixepoch('subsec')*1000) AS INTEGER)
+             AND s.close_requested=0 AND s.presumed_parked=0 AND s.configuration_error IS NULL AND s.prompt_queue_held=0
              AND NOT EXISTS(SELECT 1 FROM hosts h WHERE h.owner_id = ?1 AND h.id=s.host_id AND h.revoked_at IS NOT NULL)
              AND NOT EXISTS(SELECT 1 FROM pending p WHERE p.owner_id = ?1 AND p.session_id=s.id AND p.state='open')
              AND NOT EXISTS(SELECT 1 FROM purged_hats h WHERE h.owner_id = ?1 AND h.hat_id=s.hat_id)
@@ -856,7 +921,7 @@ impl Store {
             params![self.owner_id(), id],
             |r| r.get(0),
         )?;
-        if !operator || !eligible || !hub.is_ready(&host) {
+        if !operator || !eligible || !hub.is_ready(&host) || self.queue_item_delayed_in(&tx, session, &id)? {
             return Ok(false);
         }
         // A resumed adapter confirms the requested configuration before the
@@ -1059,6 +1124,14 @@ impl Store {
             params![self.owner_id(), session, turn],
         )?;
         if code == "turn_in_progress" {
+            // It went before its time, ahead of a client's prompt that may still go away.
+            tx.execute(
+                "UPDATE session_operations SET digest=?3||':'||q.retry_after FROM session_dispatch_queue q
+                 WHERE session_operations.owner_id=?1 AND session_operations.operation_id=?2
+                 AND q.owner_id=?1 AND q.operation_id=?2 AND session_operations.digest<>?4
+                 AND q.busy_refusals=0 AND q.retry_after>unixepoch('subsec')*1000",
+                params![self.owner_id(), operation, TAKEN_OVER, CONTINUATION],
+            )?;
             tx.execute(
                 "UPDATE session_dispatch_queue SET state='queued',busy_refusals=MIN(busy_refusals+1,5),
                  retry_after=CAST(round(unixepoch('subsec')*1000) AS INTEGER)+1000*MIN(1 << MIN(busy_refusals,4),10)

@@ -370,6 +370,45 @@ async fn an_upstream_401_is_502_upstream_auth_and_needs_auth() {
     }
 }
 
+/// Gateway spec §7: the vendor's RFC 6750 `error` and `error_description`
+/// of a 401 explain `needs_auth` in the status note, as vendor text; a 401
+/// without them keeps the plain note (2026-12-30: a Google refusal could
+/// not be diagnosed).
+#[tokio::test]
+async fn an_upstream_401_reason_is_kept_in_the_status_note() {
+    let s = setup(CredKind::Static, None).await;
+    s.upstream.reply(|_, _| {
+        Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(
+                header::WWW_AUTHENTICATE,
+                "Bearer realm=\"x\", error=\"invalid_token\", error_description=\"Token \\\"expired\\\"\"",
+            )
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    });
+    let resp = s.h.post("linear", &s.token, &ping(1)).await;
+    assert_eq!(resp.status(), StatusCode::BAD_GATEWAY);
+    let note = s.h.store.connection(&s.id).unwrap().unwrap().status_note.unwrap();
+    assert!(
+        note.ends_with("The vendor said: invalid_token: Token \"expired\""),
+        "{note}"
+    );
+
+    let s = setup(CredKind::Static, None).await;
+    s.upstream.reply(|_, _| {
+        Response::builder()
+            .status(StatusCode::UNAUTHORIZED)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{}"))
+            .unwrap()
+    });
+    s.h.post("linear", &s.token, &ping(1)).await;
+    let note = s.h.store.connection(&s.id).unwrap().unwrap().status_note.unwrap();
+    assert!(!note.contains("vendor said"), "{note}");
+}
+
 /// Gateway spec §7: a 2xx through a connection that was not `ok` sets it,
 /// and other answers leave it.
 #[tokio::test]

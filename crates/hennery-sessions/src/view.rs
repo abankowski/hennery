@@ -454,6 +454,49 @@ pub(crate) fn read_page(
     limit: u32,
     budget: usize,
 ) -> Result<Option<String>> {
+    read_page_between(store, id, before_turn, limit, budget, || {})
+}
+
+/// How often a page that a rebuild of the index overtook is read.
+const PAGE_READS: usize = 3;
+
+/// `read_page`, with `between` run after a page's history was read and
+/// before its generation is looked at again.
+///
+/// The page is of the generation from before its history was read, and is
+/// read again if the index was begun anew meanwhile (a root learnt late),
+/// so its items and its epoch agree. One overtaken `PAGE_READS` times is
+/// served as last read: its epoch is past already, so the stream that
+/// connects with it resyncs.
+fn read_page_between(
+    store: &Store,
+    id: &str,
+    before_turn: Option<&str>,
+    limit: u32,
+    budget: usize,
+    mut between: impl FnMut(),
+) -> Result<Option<String>> {
+    let mut read = 1;
+    loop {
+        let generation = store.index_generation(id)?;
+        let page = read_page_of(store, id, before_turn, limit, budget, generation)?;
+        between();
+        if read == PAGE_READS || store.index_generation_stands(id, generation)? {
+            return Ok(page);
+        }
+        read += 1;
+    }
+}
+
+/// `read_page`'s one reading, under `generation`.
+fn read_page_of(
+    store: &Store,
+    id: &str,
+    before_turn: Option<&str>,
+    limit: u32,
+    budget: usize,
+    generation: i64,
+) -> Result<Option<String>> {
     // First: the page reads no event past it (A3).
     let revision = store.revision(id)?;
     let end = match before_turn {
@@ -521,7 +564,7 @@ pub(crate) fn read_page(
     }
     page.push_str(&format!(
         "],\"revision\":{revision},\"epoch\":{},\"older\":{older}",
-        serde_json::to_string(&item_epoch(store.index_generation(id)?))?
+        serde_json::to_string(&item_epoch(generation))?
     ));
     if let Some(cursor) = before_cursor {
         page.push_str(&format!(",\"before_turn\":{}", serde_json::to_string(&cursor)?));
@@ -1163,6 +1206,13 @@ impl Hydrate for StreamHydrate {
     }
 }
 
+/// Where a resume is, for `ItemStream::resume_between`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Resume {
+    Begun,
+    Read,
+}
+
 /// One item stream's state (A6): the fold of the session's current group
 /// within a window (`Window::DEFAULT`, items it let go read back from
 /// the index), and what it has read but not yet sent.
@@ -1316,11 +1366,23 @@ impl ItemStream {
     /// anchor, each once, as they stand, and the questions of earlier
     /// groups whose events came since, from the store. `None`: no anchor,
     /// another epoch (this process's or the index's generation,
-    /// `item_epoch`), a revision the session never reached, or more than a
-    /// resume sends.
+    /// `item_epoch`), an index begun anew while this read, a revision the
+    /// session never reached, or more than a resume sends.
     fn resume(&mut self, anchor: Option<&str>, budget: usize) -> Result<Option<Vec<Out>>> {
+        self.resume_between(anchor, budget, |_| {})
+    }
+
+    /// `resume`, with `between` run after the generation was read (`Begun`)
+    /// and after the history was (`Read`).
+    fn resume_between(
+        &mut self,
+        anchor: Option<&str>,
+        budget: usize,
+        mut between: impl FnMut(Resume),
+    ) -> Result<Option<Vec<Out>>> {
         let generation = self.index_generation()?;
         self.generation = Some(generation);
+        between(Resume::Begun);
         let revision = self.store.revision(&self.id)?;
         let Some(after) = item_revision_of(anchor, generation).filter(|after| *after <= revision) else {
             return Ok(None);
@@ -1416,6 +1478,14 @@ impl ItemStream {
             return Ok(None);
         }
         if std::mem::take(&mut self.queue) && !burst.add(self.queue_changed()?) {
+            return Ok(None);
+        }
+        between(Resume::Read);
+        // Begun anew since the generation was read: what was read may be
+        // of the new one, and what changed before the anchor is not in it.
+        // For a root learnt after this, its `session_started` is past the
+        // cursor, and `apply` looks again there.
+        if !self.store.index_generation_stands(&self.id, generation)? {
             return Ok(None);
         }
         Ok(Some(burst.messages))
@@ -3060,5 +3130,165 @@ mod tests {
         assert!(resumed.is_some(), "the fresh anchor resumes");
         drop(rx);
         task.await.unwrap().unwrap();
+    }
+
+    /// A session indexed up to its last event, and the stream's anchor
+    /// at its first, with a second connection holding the write lock.
+    fn indexed_under_a_held_write_lock() -> (tempfile::TempDir, Arc<Store>, rusqlite::Connection, String) {
+        let (dir, store, conn) = store();
+        let start = write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        write(&conn, &store, "acp_update", tool("c0"));
+        assert!(store.catch_up("s").unwrap().done);
+        let anchor = item_anchor_now(&store, start.event_id);
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        (dir, store, conn, anchor)
+    }
+
+    /// Reading a session whose index stands takes no write lock: with one
+    /// held for the whole read by another connection (a waiting read would
+    /// end in `database is locked`), a page by turns is served.
+    #[test]
+    fn a_page_by_turns_is_read_while_another_connection_writes() {
+        let (_dir, store, _writer, _) = indexed_under_a_held_write_lock();
+        let page = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        assert!(page.contains("t1:tool:c0"), "{page}");
+    }
+
+    /// As above, for a page by entries: with nothing to fold, catching the
+    /// index up writes nothing and takes no lock.
+    #[test]
+    fn a_page_by_entries_is_read_while_another_connection_writes() {
+        let (_dir, store, _writer, _) = indexed_under_a_held_write_lock();
+        match read_entry_page(&store, "s", EntryAt::Last, 10, usize::MAX, Duration::from_secs(1)) {
+            EntryRead::Page(page) => assert!(page.contains("t1:tool:c0"), "{page}"),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// As above, for a stream that resumes.
+    #[test]
+    fn a_stream_resumes_while_another_connection_writes() {
+        let (_dir, store, _writer, anchor) = indexed_under_a_held_write_lock();
+        let sent = ItemStream::new(store.clone(), "s".into())
+            .resume(Some(&anchor), usize::MAX)
+            .unwrap()
+            .expect("the anchor resumes");
+        assert!(texts(&sent).iter().any(|m| m.contains("t1:tool:c0")));
+    }
+
+    /// A session with no root known yet and a tool call under the id
+    /// `sub`, read as the root's; and a second store on its database.
+    fn before_its_root_is_known() -> (tempfile::TempDir, Arc<Store>, rusqlite::Connection, Store) {
+        let (dir, store, conn) = store();
+        write(
+            &conn,
+            &store,
+            "user_turn",
+            serde_json::json!({"turn_id": "t1", "content": []}),
+        );
+        let mut call = tool("c0");
+        call["payload"]["sessionId"] = serde_json::json!("sub");
+        write(&conn, &store, "acp_update", call);
+        let other = Store::open(&dir.path().join("hennery.db")).unwrap();
+        (dir, store, conn, other)
+    }
+
+    /// The root learnt late, as the collector applies it: the start, and
+    /// the index begun again, in one transaction of another connection.
+    fn learn_the_root(conn: &rusqlite::Connection, store: &Store) {
+        conn.execute_batch("BEGIN IMMEDIATE").unwrap();
+        write(
+            conn,
+            store,
+            "session_started",
+            serde_json::json!({"kind": "session_started", "request_id": "r", "agent_session_id": "root"}),
+        );
+        crate::history::reset_index_in(conn, store.owner_id(), "s").unwrap();
+        conn.execute_batch("COMMIT").unwrap();
+    }
+
+    /// The review of #542's follow-up: the index begun again while a
+    /// stream resumes, whether before it read the history or after, is
+    /// `resync_required`. The anchor goes no further under the old
+    /// generation, which would lose what changed of earlier entries.
+    #[test]
+    fn a_reset_while_a_stream_resumes_resyncs_it() {
+        for at in [Resume::Begun, Resume::Read] {
+            let (_dir, store, conn, _other) = before_its_root_is_known();
+            let anchor = item_anchor_now(&store, store.revision("s").unwrap());
+            let mut stream = ItemStream::new(store.clone(), "s".into());
+            let sent = stream
+                .resume_between(Some(&anchor), usize::MAX, |now| {
+                    if now == at {
+                        learn_the_root(&conn, &store);
+                    }
+                })
+                .unwrap();
+            assert!(
+                sent.is_none(),
+                "reset at {at:?}, but resumed at {} with {:?}",
+                stream.anchor_now(),
+                texts(&sent.unwrap())
+            );
+        }
+    }
+
+    /// A page's items and its epoch are of one generation: the index begun
+    /// again after the items were read has them read again, so no two
+    /// pages of one epoch read the same entries differently.
+    #[test]
+    fn a_page_overtaken_by_a_reset_is_read_again() {
+        let (_dir, store, conn, _other) = before_its_root_is_known();
+        let mut reads = 0;
+        let page = read_page_between(&store, "s", None, 20, usize::MAX, || {
+            reads += 1;
+            if reads == 1 {
+                learn_the_root(&conn, &store);
+            }
+        })
+        .unwrap()
+        .unwrap();
+        let after = read_page(&store, "s", None, 20, usize::MAX).unwrap().unwrap();
+        assert_eq!(page, after);
+        let page: ItemPage = serde_json::from_str(&page).unwrap();
+        assert_eq!(page.epoch, item_epoch(2));
+        let call = page
+            .items
+            .iter()
+            .find(|item| matches!(item.body, Body::ToolCall(_)))
+            .unwrap();
+        assert_eq!(call.subagent.as_deref(), Some("sub"));
+        assert_eq!(reads, 2);
+    }
+
+    /// A page overtaken again and again is served in the end, under the
+    /// generation from before its items were read: a stream that connects
+    /// with it resyncs, and nothing resumes on mixed entries.
+    #[test]
+    fn a_page_overtaken_every_time_is_served_as_stale() {
+        let (_dir, store, _conn, other) = before_its_root_is_known();
+        let mut reads = 0;
+        let page = read_page_between(&store, "s", None, 20, usize::MAX, || {
+            reads += 1;
+            other.reset_index("s").unwrap();
+        })
+        .unwrap()
+        .unwrap();
+        assert_eq!(reads, 3);
+        let page: ItemPage = serde_json::from_str(&page).unwrap();
+        assert_eq!(
+            page.epoch,
+            item_epoch(3),
+            "the last read's own generation, reset since to 4"
+        );
+        let resumed = ItemStream::new(store.clone(), "s".into())
+            .resume(Some(&anchor(&page.epoch, page.revision)), usize::MAX)
+            .unwrap();
+        assert!(resumed.is_none(), "its anchor resyncs");
     }
 }
